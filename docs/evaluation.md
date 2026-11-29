@@ -94,6 +94,38 @@ sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
   0.02 m and 5 % 0.13 m (longitudinal lag), a bias of 0.01 rad/s 0.02 m. Estimating them as states
   would pay off only with larger errors.
 - Not helpful here: 1000-2000 particles, Gauss-Newton moves, `cess_ratio` 0.5.
+- `autoware_evaluation` reports errors in all six axes; roll and pitch are in the next section.
+
+### Roll and pitch
+
+The ground truth (an EKF) lags the roll and pitch vibrations of the body on its suspension, so
+[`attitude_reference.py`](../amcl_3d_core/tools/attitude_reference.py) builds a reference from the
+slow part (periods above 3 s) of the ground truth and the fast part of the integrated IMU roll and
+pitch rates. The body's fast motion (periods below 2 s) is 0.141 deg in roll and 0.069 deg in
+pitch. Errors against the reference, bias removed, and their fast part (means of 3 seeds, which
+differ by at most 0.005 deg):
+
+| estimate | roll [deg] | roll, fast [deg] | pitch [deg] | pitch, fast [deg] | yaw jitter [deg] | RMSE [m] |
+|---|---|---|---|---|---|---|
+| Autoware's EKF (`kinematic_state`) | 0.127 | 0.108 | 0.063 | 0.051 | | |
+| Autoware's NDT | 0.105 | 0.054 | 0.070 | 0.030 | 0.033 | |
+| defaults (angular noise 0.01 \|w\| + 0.005) | 0.115 | 0.052 | 0.082 | 0.036 | 0.038 | 0.063 |
+| angular noise bias 0.002 | 0.103 | 0.033 | 0.076 | 0.024 | 0.021 | 0.063 |
+| angular noise bias 0.001 | 0.109 | 0.025 | 0.074 | 0.019 | 0.014 | 0.065 |
+
+- The filter follows the vibrations through the gyro's roll and pitch rates in the prediction
+  (the twist model integrates all three); the EKF misses most of them (fast error close to the
+  motion itself). The less angular noise, the less each scan pulls roll and pitch away from the
+  gyro, down to the gyro drift: with a bias of 0.0005 rad/s the roll drifted by 0.16 deg.
+- The defaults keep 0.005 so that a biased yaw rate (a vehicle's heading rate without an IMU, the
+  node's default input) does not diverge; with a bias-corrected 3-axis gyro 0.002 is better on
+  every attitude measure. Estimating the yaw rate bias as a state would allow both.
+- The vehicle model ignores the roll and pitch rates (0.115 deg fast roll error). Feeding it the
+  gyro's rates (tried) followed the vibrations no better than the twist model and lost position
+  accuracy (0.065-0.097 m), so it stays planar.
+- The accelerometer is no help here: its longitudinal reading departs from the wheel speed's
+  derivative by 0.13 m/s^2 RMS (0.15 s smoothing), a 0.8 deg gravity direction error, beyond the
+  scans' 0.1 deg.
 
 ## KITTI 07: map representations and particle counts
 

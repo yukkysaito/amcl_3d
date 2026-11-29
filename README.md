@@ -203,7 +203,10 @@ the node defaults:
 
 The motion noise matches the odometry, and a scan counts as at most 10 independent points: each
 scan then corrects the estimate without dragging it around with the noise of its sampled points
-([evaluation](docs/evaluation.md#autoware-rosbag-real-odometry)).
+([evaluation](docs/evaluation.md#autoware-rosbag-real-odometry)). Roll and pitch follow the body's
+vibrations through the gyro: against a gyro-based reference their fast error is 0.052 / 0.036 deg
+(0.033 / 0.024 deg with `angular_noise_bias: 0.002` and an IMU), where Autoware's EKF misses
+them (0.108 / 0.051 deg; [roll and pitch](docs/evaluation.md#roll-and-pitch)).
 
 KITTI odometry sequences 07, 03, 04, 06, 10 and 01 (highway), 3 seeds each, 500 particles,
 tempered SMC with random walk moves, 100 effective points and the C++ default motion noise
@@ -224,14 +227,16 @@ the options removed because they lost. Reproduce with
 [`kitti_benchmark.py`](amcl_3d_core/tools/kitti_benchmark.py) and
 [`benchmark.yaml`](amcl_3d_core/tools/config/benchmark.yaml), and for a rosbag with
 [`extract_autoware_dataset.py`](amcl_3d_core/tools/extract_autoware_dataset.py) and
-`autoware_evaluation`:
+`autoware_evaluation` (roll and pitch against a gyro-based reference with
+[`attitude_reference.py`](amcl_3d_core/tools/attitude_reference.py)):
 
 ```bash
 # sequences from https://www.cvlibs.net/datasets/kitti/eval_odometry.php (velodyne, calib, poses)
 ./kitti_evaluation <kitti>/dataset 07 update=tsmc effective=100 cess=0.15 seed=1
 # an Autoware rosbag (mcap; needs ROS 2 and the Autoware messages) and its divided map
 extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
-./autoware_evaluation <dataset_dir> <map_dir> seed=1
+./autoware_evaluation <dataset_dir> <map_dir> seed=1 output=trajectory.csv
+attitude_reference.py <dataset_dir> trajectory.csv
 ```
 
 ## Limitations

@@ -64,7 +64,10 @@
       # The noise matches the odometry of a vehicle (wheel speed and a gyro, e.g. Autoware's
       # gyro_odometer: speed within 0.5 %): larger noise lets each scan pull the estimate around
       # (docs/evaluation.md). The angular bias term absorbs a yaw rate bias of ~0.01 rad/s (e.g. a
-      # vehicle's own heading rate; 0.002 diverged with it) at the cost of some yaw jitter.
+      # vehicle's own heading rate; 0.002 diverged with it) at the cost of some jitter. With a
+      # bias-corrected 3-axis gyro (use_imu, Autoware's gyro_odometer), 0.002 follows the body's
+      # roll and pitch vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
+      # 0.038 -> 0.021 deg, at the same position error.
       # Simulated odometry with a few % of error needs about 10 times more (the C++ defaults, used
       # by the KITTI evaluation).
       type: twist

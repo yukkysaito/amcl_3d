@@ -10,9 +10,10 @@
 //   is localized in time order with the real odometry.
 // - The ground truth is /localization/kinematic_state (Autoware's EKF fusing NDT and odometry),
 //   interpolated at the scan stamps; Autoware's NDT poses are reported against it as a reference.
-// - Errors are in the vehicle frame (longitudinal, lateral, vertical) and yaw. Jitter is the RMS of
-//   the change of the error from one scan to the next: the noise of the published pose on top of
-//   its slowly varying bias.
+// - Errors are in the vehicle frame (longitudinal, lateral, vertical; roll, pitch, yaw). Jitter is
+//   the RMS of the change of the error from one scan to the next: the noise of the published pose
+//   on top of its slowly varying bias. The ground truth lags roll and pitch vibrations: see
+//   attitude_reference.py for those.
 // - The filter is initialized off the ground truth by `init_offset` (forward) and
 //   `init_yaw_offset`, with a distribution of `init_stddev` / `init_yaw_stddev`.
 //
@@ -27,7 +28,7 @@
 // speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
 // expansion_reset=0|1 threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
-// output=<trajectory.csv>
+// output=<trajectory.csv> (stamp, true and estimated poses, errors, update time)
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -49,7 +50,6 @@
 using namespace amcl_3d;
 using namespace autoware_dataset;
 using evaluation::summarize;
-using evaluation::yawOf;
 
 namespace
 {
@@ -201,40 +201,43 @@ LocalizerParams localizerParams(const Config & config)
   return params;
 }
 
-/// Error of `estimate` in the frame of `truth`: longitudinal, lateral, vertical [m], yaw [rad].
-Eigen::Vector4d errorOf(const Pose & estimate, const Pose & truth)
+/// Error of `estimate` in the frame of `truth`: longitudinal, lateral, vertical [m], then the
+/// rotation from `truth` to `estimate` in the frame of `truth` (roll, pitch, yaw for small angles)
+/// [rad].
+Vector6d errorOf(const Pose & estimate, const Pose & truth)
 {
-  const Eigen::Vector3d local =
-    truth.orientation.conjugate() * (estimate.position - truth.position);
-  const double yaw = yawOf(estimate.orientation) - yawOf(truth.orientation);
-  return Eigen::Vector4d(local.x(), local.y(), local.z(), std::atan2(std::sin(yaw), std::cos(yaw)));
+  Vector6d error;
+  error.head<3>() = truth.orientation.conjugate() * (estimate.position - truth.position);
+  error.tail<3>() = logMap(truth.orientation.conjugate() * estimate.orientation);
+  return error;
 }
 
-void report(const char * name, const std::vector<Eigen::Vector4d> & errors)
+void report(const char * name, const std::vector<Vector6d> & errors)
 {
-  std::vector<double> horizontal, longitudinal, lateral, vertical, yaw;
-  std::vector<double> jitter_longitudinal, jitter_lateral, jitter_yaw;
+  constexpr double kDegrees = 180.0 / M_PI;
+  std::vector<double> horizontal;
+  std::vector<std::vector<double>> axis(6), jitter(6);
   for (size_t i = 0; i < errors.size(); ++i) {
-    const Eigen::Vector4d & e = errors[i];
-    horizontal.push_back(e.head<2>().norm());
-    longitudinal.push_back(e(0));
-    lateral.push_back(e(1));
-    vertical.push_back(e(2));
-    yaw.push_back(e(3) * 180.0 / M_PI);
-    if (i > 0) {
-      const Eigen::Vector4d change = e - errors[i - 1];
-      jitter_longitudinal.push_back(change(0));
-      jitter_lateral.push_back(change(1));
-      jitter_yaw.push_back(change(3) * 180.0 / M_PI);
+    horizontal.push_back(errors[i].head<2>().norm());
+    for (int k = 0; k < 6; ++k) {
+      const double scale = k < 3 ? 1.0 : kDegrees;
+      axis[k].push_back(scale * errors[i](k));
+      if (i > 0) {
+        jitter[k].push_back(scale * (errors[i](k) - errors[i - 1](k)));
+      }
     }
   }
+  auto rmse = [](const std::vector<double> & v) { return summarize(v).rmse; };
   const auto h = summarize(horizontal);
   std::printf(
-    "  %-13s horizontal rmse %.3f p95 %.3f max %.3f | lon %.3f lat %.3f z %.3f [m] | yaw %.3f deg "
-    "| jitter lon %.4f lat %.4f [m] yaw %.4f deg\n",
-    name, h.rmse, h.p95, h.max, summarize(longitudinal).rmse, summarize(lateral).rmse,
-    summarize(vertical).rmse, summarize(yaw).rmse, summarize(jitter_longitudinal).rmse,
-    summarize(jitter_lateral).rmse, summarize(jitter_yaw).rmse);
+    "  %-13s horizontal rmse %.3f p95 %.3f max %.3f | lon %.3f lat %.3f z %.3f [m] | roll %.3f "
+    "pitch %.3f yaw %.3f [deg]\n",
+    name, h.rmse, h.p95, h.max, rmse(axis[0]), rmse(axis[1]), rmse(axis[2]), rmse(axis[3]),
+    rmse(axis[4]), rmse(axis[5]));
+  std::printf(
+    "  %-13s jitter lon %.4f lat %.4f z %.4f [m] | roll %.4f pitch %.4f yaw %.4f [deg]\n", "",
+    rmse(jitter[0]), rmse(jitter[1]), rmse(jitter[2]), rmse(jitter[3]), rmse(jitter[4]),
+    rmse(jitter[5]));
 }
 
 }  // namespace
@@ -304,9 +307,11 @@ int main(int argc, char ** argv)
   std::ofstream csv;
   if (!config.output.empty()) {
     csv.open(config.output);
-    csv << "stamp,gt_x,gt_y,gt_z,gt_yaw,est_x,est_y,est_z,est_yaw,lon,lat,z,yaw,ms\n";
+    csv << "stamp,gt_x,gt_y,gt_z,gt_qx,gt_qy,gt_qz,gt_qw,est_x,est_y,est_z,est_qx,est_qy,est_qz,"
+           "est_qw,lon,lat,z,roll,pitch,yaw,ms\n";
+    csv.precision(10);
   }
-  std::vector<Eigen::Vector4d> errors, ndt_errors;
+  std::vector<Vector6d> errors, ndt_errors;
   std::vector<double> update_ms;
   auto twist = std::lower_bound(
     dataset.twists.begin(), dataset.twists.end(), stamps.front() - 1'000'000'000,
@@ -328,7 +333,7 @@ int main(int argc, char ** argv)
     }
     const Pose estimate = localizer.estimate().pose;
     const Pose truth = dataset.ground_truth.at(stamp);
-    const Eigen::Vector4d error = errorOf(estimate, truth);
+    const Vector6d error = errorOf(estimate, truth);
     if (static_cast<double>(stamp - stamps.front()) * 1e-9 >= kWarmup) {
       errors.push_back(error);
       update_ms.push_back(ms);
@@ -337,11 +342,16 @@ int main(int argc, char ** argv)
       }
     }
     if (csv) {
-      csv << stamp << ',' << truth.position.x() << ',' << truth.position.y() << ','
-          << truth.position.z() << ',' << yawOf(truth.orientation) << ',' << estimate.position.x()
-          << ',' << estimate.position.y() << ',' << estimate.position.z() << ','
-          << yawOf(estimate.orientation) << ',' << error(0) << ',' << error(1) << ',' << error(2)
-          << ',' << error(3) << ',' << ms << '\n';
+      csv << stamp;
+      for (const Pose * pose : {&truth, &estimate}) {
+        const Eigen::Quaterniond & q = pose->orientation;
+        csv << ',' << pose->position.x() << ',' << pose->position.y() << ',' << pose->position.z()
+            << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w();
+      }
+      for (int k = 0; k < 6; ++k) {
+        csv << ',' << error(k);
+      }
+      csv << ',' << ms << '\n';
     }
   }
   const double run_seconds =
