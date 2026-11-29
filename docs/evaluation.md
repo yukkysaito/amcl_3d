@@ -3,14 +3,16 @@
 The record of what was evaluated, including options that were removed because they lost (see
 [Removed options](#removed-options)). The README summarizes the current default. Commands use
 [`kitti_evaluation`](../amcl_3d_core/tools/kitti_evaluation.cpp) and
-[`kitti_benchmark.py`](../amcl_3d_core/tools/kitti_benchmark.py); options of removed features no
-longer exist in the tools (they are in the history, last at commit `16e6588`).
+[`kitti_benchmark.py`](../amcl_3d_core/tools/kitti_benchmark.py) for KITTI and
+[`autoware_evaluation`](../amcl_3d_core/tools/autoware_evaluation.cpp) for an Autoware rosbag;
+options of removed features no longer exist in the tools (they are in the history, last at commit
+`16e6588`, or `c419cb6` for the GICP refinement).
 
 ## Removed options
 
 Options that a measured alternative beats, or that the default configuration makes ineffective,
-were removed to keep the parameters few. Each existed until commit `16e6588` (PR #30) and can be
-restored from there.
+were removed to keep the parameters few. Each existed until commit `16e6588` (PR #30), the GICP
+refinement until `c419cb6` (PR #32), and can be restored from there.
 
 | removed | parameter | replaced by | evidence |
 |---|---|---|---|
@@ -19,11 +21,79 @@ restored from there.
 | GICP likelihood (`GicpLikelihood`) | `point_cloud_likelihood.type: gicp` | `ndt` (same voxel map) | KITTI 07, 3 seeds: 0.114-0.118 m at 4.0 ms against NDT 0.111-0.114 m at 2.7 ms; with zero scan covariances it is NDT exactly, and no scan covariance variant improved on NDT ([Scan likelihoods](#scan-likelihoods)) |
 | NDT scan matching (`NdtScanMatcher`, PCL) | `scan_matching.type: ndt`, `scan_matching.ndt.*` | GICP refinement | KITTI 07 with the cm-level configuration: 0.041-0.042 m against GICP 0.038-0.040 m; from offset ground truth poses PCL's NDT stayed ~0.25 m off, GICP within 2 cm ([Centimeter-level accuracy](#centimeter-level-accuracy)) |
 | scan matching feedback | `scan_matching.feedback`, `feedback_stddev` | - | fused the scan a second time as a pose observation, which makes the filter overconfident by construction; tempered SMC keeps the particles where the scan fits without it |
+| GICP refinement of the published pose (`ScanMatcher`, `GicpScanMatcher`) | `scan_matching.*`, `tools/config/kitti_accurate.yaml` | the particle estimate with the motion noise matched to the odometry | Autoware rosbag (real odometry, Autoware's 1500-point scans): the GICP pose jumps by 0.10-0.12 m from one scan to the next, so it replaced a smooth estimate by a noisy one: 0.067 -> 0.150 m RMSE, scan-to-scan jitter 0.019 -> 0.112 m (motion noise / 10, 20 effective points, seed 1; with the previous defaults 0.133 -> 0.156 m). It needs dense scans: on KITTI's (~7500 points) it gave 0.038-0.040 m ([Autoware rosbag](#autoware-rosbag-real-odometry), [Centimeter-level accuracy](#centimeter-level-accuracy)) |
 | reweighting late measurements (retroactive particle filter) | `scan_delayed_fusion: reweight`, `DelayedFusion` | replay | needs particles that are copies of their ancestors, so every state updated with MCMC moves fell back to replay: with tempered SMC (the default) it never applied. On KITTI (importance updates) reweighted late scans were no more accurate than dropped ones: 0.138 / 0.138 / 0.135 m against 0.133 m dropped and 0.126-0.133 m replayed ([Delayed measurements](#delayed-measurements)) |
 
 Kept although rarely needed: the k-d tree map (the exact reference of the distance field in the
 tests), the NDT likelihood (10x less map memory), KLD sampling (global localization), the mean
 estimate, augmented MCL and expansion resetting (not compared against each other yet).
+
+## Autoware rosbag (real odometry)
+
+A 6 min urban drive (Tokyo waterfront, up to 11 m/s) of a large vehicle running Autoware, evaluated
+with [`autoware_evaluation`](../amcl_3d_core/tools/autoware_evaluation.cpp) on a dataset extracted
+by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_dataset.py):
+
+- scans: `/localization/util/downsample/pointcloud`, the input of Autoware's NDT (cropped,
+  voxelized and randomly downsampled to 1500 points, ground included), all 3605 at 10 Hz
+- odometry: Autoware's `gyro_odometer` twist (wheel speed and a bias-corrected gyro) unless noted
+- map: Autoware's divided point cloud map (tiles within 120 m of the route, 4.5 M points; an older
+  version than the one the vehicle drove with)
+- ground truth: `/localization/kinematic_state` (Autoware's EKF fusing its NDT and the odometry),
+  interpolated at the scan stamps. Since it fuses NDT, NDT looks better against it than it is; all
+  methods share stretches of 0.1-0.3 deg yaw and ~5 cm height offset where the reference and the
+  map disagree.
+- jitter: the RMS of the change of the error from one scan to the next, the noise of the published
+  pose on top of its slowly varying bias
+- initial guess 0.5 m / 1.7 deg off, 500 particles, tempered SMC with random walk moves,
+  `cess_ratio` 0.15; 5 seeds (means, RMSE range in parentheses); timing on 4 threads of an
+  Ryzen 9 5900X with 6 runs in parallel (a single run of the defaults: 3.0 ms)
+
+| configuration | RMSE [m] | p95 [m] | max [m] | jitter lon / lat [m] | yaw jitter [deg] | update [ms] |
+|---|---|---|---|---|---|---|
+| previous defaults: C++ motion noise, 100 effective points | 0.135 (0.133-0.136) | 0.251 | 0.590 | 0.117 / 0.099 | 0.129 | 15.9 |
+| C++ motion noise, 10 effective points | 0.104 (0.103-0.106) | 0.200 | 0.417 | 0.073 / 0.064 | 0.090 | 8.8 |
+| motion noise / 10, 100 effective points | 0.083 (0.078-0.085) | 0.155 | 0.372 | 0.034 / 0.031 | 0.092 | 10.9 |
+| **motion noise / 10, 10 effective points (defaults)** | **0.065 (0.061-0.067)** | **0.119** | 0.216 | **0.013 / 0.012** | 0.038 | 5.7 |
+| the same, 250 particles | 0.068 (0.067-0.071) | 0.127 | 0.233 | 0.014 / 0.012 | 0.039 | 4.0 |
+| the same, odometry: wheel speed + IMU angular velocity | 0.068 (0.065-0.073) | 0.127 | 0.239 | 0.013 / 0.012 | 0.038 | 6.6 |
+| the same, odometry: wheel speed + the vehicle's heading rate | 0.071 (0.066-0.073) | 0.130 | 0.262 | 0.013 / 0.012 | 0.040 | 8.0 |
+| the same, initial guess 5 m / 11 deg off (initial stddev 3 m / 17 deg) | 0.065 (0.061-0.070) | 0.123 | 0.233 | 0.013 / 0.012 | 0.038 | 8.1 |
+| previous defaults, initial guess 5 m / 11 deg off | 0.135 (0.134-0.135) | 0.253 | 0.708 | 0.118 / 0.099 | 0.129 | 13.7 |
+| Autoware's NDT | 0.058 | 0.111 | 0.207 | 0.034 / 0.026 | 0.033 | |
+
+("motion noise / 10": twist model, linear 0.01 |v| + 0.01 m/s, angular 0.01 |w| + 0.005 rad/s per
+sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
+
+- **Why the estimate jittered**: the C++ default noise is sized for KITTI's simulated odometry (2 %
+  scale error, 0.1 m/s noise): at 10 m/s it spreads the particles by ~0.35 m per axis per scan,
+  while this odometry is good to a few mm per scan (speed within 0.5 % of Autoware's speed scale
+  estimate). The prior then carries no information, and each scan places the estimate where its
+  200 randomly sampled points happen to fit best: the estimate jumped by ~0.1 m from scan to scan
+  (more particles did not help: 2000 gave 0.135 m). With the noise matched to the odometry and a
+  scan counting as 10 points, the estimate averages the scans over the odometry. Using all ~1500
+  points also smooths it (0.064 m, jitter 0.016 m with noise / 10 and 100 points) but costs 34 ms.
+- **Tighter is not better**: noise / 20 was worse than / 10 (0.086 against 0.067 m at 20 effective
+  points, seed 1), the vehicle model's former defaults / 10 lagged behind lateral errors (0.3 m
+  excursions), and an angular bias term of 0.002 rad/s made the estimate
+  diverge (~100 m) with the vehicle's heading rate, which is biased by up to 0.009 rad/s here; 0.005
+  absorbs it. The angular bias term trades yaw jitter for that robustness (0.002: 0.021 deg,
+  0.005: 0.038 deg, 0.01: 0.059 deg) at the same position error.
+- **Initialization**: a wrong but confident initial guess (5 m off with a 0.7 m stddev) recovered
+  in 7 s with the previous defaults, whose diffusion searched the surroundings, and not within a
+  minute with the matched noise. With an initial stddev covering the error, the matched noise
+  converges on the first scan (last rows). Expansion resetting (`expansion_reset`) recovered the
+  wrong guess in 0.6 s, but its threshold (0.05 per point) also fired during normal driving with
+  these scans (0.165 m), so it stays off.
+- **Motion models**: the vehicle model with its noise matched likewise (speed 0.005 |v| + 0.01,
+  yaw rate 0.005 |w| + 0.005, lateral and vertical 0.01 |v|, attitude 0.002 |v|) jitters least
+  (0.008 / 0.011 m) but is less accurate: 0.072 m with the gyro_odometer twist, 0.084-0.087 m with
+  the IMU or the heading rate.
+- **Odometry errors** (added to the twist; noise / 10, 20 effective points, seed 1): a speed scale
+  error of 0.4 % (this vehicle's) or a yaw rate bias up to 0.005 rad/s cost nothing; 2 % cost
+  0.02 m and 5 % 0.13 m (longitudinal lag), a bias of 0.01 rad/s 0.02 m. Estimating them as states
+  would pay off only with larger errors.
+- Not helpful here: 1000-2000 particles, Gauss-Newton moves, `cess_ratio` 0.5.
 
 ## KITTI 07: map representations and particle counts
 
@@ -66,9 +136,8 @@ Using every hardware thread (`thread_num: 0`, 32 threads) was slower than 4-16 t
 
 ## Centimeter-level accuracy
 
-The options of [`kitti_accurate.yaml`](../amcl_3d_core/tools/config/kitti_accurate.yaml)
-(`kitti_evaluation <dataset_dir> 07 config=amcl_3d_core/tools/config/kitti_accurate.yaml`), added
-one at a time to the defaults (500 particles, default motion noise), 3 seeds:
+The options of `kitti_accurate.yaml` (removed with the GICP refinement), added one at a time to the
+defaults of that time (500 particles, default motion noise), 3 seeds:
 
 | configuration | translation RMSE [m] | mean [m] | p95 [m] | max [m] | frames > 5 cm | update mean / p95 [ms] |
 |---|---|---|---|---|---|---|
@@ -109,7 +178,7 @@ one at a time to the defaults (500 particles, default motion noise), 3 seeds:
 The node used `scan_annealing_layers: 5` until tempered SMC replaced it (next sections); annealing
 was then removed.
 
-`kitti_accurate.yaml` now holds the tempered SMC defaults plus GICP refinement: 0.043 m RMSE
+`kitti_accurate.yaml` then held the tempered SMC defaults plus GICP refinement: 0.043 m RMSE
 (p95 0.083 m, seed 1). With tempered SMC, `sigma` 0.1 m and 500 points give the same 0.043 m
 (p95 0.070 m) but a much sharper likelihood that takes more stages, so they were dropped from the
 preset. The annealed configuration above stays 3-5 mm better at this one metric; its covariance

@@ -334,19 +334,6 @@ TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
 
-TEST_F(Amcl3dNodeTest, ScanMatchingRefinesPublishedPose)
-{
-  // The synthetic scans are noise free, so the untempered likelihood is the right model here; with
-  // tempering the particle estimate wanders by a few cm at standstill, and NDT then may settle in
-  // a local minimum of the grid aligned map. This test is about the refinement.
-  start({{"scan_matching.enabled", true}, {"scan_max_effective_points", 0}});
-  publishInitialPose();
-  publishScans(20);
-  // tighter than the particle filter alone (0.1 m, 1 deg in LocalizesFromScansAndPublishesTf)
-  EXPECT_LT(positionError(), 0.02);
-  EXPECT_LT(orientationError(), 0.5 * M_PI / 180.0);
-}
-
 TEST_F(Amcl3dNodeTest, LocalizesWithTemperedSmc)
 {
   start({{"scan_tempered_smc.enabled", true}, {"scan_max_effective_points", 100}});

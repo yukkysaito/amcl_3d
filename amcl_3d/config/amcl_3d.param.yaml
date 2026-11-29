@@ -27,10 +27,12 @@
     initial_particle_num: 500
     scan_sample_num: 200  # scan points per update (0: all)
     # A scan counts as at most this many independent points: its points are strongly correlated,
-    # and treating them as independent makes the filter overconfident. With tempered SMC the
-    # likelihood enters in stages and can be sharper: 100 gives a consistent covariance (NEES ~3);
-    # a single update (scan_tempered_smc.enabled: false) needs 5-10. 0 disables the limit.
-    scan_max_effective_points: 100
+    # and treating them as independent makes the filter overconfident. Together with the motion
+    # noise it sets how much each scan moves the estimate against the odometry: on a real vehicle
+    # (Autoware rosbag, docs/evaluation.md), with the motion noise below, 100 let the noise of each
+    # scan's sampled points move the estimate by 0.03 m from one scan to the next, 10 by 0.013 m
+    # (0.083 -> 0.065 m RMSE). 0 disables the limit.
+    scan_max_effective_points: 10
     # Adaptive tempered SMC with MCMC moves: the scan enters in as many stages as its sharpness
     # needs (conditional ESS kept at cess_ratio N), the moves keep the motion prior, so the
     # particle covariance matches the error. KITTI, 6 sequences x 3 seeds, against the annealed
@@ -59,20 +61,26 @@
       #   (std = scale * |velocity| + bias per sqrt(s), on each axis); robots, handheld sensors
       # vehicle: car-like; uses only the forward speed and the yaw rate (base frame at the rear
       #   axle center) with anisotropic noise that grows with the speed
+      # The noise matches the odometry of a vehicle (wheel speed and a gyro, e.g. Autoware's
+      # gyro_odometer: speed within 0.5 %): larger noise lets each scan pull the estimate around
+      # (docs/evaluation.md). The angular bias term absorbs a yaw rate bias of ~0.01 rad/s (e.g. a
+      # vehicle's own heading rate; 0.002 diverged with it) at the cost of some yaw jitter.
+      # Simulated odometry with a few % of error needs about 10 times more (the C++ defaults, used
+      # by the KITTI evaluation).
       type: twist
       twist:
-        linear_noise_scale: 0.1   # [1/sqrt(s)]
-        linear_noise_bias: 0.1    # [m/s*sqrt(s)]
-        angular_noise_scale: 0.1  # [1/sqrt(s)]
-        angular_noise_bias: 0.02  # [rad/s*sqrt(s)]
+        linear_noise_scale: 0.01   # [1/sqrt(s)]
+        linear_noise_bias: 0.01    # [m/s*sqrt(s)]
+        angular_noise_scale: 0.01  # [1/sqrt(s)]
+        angular_noise_bias: 0.005  # [rad/s*sqrt(s)]
       vehicle:
-        speed_noise_scale: 0.05     # [1/sqrt(s)]
-        speed_noise_bias: 0.05      # [m/s*sqrt(s)]
-        yaw_rate_noise_scale: 0.05  # [1/sqrt(s)]
-        yaw_rate_noise_bias: 0.01   # [rad/s*sqrt(s)]
-        lateral_noise_scale: 0.02   # [1/sqrt(s)] lateral slip per |v|
-        vertical_noise_scale: 0.02  # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
-        attitude_noise_scale: 0.01  # [rad/m*sqrt(s)] roll / pitch rate per |v|
+        speed_noise_scale: 0.005     # [1/sqrt(s)]
+        speed_noise_bias: 0.01       # [m/s*sqrt(s)]
+        yaw_rate_noise_scale: 0.005  # [1/sqrt(s)]
+        yaw_rate_noise_bias: 0.005   # [rad/s*sqrt(s)]
+        lateral_noise_scale: 0.01    # [1/sqrt(s)] lateral slip per |v|
+        vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
+        attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|
         min_noise_speed: 1.0        # [m/s] noise floor, keeps refining while stopped
 
     # applied to each scan in the base frame before sampling
@@ -139,15 +147,6 @@
       particle_num: 20000
       cell_size: 1.0    # [m] grid to find the ground height
       base_height: 0.0  # [m] base frame above the ground
-
-    # refine the published pose by GICP scan matching (cm-level on KITTI); the particles are not
-    # corrected by it
-    scan_matching:
-      enabled: false
-      max_correction: 1.0  # [m] reject matches farther than this from the particle estimate
-      gicp:
-        max_correspondence_distance: 1.0  # [m]
-        robust_kernel_width: 3.0          # Cauchy kernel on the Mahalanobis distance of a pair
 
     augmented_mcl:
       enabled: false

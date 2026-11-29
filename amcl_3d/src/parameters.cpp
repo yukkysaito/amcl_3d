@@ -152,18 +152,6 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     node, "global_localization.cell_size", 1.0, "Grid cell size to find the ground [m]");
   p.global_localization.sampler.base_height = declare<double>(
     node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
-
-  auto & matching = p.scan_matching;
-  matching.enabled = declare<bool>(
-    node, "scan_matching.enabled", false, "Refine the estimate by scan matching (GICP)");
-  const GicpScanMatcher::Params gicp_matcher_defaults;
-  matching.gicp.max_correspondence_distance = declare<double>(
-    node, "scan_matching.gicp.max_correspondence_distance",
-    gicp_matcher_defaults.max_correspondence_distance, "Pairs farther apart are dropped [m]");
-  matching.gicp.robust_kernel_width = declare<double>(
-    node, "scan_matching.gicp.robust_kernel_width", gicp_matcher_defaults.robust_kernel_width,
-    "Cauchy kernel width on the Mahalanobis distance of a pair");
-  matching.gicp.thread_num = thread_num;
   return p;
 }
 
@@ -331,11 +319,6 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   expansion.stddev = declareVector6(
     node, "expansion_reset.stddev", defaults.expansion_reset.stddev,
     "Spread: x, y, z [m], roll, pitch, yaw [rad]");
-
-  auto & matching = p.scan_matching;
-  matching.max_correction = declare<double>(
-    node, "scan_matching.max_correction", defaults.scan_matching.max_correction,
-    "Matched poses farther than this from the estimate are rejected [m]");
 
   auto & augmented = p.augmented_mcl;
   augmented.enabled = declare<bool>(

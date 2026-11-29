@@ -31,7 +31,7 @@ namespace amcl_3d
 ///   ~/input/odom        (nav_msgs/Odometry)                        twist used for prediction
 ///   ~/input/imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
 ///   ~/input/points      (sensor_msgs/PointCloud2)                  LiDAR scan used for correction
-/// Publications, estimate in the global frame (refined by scan matching if enabled):
+/// Publications, estimate in the global frame:
 ///   ~/output/pose                 (geometry_msgs/PoseStamped)
 ///   ~/output/pose_with_covariance (geometry_msgs/PoseWithCovarianceStamped)
 ///   ~/debug/particles             (geometry_msgs/PoseArray)
@@ -56,8 +56,8 @@ private:
     const std_srvs::srv::Trigger::Request::SharedPtr request,
     std_srvs::srv::Trigger::Response::SharedPtr response);
 
-  /// Builds everything derived from the map: the measurement map, the global localization
-  /// sampler and the scan matcher.
+  /// Builds everything derived from the map: the measurement map and the global localization
+  /// sampler.
   void setMap(const PointCloud::Ptr & map);
   void addTwist(const Twist & twist, const builtin_interfaces::msg::Time & stamp);
   /// Whether `stamp` is more than max_stamp_lead ahead of the node clock (warns if so).

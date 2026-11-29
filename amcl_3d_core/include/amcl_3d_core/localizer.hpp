@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,7 +13,6 @@
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood.hpp"
 #include "amcl_3d_core/resampler/kld_resampler.hpp"
 #include "amcl_3d_core/scan_filter.hpp"
-#include "amcl_3d_core/scan_matcher/scan_matcher.hpp"
 #include "amcl_3d_core/sensor.hpp"
 #include "amcl_3d_core/twist_history.hpp"
 #include "amcl_3d_core/types.hpp"
@@ -88,13 +86,6 @@ struct LocalizerParams
     Vector6d stddev = (Vector6d() << 0.3, 0.3, 0.05, 0.01, 0.01, 0.1).finished();
   } expansion_reset;
 
-  /// Refinement of the estimate by scan matching; active when a ScanMatcher is set.
-  struct ScanMatching
-  {
-    /// Matched poses farther than this from the particle filter estimate are rejected [m].
-    double max_correction = 1.0;
-  } scan_matching;
-
   /// How estimate() summarizes the particles. The mean of a multimodal cloud lies between its
   /// modes, where no particle is; the best cluster stays on the most likely mode.
   struct Estimate
@@ -136,7 +127,7 @@ const char * toString(LocalizerStatus status);
 /// Sensors: any measurement is fused by update() through a MeasurementModel of it, so a new
 /// sensor (camera landmarks, GNSS, ...) needs a model and an addSensor() call, no change here.
 /// SensorParams sets per sensor how sharp its likelihood may be and whether it drives recovery.
-/// Scans have a dedicated entry point because they share filtering, sampling and scan matching.
+/// Scans have a dedicated entry point because they share filtering and sampling.
 class Localizer
 {
 public:
@@ -150,8 +141,6 @@ public:
   // Extension points: replace the models built from the parameters.
   void setMotionModel(std::unique_ptr<MotionModel> model);
   void setResampler(std::unique_ptr<Resampler> resampler);
-  /// Enables refinement by scan matching (nullptr disables it).
-  void setScanMatcher(std::unique_ptr<ScanMatcher> matcher) { scan_matcher_ = std::move(matcher); }
   /// Registers a sensor for update(). Throws std::invalid_argument for a negative threshold.
   SensorId addSensor(const SensorParams & params);
   /// Throws std::out_of_range for an unknown id.
@@ -191,9 +180,8 @@ public:
     SensorId sensor, std::shared_ptr<const MeasurementModel> model, const Time & stamp);
 
   /// Filters and samples a scan given in the base frame, then update() with the point cloud
-  /// likelihood, then refines the estimate by scan matching if a ScanMatcher is set and the scan
-  /// is the newest measurement. The sample is drawn from a generator seeded by the stamp, so that
-  /// it does not depend on the arrival order.
+  /// likelihood. The sample is drawn from a generator seeded by the stamp, so that it does not
+  /// depend on the arrival order.
   LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp);
 
   /// update() with an absolute pose observation (e.g. external scan matching, GNSS).
@@ -202,8 +190,6 @@ public:
   // State at the newest measurement.
   /// Pose and covariance of the particles, as set by LocalizerParams::estimate.
   PoseWithCovariance estimate() const;
-  /// Pose refined by scan matching of the newest measurement, if it is a scan and matched.
-  std::optional<Pose> refinedPose() const;
   const ParticleSet & particles() const { return current().filter.particles(); }
   double effectiveSampleSize() const { return current().filter.effectiveSampleSize(); }
   /// Likelihood of the newest measurement update, for diagnostics.
@@ -258,14 +244,12 @@ private:
   bool needsResampling(const ParticleFilter & filter) const;
   std::vector<Eigen::Vector3d> samplePoints(
     const std::vector<Eigen::Vector3d> & points, const Time & stamp) const;
-  void refineByScanMatching(const std::vector<Eigen::Vector3d> & points, const Time & stamp);
 
   LocalizerParams params_;
   std::vector<SensorParams> sensors_;
   std::vector<std::unique_ptr<const MeasurementUpdate>> updates_;  // per sensor
   std::unique_ptr<MotionModel> motion_model_;
   std::unique_ptr<Resampler> resampler_;
-  std::unique_ptr<ScanMatcher> scan_matcher_;
   GaussianPoseSampler injection_sampler_;
   GaussianPoseSampler expansion_sampler_;
   ScanFilter scan_filter_;
@@ -278,7 +262,6 @@ private:
   std::deque<Entry> history_;
   TwistHistory twists_;
   size_t replayed_count_ = 0;
-  std::optional<std::pair<Time, Pose>> refined_pose_;
 };
 
 }  // namespace amcl_3d

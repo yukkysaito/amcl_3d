@@ -56,7 +56,6 @@ add_library(${PROJECT_NAME} SHARED
   src/resampler/kld_resampler.cpp
   src/resampler/systematic_resampler.cpp
   src/scan_filter.cpp
-  src/scan_matcher/gicp_scan_matcher.cpp
   src/transition_prior.cpp
   src/update/measurement_update.cpp
   src/update/move_kernel.cpp
@@ -90,11 +89,14 @@ endif()
 # Evaluation on public datasets (no extra dependency)
 option(AMCL3D_BUILD_TOOLS "Build evaluation tools" ON)
 if(AMCL3D_BUILD_TOOLS)
+  find_package(PCL REQUIRED COMPONENTS io)  # Autoware's map tiles
   add_executable(kitti_evaluation tools/kitti_evaluation.cpp tools/kitti_dataset.cpp)
+  add_executable(autoware_evaluation tools/autoware_evaluation.cpp tools/autoware_dataset.cpp)
   add_executable(likelihood_benchmark tools/likelihood_benchmark.cpp)
-  foreach(tool kitti_evaluation likelihood_benchmark)
+  foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark)
     target_link_libraries(${tool} ${PROJECT_NAME})
   endforeach()
+  target_link_libraries(autoware_evaluation ${PCL_IO_LIBRARIES})
 endif()
 
 set(TEST_SOURCES
@@ -106,7 +108,6 @@ set(TEST_SOURCES
   test/test_motion_model.cpp
   test/test_resampler.cpp
   test/test_scan_filter.cpp
-  test/test_scan_matcher.cpp
   test/test_tempered_smc.cpp
   test/test_twist_history.cpp
   test/test_asynchronous_localizer.cpp
