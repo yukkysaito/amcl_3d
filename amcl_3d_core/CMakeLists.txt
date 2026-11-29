@@ -89,14 +89,12 @@ endif()
 # Evaluation on public datasets (no extra dependency)
 option(AMCL3D_BUILD_TOOLS "Build evaluation tools" ON)
 if(AMCL3D_BUILD_TOOLS)
-  find_package(PCL REQUIRED COMPONENTS io)  # Autoware's map tiles
   add_executable(kitti_evaluation tools/kitti_evaluation.cpp tools/kitti_dataset.cpp)
   add_executable(autoware_evaluation tools/autoware_evaluation.cpp tools/autoware_dataset.cpp)
   add_executable(likelihood_benchmark tools/likelihood_benchmark.cpp)
   foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark)
     target_link_libraries(${tool} ${PROJECT_NAME})
   endforeach()
-  target_link_libraries(autoware_evaluation ${PCL_IO_LIBRARIES})
 endif()
 
 set(TEST_SOURCES
