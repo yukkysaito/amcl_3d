@@ -28,11 +28,11 @@ def generate_launch_description():
         parameters=[LaunchConfiguration('param_file'),
                     {'use_sim_time': LaunchConfiguration('use_sim_time')}],
         remappings=[
-            ('map', LaunchConfiguration('input_map')),
-            ('points', LaunchConfiguration('input_points')),
-            ('odom', LaunchConfiguration('input_odom')),
-            ('imu', LaunchConfiguration('input_imu')),
-            ('initialpose', LaunchConfiguration('input_initialpose')),
+            ('~/input/map', LaunchConfiguration('input_map')),
+            ('~/input/points', LaunchConfiguration('input_points')),
+            ('~/input/odom', LaunchConfiguration('input_odom')),
+            ('~/input/imu', LaunchConfiguration('input_imu')),
+            ('~/input/initialpose', LaunchConfiguration('input_initialpose')),
         ],
     )
 

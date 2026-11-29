@@ -39,13 +39,16 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   using std::placeholders::_1;
   using std::placeholders::_2;
 
-  pose_pub_ =
-    create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("pose", rclcpp::QoS(10));
-  particles_pub_ = create_publisher<geometry_msgs::msg::PoseArray>("particles", rclcpp::QoS(1));
+  pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/output/pose", rclcpp::QoS(10));
+  pose_with_covariance_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+    "~/output/pose_with_covariance", rclcpp::QoS(10));
+  particles_pub_ =
+    create_publisher<geometry_msgs::msg::PoseArray>("~/debug/particles", rclcpp::QoS(1));
 
   if (params_.node.map_pcd_file.empty()) {
     map_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      "map", rclcpp::QoS(1).transient_local().reliable(), std::bind(&Amcl3dNode::onMap, this, _1));
+      "~/input/map", rclcpp::QoS(1).transient_local().reliable(),
+      std::bind(&Amcl3dNode::onMap, this, _1));
   } else {
     PointCloud::Ptr map(new PointCloud);
     if (pcl::io::loadPCDFile(params_.node.map_pcd_file, *map) != 0) {
@@ -54,15 +57,18 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
     setMap(map);
   }
   initial_pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-    "initialpose", rclcpp::QoS(1), std::bind(&Amcl3dNode::onInitialPose, this, _1));
+    "~/input/initialpose", rclcpp::QoS(1), std::bind(&Amcl3dNode::onInitialPose, this, _1));
   odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-    "odom", rclcpp::SensorDataQoS().keep_last(100), std::bind(&Amcl3dNode::onOdometry, this, _1));
+    "~/input/odom", rclcpp::SensorDataQoS().keep_last(100),
+    std::bind(&Amcl3dNode::onOdometry, this, _1));
   if (params_.node.use_imu) {
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
-      "imu", rclcpp::SensorDataQoS().keep_last(100), std::bind(&Amcl3dNode::onImu, this, _1));
+      "~/input/imu", rclcpp::SensorDataQoS().keep_last(100),
+      std::bind(&Amcl3dNode::onImu, this, _1));
   }
   points_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-    "points", rclcpp::SensorDataQoS().keep_last(1), std::bind(&Amcl3dNode::onPointCloud, this, _1));
+    "~/input/points", rclcpp::SensorDataQoS().keep_last(1),
+    std::bind(&Amcl3dNode::onPointCloud, this, _1));
   global_localization_srv_ = create_service<std_srvs::srv::Trigger>(
     "~/global_localization", std::bind(&Amcl3dNode::onGlobalLocalization, this, _1, _2));
 }
@@ -298,7 +304,12 @@ void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
   pose_msg.header.stamp = stamp;
   pose_msg.header.frame_id = params_.node.global_frame_id;
   pose_msg.pose = toMsg(estimate);
-  pose_pub_->publish(pose_msg);
+  pose_with_covariance_pub_->publish(pose_msg);
+
+  geometry_msgs::msg::PoseStamped pose_stamped;
+  pose_stamped.header = pose_msg.header;
+  pose_stamped.pose = pose_msg.pose.pose;
+  pose_pub_->publish(pose_stamped);
 
   if (params_.node.publish_particles && particles_pub_->get_subscription_count() > 0) {
     geometry_msgs::msg::PoseArray particles_msg;

@@ -91,7 +91,7 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     "A scan this much older than the newest one restarts the filter at its estimate [s]");
   p.publish_tf = declare<bool>(node, "publish_tf", true, "Publish the map->odom transform");
   p.publish_particles =
-    declare<bool>(node, "publish_particles", true, "Publish the particles as a PoseArray");
+    declare<bool>(node, "publish_particles", true, "Publish the particles on ~/debug/particles");
   p.default_initial_pose_stddev = declareVector6(
     node, "default_initial_pose_stddev", (Vector6d() << 0.5, 0.5, 0.1, 0.02, 0.02, 0.2).finished(),
     "Std dev used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]");

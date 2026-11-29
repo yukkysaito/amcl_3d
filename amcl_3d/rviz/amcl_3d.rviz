@@ -42,7 +42,7 @@ Visualization Manager:
       Name: Particles
       Enabled: true
       Topic:
-        Value: /particles
+        Value: /amcl_3d/debug/particles
       Shape: Arrow (Flat)
       Color: 0; 170; 255
       Arrow Length: 0.3
@@ -50,7 +50,7 @@ Visualization Manager:
       Name: Pose
       Enabled: true
       Topic:
-        Value: /pose
+        Value: /amcl_3d/output/pose_with_covariance
       Shape: Axes
       Axes Length: 1
       Axes Radius: 0.1

@@ -144,15 +144,16 @@ protected:
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(io_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, io_, false);
 
-    map_pub_ =
-      io_->create_publisher<sensor_msgs::msg::PointCloud2>("map", rclcpp::QoS(1).transient_local());
-    initial_pose_pub_ = io_->create_publisher<PoseMsg>("initialpose", 1);
-    points_pub_ =
-      io_->create_publisher<sensor_msgs::msg::PointCloud2>("points", rclcpp::SensorDataQoS());
-    pose_sub_ = io_->create_subscription<PoseMsg>("pose", 10, [this](PoseMsg::SharedPtr msg) {
-      last_pose_ = msg;
-      ++pose_count_;
-    });
+    map_pub_ = io_->create_publisher<sensor_msgs::msg::PointCloud2>(
+      "/amcl_3d/input/map", rclcpp::QoS(1).transient_local());
+    initial_pose_pub_ = io_->create_publisher<PoseMsg>("/amcl_3d/input/initialpose", 1);
+    points_pub_ = io_->create_publisher<sensor_msgs::msg::PointCloud2>(
+      "/amcl_3d/input/points", rclcpp::SensorDataQoS());
+    pose_sub_ = io_->create_subscription<PoseMsg>(
+      "/amcl_3d/output/pose_with_covariance", 10, [this](PoseMsg::SharedPtr msg) {
+        last_pose_ = msg;
+        ++pose_count_;
+      });
 
     map_pub_->publish(toMsg(*map_, "map", io_->now()));
     spinUntil([] { return false; }, 300ms);  // let the node build the map

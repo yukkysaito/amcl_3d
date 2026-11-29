@@ -53,14 +53,17 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 
 | topic | type | |
 |---|---|---|
-| `map` | `sensor_msgs/PointCloud2` (transient local) | map points (or set `map_pcd_file`) |
-| `initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | (re)initializes the particles |
-| `odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction |
-| `imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
-| `points` | `sensor_msgs/PointCloud2` | LiDAR scan, any frame with a TF to the base frame |
-| `pose` (out) | `geometry_msgs/PoseWithCovarianceStamped` | estimate in the global frame |
-| `particles` (out) | `geometry_msgs/PoseArray` | |
+| `~/input/map` | `sensor_msgs/PointCloud2` (transient local) | map points (or set `map_pcd_file`) |
+| `~/input/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | (re)initializes the particles |
+| `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction |
+| `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
+| `~/input/points` | `sensor_msgs/PointCloud2` | LiDAR scan, any frame with a TF to the base frame |
+| `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame |
+| `~/output/pose_with_covariance` | `geometry_msgs/PoseWithCovarianceStamped` | estimate with the covariance of the particles |
+| `~/debug/particles` | `geometry_msgs/PoseArray` | |
 | `tf` (out) | | `map` -> `odom` |
+
+The launch file remaps the inputs (`input_*` arguments).
 
 Service `~/global_localization` (`std_srvs/Trigger`) spreads particles over the whole map
 (use `resampling.type: kld` with it).
