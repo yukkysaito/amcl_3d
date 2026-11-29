@@ -6,6 +6,7 @@
 
 #include <Eigen/Geometry>
 #include <geometry_msgs/msg/pose_array.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <memory>
 #include <nav_msgs/msg/odometry.hpp>
@@ -25,16 +26,16 @@ namespace amcl_3d
 /// ROS 2 interface of the 3D Monte Carlo localization.
 ///
 /// Subscriptions:
-///   map         (sensor_msgs/PointCloud2, transient local) map points
-///   initialpose (geometry_msgs/PoseWithCovarianceStamped)  (re)initializes the particles
-///   odom        (nav_msgs/Odometry)                        twist used for prediction
-///   imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
-///   points      (sensor_msgs/PointCloud2)                  LiDAR scan used for correction
-/// Publications:
-///   pose        (geometry_msgs/PoseWithCovarianceStamped)  estimate in the global frame
-///                                                          (refined by scan matching if enabled)
-///   particles   (geometry_msgs/PoseArray)
-///   tf          global_frame -> odom_frame
+///   ~/input/map         (sensor_msgs/PointCloud2, transient local) map points
+///   ~/input/initialpose (geometry_msgs/PoseWithCovarianceStamped)  (re)initializes the particles
+///   ~/input/odom        (nav_msgs/Odometry)                        twist used for prediction
+///   ~/input/imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
+///   ~/input/points      (sensor_msgs/PointCloud2)                  LiDAR scan used for correction
+/// Publications, estimate in the global frame (refined by scan matching if enabled):
+///   ~/output/pose                 (geometry_msgs/PoseStamped)
+///   ~/output/pose_with_covariance (geometry_msgs/PoseWithCovarianceStamped)
+///   ~/debug/particles             (geometry_msgs/PoseArray)
+///   tf                            global_frame -> odom_frame
 /// Services:
 ///   ~/global_localization (std_srvs/Trigger)              spreads particles over the whole map
 ///
@@ -86,7 +87,9 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr points_sub_;
-  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr
+    pose_with_covariance_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr particles_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr global_localization_srv_;
 };
