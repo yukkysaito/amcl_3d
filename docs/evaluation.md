@@ -47,23 +47,24 @@ by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_datase
   pose on top of its slowly varying bias
 - initial guess 0.5 m / 1.7 deg off, 500 particles, tempered SMC with random walk moves,
   `cess_ratio` 0.15; 5 seeds (means, RMSE range in parentheses); timing on 4 threads of an
-  Ryzen 9 5900X with 6 runs in parallel (a single run of the defaults: 3.0 ms)
+  Ryzen 9 5900X with 6 runs in parallel (a single run with the vehicle preset: 3.0 ms)
 
 | configuration | RMSE [m] | p95 [m] | max [m] | jitter lon / lat [m] | yaw jitter [deg] | update [ms] |
 |---|---|---|---|---|---|---|
-| previous defaults: C++ motion noise, 100 effective points | 0.135 (0.133-0.136) | 0.251 | 0.590 | 0.117 / 0.099 | 0.129 | 15.9 |
-| C++ motion noise, 10 effective points | 0.104 (0.103-0.106) | 0.200 | 0.417 | 0.073 / 0.064 | 0.090 | 8.8 |
+| C++ motion noise, 100 effective points (the former node defaults) | 0.135 (0.133-0.136) | 0.251 | 0.590 | 0.117 / 0.099 | 0.129 | 15.9 |
+| C++ motion noise, 10 effective points (`amcl_3d.param.yaml`) | 0.104 (0.103-0.106) | 0.200 | 0.417 | 0.073 / 0.064 | 0.090 | 8.8 |
 | motion noise / 10, 100 effective points | 0.083 (0.078-0.085) | 0.155 | 0.372 | 0.034 / 0.031 | 0.092 | 10.9 |
-| **motion noise / 10, 10 effective points (defaults)** | **0.065 (0.061-0.067)** | **0.119** | 0.216 | **0.013 / 0.012** | 0.038 | 5.7 |
+| **motion noise / 10, 10 effective points (with `vehicle.param.yaml`)** | **0.065 (0.061-0.067)** | **0.119** | 0.216 | **0.013 / 0.012** | 0.038 | 5.7 |
 | the same, 250 particles | 0.068 (0.067-0.071) | 0.127 | 0.233 | 0.014 / 0.012 | 0.039 | 4.0 |
 | the same, odometry: wheel speed + IMU angular velocity | 0.068 (0.065-0.073) | 0.127 | 0.239 | 0.013 / 0.012 | 0.038 | 6.6 |
 | the same, odometry: wheel speed + the vehicle's heading rate | 0.071 (0.066-0.073) | 0.130 | 0.262 | 0.013 / 0.012 | 0.040 | 8.0 |
 | the same, initial guess 5 m / 11 deg off (initial stddev 3 m / 17 deg) | 0.065 (0.061-0.070) | 0.123 | 0.233 | 0.013 / 0.012 | 0.038 | 8.1 |
-| previous defaults, initial guess 5 m / 11 deg off | 0.135 (0.134-0.135) | 0.253 | 0.708 | 0.118 / 0.099 | 0.129 | 13.7 |
+| C++ motion noise, 100 effective points, initial guess 5 m / 11 deg off | 0.135 (0.134-0.135) | 0.253 | 0.708 | 0.118 / 0.099 | 0.129 | 13.7 |
 | Autoware's NDT | 0.058 | 0.111 | 0.207 | 0.034 / 0.026 | 0.033 | |
 
 ("motion noise / 10": twist model, linear 0.01 |v| + 0.01 m/s, angular 0.01 |w| + 0.005 rad/s per
-sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
+sqrt(s), now `config/vehicle.param.yaml`; the C++ defaults and the generic `amcl_3d.param.yaml`
+are ten times larger, angular bias 0.02, for odometry with a few % of error.)
 
 - **Why the estimate jittered**: the C++ default noise is sized for KITTI's simulated odometry (2 %
   scale error, 0.1 m/s noise): at 10 m/s it spreads the particles by ~0.35 m per axis per scan,
@@ -80,7 +81,7 @@ sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
   absorbs it. The angular bias term trades yaw jitter for that robustness (0.002: 0.021 deg,
   0.005: 0.038 deg, 0.01: 0.059 deg) at the same position error.
 - **Initialization**: a wrong but confident initial guess (5 m off with a 0.7 m stddev) recovered
-  in 7 s with the previous defaults, whose diffusion searched the surroundings, and not within a
+  in 7 s with the C++ motion noise, whose diffusion searched the surroundings, and not within a
   minute with the matched noise. With an initial stddev covering the error, the matched noise
   converges on the first scan (last rows). Expansion resetting: see below.
 - **Motion models**: the vehicle model with its noise matched likewise (speed 0.005 |v| + 0.01,
@@ -344,7 +345,8 @@ proposals are kept, so a step costs one evaluation like the random walk. Same be
 
 - At the cost of annealing or less, tempered SMC with random walk moves and a conditional ESS
   of 0.15 (fewer, larger stages) is more accurate in every scenario and its covariance is
-  consistent: it is the node default now (`scan_tempered_smc`, `scan_max_effective_points: 100`).
+  consistent: it is the node default now (`scan_tempered_smc`; `scan_max_effective_points` was
+  100 then, 10 since the [Autoware rosbag](#autoware-rosbag-real-odometry) evaluation).
 - Gauss-Newton moves are the most accurate near the truth (acceptance 0.47-0.52) but recover
   worse from a wrong pose: the local curvature pulls a particle into the nearest basin, which is
   what a far-off particle should leave. It stays as the option for accuracy near the truth.

@@ -17,7 +17,8 @@
 // - The filter is initialized off the ground truth by `init_offset` (forward) and
 //   `init_yaw_offset`, with a distribution of `init_stddev` / `init_yaw_stddev`.
 //
-// Options (defaults: the node configuration, amcl_3d/config/amcl_3d.param.yaml):
+// Options (defaults: the node configuration with the vehicle preset, amcl_3d/config/
+// amcl_3d.param.yaml and vehicle.param.yaml):
 // odometry=gyro_odometer|wheel_imu|wheel
 // update=tsmc|importance kernel=rwm|gn cess=<r> max_stages=<n> mcmc_steps=<n>
 // particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> resolution=<m> device=cpu|cuda
@@ -99,7 +100,7 @@ struct Config
 
   Config()
   {
-    // amcl_3d.param.yaml: the noise of a vehicle's wheel speed and gyro
+    // vehicle.param.yaml: the noise of a vehicle's wheel speed and gyro
     vehicle.speed_noise_scale = 0.005;
     vehicle.speed_noise_bias = 0.01;
     vehicle.yaw_rate_noise_scale = 0.005;

@@ -29,9 +29,9 @@
     # A scan counts as at most this many independent points: its points are strongly correlated,
     # and treating them as independent makes the filter overconfident. Together with the motion
     # noise it sets how much each scan moves the estimate against the odometry: on a real vehicle
-    # (Autoware rosbag, docs/evaluation.md), with the motion noise below, 100 let the noise of each
-    # scan's sampled points move the estimate by 0.03 m from one scan to the next, 10 by 0.013 m
-    # (0.083 -> 0.065 m RMSE). 0 disables the limit.
+    # (Autoware rosbag, docs/evaluation.md), 100 let the noise of each scan's sampled points move
+    # the estimate around, 10 less (0.135 -> 0.105 m RMSE with the motion noise below, 0.083 ->
+    # 0.065 m with config/vehicle.param.yaml). 0 disables the limit.
     scan_max_effective_points: 10
     # Adaptive tempered SMC with MCMC moves: the scan enters in as many stages as its sharpness
     # needs (conditional ESS kept at cess_ratio N), the moves keep the motion prior, so the
@@ -61,30 +61,24 @@
       #   (std = scale * |velocity| + bias per sqrt(s), on each axis); robots, handheld sensors
       # vehicle: car-like; uses only the forward speed and the yaw rate (base frame at the rear
       #   axle center) with anisotropic noise that grows with the speed
-      # The noise matches the odometry of a vehicle (wheel speed and a gyro, e.g. Autoware's
-      # gyro_odometer: speed within 0.5 %): larger noise lets each scan pull the estimate around
-      # (docs/evaluation.md). The angular bias term absorbs the error of a vehicle's own heading
-      # rate (0.002 diverged with it: its error changes by ~0.01 rad/s within a minute, which
-      # angular_velocity_bias cannot follow) at the cost of some jitter. With a 3-axis gyro
-      # (use_imu) and angular_velocity_bias enabled, 0.002 follows the body's roll and pitch
-      # vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
-      # 0.038 -> 0.021 deg, at the same position error.
-      # Simulated odometry with a few % of error needs about 10 times more (the C++ defaults, used
-      # by the KITTI evaluation).
+      # The noise covers odometry with a few % of error (robots, simulated odometry: the KITTI
+      # evaluation). It should match the odometry: larger noise lets each scan pull the estimate
+      # around, smaller noise trusts the odometry's errors. Accurate odometry (a car's wheel speed
+      # and gyro) needs about 10 times less: config/vehicle.param.yaml.
       type: twist
       twist:
-        linear_noise_scale: 0.01   # [1/sqrt(s)]
-        linear_noise_bias: 0.01    # [m/s*sqrt(s)]
-        angular_noise_scale: 0.01  # [1/sqrt(s)]
-        angular_noise_bias: 0.005  # [rad/s*sqrt(s)]
+        linear_noise_scale: 0.1   # [1/sqrt(s)]
+        linear_noise_bias: 0.1    # [m/s*sqrt(s)]
+        angular_noise_scale: 0.1  # [1/sqrt(s)]
+        angular_noise_bias: 0.02  # [rad/s*sqrt(s)]
       vehicle:
-        speed_noise_scale: 0.005     # [1/sqrt(s)]
-        speed_noise_bias: 0.01       # [m/s*sqrt(s)]
-        yaw_rate_noise_scale: 0.005  # [1/sqrt(s)]
-        yaw_rate_noise_bias: 0.005   # [rad/s*sqrt(s)]
-        lateral_noise_scale: 0.01    # [1/sqrt(s)] lateral slip per |v|
-        vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
-        attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|
+        speed_noise_scale: 0.05     # [1/sqrt(s)]
+        speed_noise_bias: 0.05      # [m/s*sqrt(s)]
+        yaw_rate_noise_scale: 0.05  # [1/sqrt(s)]
+        yaw_rate_noise_bias: 0.01   # [rad/s*sqrt(s)]
+        lateral_noise_scale: 0.02   # [1/sqrt(s)] lateral slip per |v|
+        vertical_noise_scale: 0.02  # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
+        attitude_noise_scale: 0.01  # [rad/m*sqrt(s)] roll / pitch rate per |v|
         min_noise_speed: 1.0        # [m/s] noise floor, keeps refining while stopped
 
     # Estimates the bias of the twist's angular velocity from what the scans correct, and
