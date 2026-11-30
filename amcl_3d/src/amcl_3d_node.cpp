@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "amcl_3d/conversions.hpp"
-#include "amcl_3d_core/scan_matcher/gicp_scan_matcher.hpp"
 
 namespace amcl_3d
 {
@@ -97,12 +96,6 @@ void Amcl3dNode::setMap(const PointCloud::Ptr & map)
     localizer_->setPointCloudLikelihood(likelihood);
     global_sampler_ =
       std::make_unique<GroundPoseSampler>(*map, params_.node.global_localization.sampler);
-    const auto & matching = params_.node.scan_matching;
-    if (matching.enabled) {
-      auto matcher = std::make_unique<GicpScanMatcher>(map, matching.gicp);
-      RCLCPP_INFO(get_logger(), "%s", matcher->description().c_str());
-      localizer_->setScanMatcher(std::move(matcher));
-    }
     RCLCPP_INFO(get_logger(), "map received: %zu points", map->size());
   } catch (const std::invalid_argument & e) {
     RCLCPP_ERROR(get_logger(), "invalid map: %s", e.what());
@@ -295,10 +288,7 @@ void Amcl3dNode::onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
 
 void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
 {
-  PoseWithCovariance estimate = localizer_->estimate();
-  if (const auto refined = localizer_->refinedPose()) {
-    estimate.pose = *refined;  // the covariance still describes the particle cloud
-  }
+  const PoseWithCovariance estimate = localizer_->estimate();
 
   geometry_msgs::msg::PoseWithCovarianceStamped pose_msg;
   pose_msg.header.stamp = stamp;

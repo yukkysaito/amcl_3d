@@ -11,7 +11,6 @@
 #include "amcl_3d_core/point_cloud_likelihood/likelihood_field.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/ndt_likelihood.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
-#include "amcl_3d_core/scan_matcher/gicp_scan_matcher.hpp"
 #include "test_utils.hpp"
 
 namespace amcl_3d
@@ -305,23 +304,6 @@ TEST_F(RoomLocalizationTest, TemperedSmcConcentratesTheParticlesWhereTheScanFits
   const double plain = meanError(false);
   const double tempered = meanError(true);
   EXPECT_LT(tempered, 0.5 * plain) << "plain " << plain << " m, tempered SMC " << tempered << " m";
-}
-
-TEST_F(RoomLocalizationTest, GicpScanMatchingRefinesTheEstimate)
-{
-  params_.scan_filter.voxel_size = 0.2;
-  Localizer localizer(params_);
-  localizer.setPointCloudLikelihood(distanceFieldLikelihood());
-  localizer.setScanMatcher(std::make_unique<GicpScanMatcher>(map_, GicpScanMatcher::Params{}));
-  localizer.initialize(
-    initialGuess(0.3, (Vector6d() << 0.1, 0.1, 0.0, 0.0, 0.0, 0.02).finished()), seconds(0.0));
-  runUpdates(localizer, 20);
-  ASSERT_TRUE(localizer.refinedPose().has_value());
-  const Pose & refined = *localizer.refinedPose();
-  EXPECT_LT((refined.position - true_pose_.position).norm(), 0.005);
-  EXPECT_LT(refined.orientation.angularDistance(true_pose_.orientation), 0.05 * M_PI / 180.0);
-  // and more precise than the particles alone
-  EXPECT_LT((refined.position - true_pose_.position).norm(), positionError(localizer));
 }
 
 TEST_F(RoomLocalizationTest, GlobalLocalizationWithKldSampling)

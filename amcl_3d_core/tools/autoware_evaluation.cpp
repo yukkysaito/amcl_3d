@@ -1,0 +1,366 @@
+// Evaluates the localizer on an Autoware rosbag against the bag's kinematic state.
+//
+//   autoware_evaluation <dataset_dir> <map_dir> [key=value ...]
+//
+// <dataset_dir> is extracted from the rosbag by extract_autoware_dataset.py; <map_dir> holds
+// Autoware's divided point cloud map (pointcloud_map.pcd/*.pcd, 20 m tiles).
+//
+// Protocol (see docs/evaluation.md):
+// - Every scan of the bag (/localization/util/downsample/pointcloud, the input of Autoware's NDT)
+//   is localized in time order with the real odometry.
+// - The ground truth is /localization/kinematic_state (Autoware's EKF fusing NDT and odometry),
+//   interpolated at the scan stamps; Autoware's NDT poses are reported against it as a reference.
+// - Errors are in the vehicle frame (longitudinal, lateral, vertical) and yaw. Jitter is the RMS of
+//   the change of the error from one scan to the next: the noise of the published pose on top of
+//   its slowly varying bias.
+// - The filter is initialized off the ground truth by `init_offset` (forward) and
+//   `init_yaw_offset`, with a distribution of `init_stddev` / `init_yaw_stddev`.
+//
+// Options (defaults: the node configuration, amcl_3d/config/amcl_3d.param.yaml):
+// odometry=gyro_odometer|wheel_imu|wheel
+// update=tsmc|importance kernel=rwm|gn cess=<r> max_stages=<n> mcmc_steps=<n>
+// particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> resolution=<m> device=cpu|cuda
+// motion=twist|vehicle
+//   speed_noise_scale= speed_noise_bias= yaw_rate_noise_scale= yaw_rate_noise_bias=
+//   lateral_noise_scale= vertical_noise_scale= attitude_noise_scale= (vehicle)
+//   linear_noise_scale= linear_noise_bias= angular_noise_scale= angular_noise_bias= (twist)
+// speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
+// init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
+// expansion_reset=0|1 threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
+// output=<trajectory.csv>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "amcl_3d_core/localizer.hpp"
+#include "amcl_3d_core/math.hpp"
+#include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
+#include "autoware_dataset.hpp"
+#include "statistics.hpp"
+
+using namespace amcl_3d;
+using namespace autoware_dataset;
+using evaluation::summarize;
+using evaluation::yawOf;
+
+namespace
+{
+constexpr double kWarmup = 5.0;  // [s] excluded from the statistics
+
+struct Config
+{
+  std::string odometry = "gyro_odometer";
+  std::string update = "tsmc";
+  std::string kernel = "rwm";
+  double cess = 0.15;
+  size_t max_stages = 8;
+  size_t mcmc_steps = 1;
+  size_t particles = 500;
+  size_t sample = 200;
+  size_t effective = 10;
+  double voxel = 0.5;  // [m] scan filter
+  double sigma = 0.2;
+  double resolution = 0.2;
+  std::string device = "cpu";
+  std::string motion = "twist";
+  VehicleMotionModel::Params vehicle;
+  TwistMotionModel::Params twist;
+  double speed_scale = 1.0;
+  double yaw_rate_bias = 0.0;
+  double init_offset = 0.5;
+  double init_yaw_offset = 0.03;
+  double init_stddev = 0.7;
+  double init_yaw_stddev = 0.1;
+  bool expansion_reset = false;
+  size_t threads = 4;
+  uint64_t seed = 1;
+  double start = 0.0;
+  double duration = 0.0;  // 0: to the end
+  double map_margin = 120.0;
+  std::string output;
+
+  Config()
+  {
+    // amcl_3d.param.yaml: the noise of a vehicle's wheel speed and gyro
+    vehicle.speed_noise_scale = 0.005;
+    vehicle.speed_noise_bias = 0.01;
+    vehicle.yaw_rate_noise_scale = 0.005;
+    vehicle.yaw_rate_noise_bias = 0.005;
+    vehicle.lateral_noise_scale = 0.01;
+    vehicle.vertical_noise_scale = 0.01;
+    vehicle.attitude_noise_scale = 0.002;
+    twist.linear_noise_scale = 0.01;
+    twist.linear_noise_bias = 0.01;
+    twist.angular_noise_scale = 0.01;
+    twist.angular_noise_bias = 0.005;
+  }
+};
+
+Config parseConfig(int argc, char ** argv)
+{
+  Config c;
+  std::map<std::string, std::string> options;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const auto eq = arg.find('=');
+    if (eq == std::string::npos) {
+      throw std::invalid_argument("expected key=value: " + arg);
+    }
+    options[arg.substr(0, eq)] = arg.substr(eq + 1);
+  }
+  auto take = [&options](const std::string & key, auto & value) {
+    if (const auto it = options.find(key); it != options.end()) {
+      std::istringstream(it->second) >> value;
+      options.erase(it);
+    }
+  };
+  take("odometry", c.odometry);
+  take("update", c.update);
+  take("kernel", c.kernel);
+  take("cess", c.cess);
+  take("max_stages", c.max_stages);
+  take("mcmc_steps", c.mcmc_steps);
+  take("particles", c.particles);
+  take("sample", c.sample);
+  take("effective", c.effective);
+  take("voxel", c.voxel);
+  take("sigma", c.sigma);
+  take("resolution", c.resolution);
+  take("device", c.device);
+  take("motion", c.motion);
+  take("speed_noise_scale", c.vehicle.speed_noise_scale);
+  take("speed_noise_bias", c.vehicle.speed_noise_bias);
+  take("yaw_rate_noise_scale", c.vehicle.yaw_rate_noise_scale);
+  take("yaw_rate_noise_bias", c.vehicle.yaw_rate_noise_bias);
+  take("lateral_noise_scale", c.vehicle.lateral_noise_scale);
+  take("vertical_noise_scale", c.vehicle.vertical_noise_scale);
+  take("attitude_noise_scale", c.vehicle.attitude_noise_scale);
+  take("linear_noise_scale", c.twist.linear_noise_scale);
+  take("linear_noise_bias", c.twist.linear_noise_bias);
+  take("angular_noise_scale", c.twist.angular_noise_scale);
+  take("angular_noise_bias", c.twist.angular_noise_bias);
+  take("speed_scale", c.speed_scale);
+  take("yaw_rate_bias", c.yaw_rate_bias);
+  take("init_offset", c.init_offset);
+  take("init_yaw_offset", c.init_yaw_offset);
+  take("init_stddev", c.init_stddev);
+  take("init_yaw_stddev", c.init_yaw_stddev);
+  take("expansion_reset", c.expansion_reset);
+  take("threads", c.threads);
+  take("seed", c.seed);
+  take("start", c.start);
+  take("duration", c.duration);
+  take("map_margin", c.map_margin);
+  take("output", c.output);
+  if (!options.empty()) {
+    throw std::invalid_argument("unknown option: " + options.begin()->first);
+  }
+  if (c.update != "tsmc" && c.update != "importance") {
+    throw std::invalid_argument("update must be tsmc or importance: " + c.update);
+  }
+  if (c.kernel != "rwm" && c.kernel != "gn") {
+    throw std::invalid_argument("kernel must be rwm or gn: " + c.kernel);
+  }
+  return c;
+}
+
+LocalizerParams localizerParams(const Config & config)
+{
+  LocalizerParams params;
+  params.random_seed = config.seed;
+  params.initial_particle_num = config.particles;
+  params.scan_sample_num = config.sample;
+  params.scan_filter.min_range = 1.0;
+  params.scan_filter.max_range = 100.0;
+  params.scan_filter.voxel_size = config.voxel;
+  params.point_cloud_sensor.max_effective_observation_num = config.effective;
+  if (config.update == "tsmc") {
+    auto & smc = params.point_cloud_sensor.tempered_smc;
+    smc.enabled = true;
+    smc.cess_ratio = config.cess;
+    smc.max_stages = config.max_stages;
+    smc.mcmc_steps = config.mcmc_steps;
+    smc.kernel = config.kernel == "gn" ? SensorParams::TemperedSmc::Kernel::kGaussNewton
+                                       : SensorParams::TemperedSmc::Kernel::kRandomWalk;
+    smc.thread_num = config.threads;
+  }
+  params.expansion_reset.enabled = config.expansion_reset;
+  params.motion_model.type = toMotionModelType(config.motion);
+  params.motion_model.vehicle = config.vehicle;
+  params.motion_model.vehicle.thread_num = config.threads;
+  params.motion_model.twist = config.twist;
+  params.motion_model.twist.thread_num = config.threads;
+  return params;
+}
+
+/// Error of `estimate` in the frame of `truth`: longitudinal, lateral, vertical [m], yaw [rad].
+Eigen::Vector4d errorOf(const Pose & estimate, const Pose & truth)
+{
+  const Eigen::Vector3d local =
+    truth.orientation.conjugate() * (estimate.position - truth.position);
+  const double yaw = yawOf(estimate.orientation) - yawOf(truth.orientation);
+  return Eigen::Vector4d(local.x(), local.y(), local.z(), std::atan2(std::sin(yaw), std::cos(yaw)));
+}
+
+void report(const char * name, const std::vector<Eigen::Vector4d> & errors)
+{
+  std::vector<double> horizontal, longitudinal, lateral, vertical, yaw;
+  std::vector<double> jitter_longitudinal, jitter_lateral, jitter_yaw;
+  for (size_t i = 0; i < errors.size(); ++i) {
+    const Eigen::Vector4d & e = errors[i];
+    horizontal.push_back(e.head<2>().norm());
+    longitudinal.push_back(e(0));
+    lateral.push_back(e(1));
+    vertical.push_back(e(2));
+    yaw.push_back(e(3) * 180.0 / M_PI);
+    if (i > 0) {
+      const Eigen::Vector4d change = e - errors[i - 1];
+      jitter_longitudinal.push_back(change(0));
+      jitter_lateral.push_back(change(1));
+      jitter_yaw.push_back(change(3) * 180.0 / M_PI);
+    }
+  }
+  const auto h = summarize(horizontal);
+  std::printf(
+    "  %-13s horizontal rmse %.3f p95 %.3f max %.3f | lon %.3f lat %.3f z %.3f [m] | yaw %.3f deg "
+    "| jitter lon %.4f lat %.4f [m] yaw %.4f deg\n",
+    name, h.rmse, h.p95, h.max, summarize(longitudinal).rmse, summarize(lateral).rmse,
+    summarize(vertical).rmse, summarize(yaw).rmse, summarize(jitter_longitudinal).rmse,
+    summarize(jitter_lateral).rmse, summarize(jitter_yaw).rmse);
+}
+
+}  // namespace
+
+int main(int argc, char ** argv)
+{
+  if (argc < 3) {
+    std::cerr << "usage: autoware_evaluation <dataset_dir> <map_dir> [key=value ...]\n";
+    return 1;
+  }
+  const Config config = parseConfig(argc, argv);
+  Dataset dataset = load(argv[1], toOdometry(config.odometry));
+  for (auto & [stamp, twist] : dataset.twists) {
+    twist.linear *= config.speed_scale;
+    twist.angular.z() += config.yaw_rate_bias;
+  }
+
+  // scans of the evaluated interval
+  const int64_t first = dataset.scan_stamps.front() + static_cast<int64_t>(config.start * 1e9);
+  const int64_t last = config.duration > 0.0 ? first + static_cast<int64_t>(config.duration * 1e9)
+                                             : dataset.scan_stamps.back();
+  std::vector<int64_t> stamps;
+  for (const int64_t stamp : dataset.scan_stamps) {
+    if (stamp >= first && stamp <= last && dataset.ground_truth.covers(stamp)) {
+      stamps.push_back(stamp);
+    }
+  }
+  if (stamps.size() < 2) {
+    throw std::runtime_error("no scans with ground truth in the interval");
+  }
+
+  // ---- map tiles along the path ----
+  const auto map_start = std::chrono::steady_clock::now();
+  std::vector<Eigen::Vector2d> path;
+  for (const auto & [stamp, pose] : dataset.ground_truth.poses()) {
+    if (
+      stamp >= stamps.front() && stamp <= stamps.back() &&
+      (path.empty() || (pose.position.head<2>() - path.back()).norm() > 5.0)) {
+      path.push_back(pose.position.head<2>());
+    }
+  }
+  size_t tile_num = 0;
+  const PointCloud::Ptr map = loadMap(argv[2], dataset.origin, path, config.map_margin, &tile_num);
+
+  Localizer localizer(localizerParams(config));
+  PointCloudLikelihoodParams likelihood_params;
+  likelihood_params.setThreadNum(config.threads);
+  likelihood_params.likelihood_field.map.resolution = config.resolution;
+  likelihood_params.likelihood_field.map.device = toMapDevice(config.device);
+  likelihood_params.likelihood_field.model.sigma = config.sigma;
+  const auto likelihood = createPointCloudLikelihood(map, likelihood_params);
+  localizer.setPointCloudLikelihood(likelihood);
+  const double map_seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - map_start).count();
+
+  PoseWithCovariance initial;
+  initial.pose = dataset.ground_truth.at(stamps.front());
+  initial.pose.position += initial.pose.orientation * Eigen::Vector3d(config.init_offset, 0, 0);
+  initial.pose.orientation =
+    expMap(Eigen::Vector3d(0, 0, config.init_yaw_offset)) * initial.pose.orientation;
+  const double xy_variance = config.init_stddev * config.init_stddev;
+  initial.covariance.diagonal() << xy_variance, xy_variance, 0.05, 0.001, 0.001,
+    config.init_yaw_stddev * config.init_yaw_stddev;
+  localizer.initialize(initial, Time{stamps.front()});
+
+  // ---- localize every scan ----
+  std::ofstream csv;
+  if (!config.output.empty()) {
+    csv.open(config.output);
+    csv << "stamp,gt_x,gt_y,gt_z,gt_yaw,est_x,est_y,est_z,est_yaw,lon,lat,z,yaw,ms\n";
+  }
+  std::vector<Eigen::Vector4d> errors, ndt_errors;
+  std::vector<double> update_ms;
+  auto twist = std::lower_bound(
+    dataset.twists.begin(), dataset.twists.end(), stamps.front() - 1'000'000'000,
+    [](const auto & entry, int64_t stamp) { return entry.first < stamp; });
+  const auto run_start = std::chrono::steady_clock::now();
+  for (size_t k = 1; k < stamps.size(); ++k) {
+    const int64_t stamp = stamps[k];
+    for (; twist != dataset.twists.end() && twist->first <= stamp; ++twist) {
+      localizer.addTwist(twist->second, Time{twist->first});
+    }
+    const PointCloud scan = loadScan(dataset, stamp);
+    const auto start = std::chrono::steady_clock::now();
+    const LocalizerStatus status = localizer.updateWithPointCloud(scan, Time{stamp});
+    const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (status != LocalizerStatus::kOk) {
+      std::cerr << "scan " << stamp << ": " << toString(status) << "\n";
+      continue;
+    }
+    const Pose estimate = localizer.estimate().pose;
+    const Pose truth = dataset.ground_truth.at(stamp);
+    const Eigen::Vector4d error = errorOf(estimate, truth);
+    if (static_cast<double>(stamp - stamps.front()) * 1e-9 >= kWarmup) {
+      errors.push_back(error);
+      update_ms.push_back(ms);
+      if (dataset.ndt.covers(stamp)) {
+        ndt_errors.push_back(errorOf(dataset.ndt.at(stamp), truth));
+      }
+    }
+    if (csv) {
+      csv << stamp << ',' << truth.position.x() << ',' << truth.position.y() << ','
+          << truth.position.z() << ',' << yawOf(truth.orientation) << ',' << estimate.position.x()
+          << ',' << estimate.position.y() << ',' << estimate.position.z() << ','
+          << yawOf(estimate.orientation) << ',' << error(0) << ',' << error(1) << ',' << error(2)
+          << ',' << error(3) << ',' << ms << '\n';
+    }
+  }
+  const double run_seconds =
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count();
+
+  // ---- report ----
+  std::printf(
+    "odometry=%s update=%s kernel=%s motion=%s particles=%zu sample=%zu effective=%zu "
+    "seed=%lu\n",
+    config.odometry.c_str(), config.update.c_str(), config.kernel.c_str(), config.motion.c_str(),
+    config.particles, config.sample, config.effective, static_cast<unsigned long>(config.seed));
+  std::printf(
+    "  map: %zu tiles, %zu points, %.1f s, %s\n", tile_num, map->size(), map_seconds,
+    likelihood->description().c_str());
+  report("amcl_3d", errors);
+  report("autoware ndt", ndt_errors);
+  const auto time = summarize(update_ms);
+  std::printf(
+    "  update [ms] mean %.1f p95 %.1f max %.1f, %zu scans in %.1f s\n", time.mean, time.p95,
+    time.max, stamps.size(), run_seconds);
+  return 0;
+}

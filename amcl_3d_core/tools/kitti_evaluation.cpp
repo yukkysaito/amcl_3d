@@ -17,14 +17,14 @@
 // (command line options take precedence):
 // likelihood=likelihood_field|ndt sigma=<m>
 // map=distance_field|kdtree device=cpu|cuda resolution=<m> (likelihood field)
-// voxel_resolution=<m> voxel_neighbors=0|1 (NDT, GICP)
+// voxel_resolution=<m> voxel_neighbors=0|1 (NDT)
 // effective=<n> (max effective scan points, 0: no tempering) max_delay=<s>
 // late_every=<n> late_by=<scans> (every n-th scan arrives after the next `late_by` scans)
 // estimate=cluster|mean
 // init_offset=<m> init_yaw_offset=<rad>
 // threads=<n> motion=twist|vehicle odometry=full|wheel base_x=<m> base_pitch=<rad>
 // resampler=systematic|kld
-// particles=<n> sample=<n> scan_matching=0|1 max_correction=<m>
+// particles=<n> sample=<n>
 // expansion_reset=0|1 seed=<n> frames=<n>
 // linear_noise_scale= linear_noise_bias= angular_noise_scale= angular_noise_bias= (twist motion model)
 // update=importance|tsmc max_stages=<n> mcmc_steps=<n> kernel=rwm|gn
@@ -52,7 +52,6 @@
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
 #include "amcl_3d_core/scan_filter.hpp"
-#include "amcl_3d_core/scan_matcher/gicp_scan_matcher.hpp"
 #include "amcl_3d_core/update/tempered_smc_update.hpp"
 #include "kitti_dataset.hpp"
 #include "statistics.hpp"
@@ -70,7 +69,7 @@ struct Config
 {
   std::string likelihood = "likelihood_field";
   double sigma = 0.2;             // [m] of the selected likelihood
-  double voxel_resolution = 1.0;  // NDT, GICP
+  double voxel_resolution = 1.0;  // NDT
   bool voxel_neighbors = true;
   std::string map_type = "distance_field";
   std::string device = "cpu";  // cuda: likelihood of the distance field on the GPU
@@ -90,17 +89,15 @@ struct Config
   std::string resampler = "systematic";
   size_t particles = 500;
   size_t sample = 200;
-  bool scan_matching = false;
   std::string update = "importance";  // importance | tsmc
   size_t max_stages = TemperedSmcUpdate::Params{}.max_stages;
   size_t mcmc_steps = TemperedSmcUpdate::Params{}.mcmc_steps;
   std::string kernel = "rwm";  // rwm | gn
   double cess = 0.5;
   std::string summary;
-  size_t kidnap_frame = 0;                                                 // 0: none
-  double kidnap_offset = 5.0;                                              // [m] along x
-  double converged_error = 0.5;                                            // [m]
-  double max_correction = LocalizerParams{}.scan_matching.max_correction;  // [m]
+  size_t kidnap_frame = 0;       // 0: none
+  double kidnap_offset = 5.0;    // [m] along x
+  double converged_error = 0.5;  // [m]
   TwistMotionModel::Params twist_noise;
   bool expansion_reset = false;
   uint64_t seed = 1;
@@ -180,7 +177,6 @@ Config parseConfig(int argc, char ** argv)
   take("resampler", c.resampler);
   take("particles", c.particles);
   take("sample", c.sample);
-  take("scan_matching", c.scan_matching);
   take("update", c.update);
   take("max_stages", c.max_stages);
   take("mcmc_steps", c.mcmc_steps);
@@ -190,7 +186,6 @@ Config parseConfig(int argc, char ** argv)
   take("kidnap_frame", c.kidnap_frame);
   take("kidnap_offset", c.kidnap_offset);
   take("converged_error", c.converged_error);
-  take("max_correction", c.max_correction);
   take("linear_noise_scale", c.twist_noise.linear_noise_scale);
   take("linear_noise_bias", c.twist_noise.linear_noise_bias);
   take("angular_noise_scale", c.twist_noise.angular_noise_scale);
@@ -294,7 +289,6 @@ int main(int argc, char ** argv)
   params.motion_model.type = toMotionModelType(config.motion);
   params.motion_model.twist = config.twist_noise;
   params.motion_model.twist.thread_num = config.threads;
-  params.scan_matching.max_correction = config.max_correction;
   params.motion_model.vehicle.thread_num = config.threads;
   Localizer localizer(params);
   PointCloudLikelihoodParams likelihood_params;
@@ -311,11 +305,6 @@ int main(int argc, char ** argv)
   ndt.model.sigma = config.sigma;
   const auto likelihood = createPointCloudLikelihood(map, likelihood_params);
   localizer.setPointCloudLikelihood(likelihood);
-  if (config.scan_matching) {
-    GicpScanMatcher::Params matcher_params;
-    matcher_params.thread_num = config.threads;
-    localizer.setScanMatcher(std::make_unique<GicpScanMatcher>(map, matcher_params));
-  }
   const double map_seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - map_start).count();
 
@@ -347,7 +336,6 @@ int main(int argc, char ** argv)
   Pose dead_reckoning = truth[1];
   Errors filter_errors, dead_reckoning_errors;
   std::vector<double> update_ms, particle_nums;
-  size_t refined_count = 0;
   std::ofstream csv;
   if (!config.output.empty()) {
     csv.open(config.output);
@@ -358,12 +346,10 @@ int main(int argc, char ** argv)
   // wins (a delayed scan replays the newer ones and updates their estimates).
   struct Output
   {
-    Pose estimate;
+    PoseWithCovariance estimate;
     Pose dead_reckoning;
-    bool refined;
     double ms;
     size_t particle_num;
-    PoseWithCovariance filter_estimate;  // of the particles (NEES)
     UpdateStatistics statistics;
     double unique_ratio;  // distinct particles / N after the update (diversity)
   };
@@ -381,7 +367,6 @@ int main(int argc, char ** argv)
       return;
     }
     const size_t newest = frame_of_stamp.at(localizer.stamp().nanoseconds);
-    const auto refined = localizer.refinedPose();
     const ParticleSet & particles = localizer.particles();
     std::vector<std::array<double, 3>> positions(particles.size());
     for (size_t i = 0; i < particles.size(); ++i) {
@@ -391,14 +376,11 @@ int main(int argc, char ** argv)
     std::sort(positions.begin(), positions.end());
     const size_t unique =
       static_cast<size_t>(std::unique(positions.begin(), positions.end()) - positions.begin());
-    const PoseWithCovariance filter_estimate = localizer.estimate();
     outputs[newest] = Output{
-      refined ? *refined : filter_estimate.pose,
+      localizer.estimate(),
       dead_reckoning_at[newest],
-      refined.has_value(),
       ms,
       particles.size(),
-      filter_estimate,
       localizer.lastUpdateStatistics(),
       static_cast<double>(unique) / static_cast<double>(std::max<size_t>(particles.size(), 1))};
     if ((k - 1) / 2 >= config.warmup_frames) {
@@ -463,13 +445,12 @@ int main(int argc, char ** argv)
   for (const auto & [k, output] : outputs) {
     const Pose & true_pose = truth[k];
     if ((k - 1) / 2 >= config.warmup_frames) {
-      refined_count += output.refined ? 1 : 0;
-      filter_errors.add(output.estimate, true_pose);
+      filter_errors.add(output.estimate.pose, true_pose);
       dead_reckoning_errors.add(output.dead_reckoning, true_pose);
       particle_nums.push_back(static_cast<double>(output.particle_num));
     }
     if (csv) {
-      const Pose & estimate = output.estimate;
+      const Pose & estimate = output.estimate.pose;
       csv << sequence.times[k] << ',' << true_pose.position.x() << ',' << true_pose.position.y()
           << ',' << true_pose.position.z() << ',' << yawOf(true_pose.orientation) << ','
           << estimate.position.x() << ',' << estimate.position.y() << ',' << estimate.position.z()
@@ -485,17 +466,17 @@ int main(int argc, char ** argv)
   std::vector<std::pair<size_t, double>> errors_in_order;  // frame, error (all frames)
   for (const auto & [k, output] : outputs) {
     errors_in_order.emplace_back(
-      k, (output.estimate.position - truth[k].position).head<2>().norm());
+      k, (output.estimate.pose.position - truth[k].position).head<2>().norm());
     if ((k - 1) / 2 < config.warmup_frames) {
       continue;
     }
     // NEES of (x, y, yaw) of the particle estimate with its covariance
-    const Pose & e = output.filter_estimate.pose;
+    const Pose & e = output.estimate.pose;
     Eigen::Vector3d error;
     error.head<2>() = (e.position - truth[k].position).head<2>();
     const double dyaw = yawOf(e.orientation) - yawOf(truth[k].orientation);
     error(2) = std::atan2(std::sin(dyaw), std::cos(dyaw));
-    const Matrix6d & c = output.filter_estimate.covariance;
+    const Matrix6d & c = output.estimate.covariance;
     Eigen::Matrix3d p;
     p << c(0, 0), c(0, 1), c(0, 5), c(1, 0), c(1, 1), c(1, 5), c(5, 0), c(5, 1), c(5, 5);
     p += 1e-12 * Eigen::Matrix3d::Identity();
@@ -555,20 +536,19 @@ int main(int argc, char ** argv)
   std::printf(
     "map=%s res=%.2f device=%s threads=%zu motion=%s odometry=%s base_x=%.2f base_pitch=%.4f "
     "resampler=%s "
-    "particles=%zu sample=%zu effective=%zu matching=%s reset=%d late_every=%zu late_by=%zu "
+    "particles=%zu sample=%zu effective=%zu reset=%d late_every=%zu late_by=%zu "
     "estimate=%s seed=%lu\n",
     config.map_type.c_str(), config.map_resolution, config.device.c_str(), config.threads,
     config.motion.c_str(), config.odometry.c_str(), config.base_x, config.base_pitch,
     config.resampler.c_str(), config.particles, config.sample, config.effective,
-    config.scan_matching ? "gicp" : "off", config.expansion_reset, config.late_every,
-    config.late_by, config.estimate.c_str(), static_cast<unsigned long>(config.seed));
+    config.expansion_reset, config.late_every, config.late_by, config.estimate.c_str(),
+    static_cast<unsigned long>(config.seed));
   std::printf(
     "  map: %zu points, built in %.1f s, %s\n", map->size(), map_seconds,
     likelihood->description().c_str());
   std::printf(
-    "  frames: %zu evaluated, lost (>1 m): %zu, refined by scan matching: %zu, replayed updates: "
-    "%zu\n",
-    filter_errors.translation.size(), lost, refined_count, localizer.replayedCount());
+    "  frames: %zu evaluated, lost (>1 m): %zu, replayed updates: %zu\n",
+    filter_errors.translation.size(), lost, localizer.replayedCount());
   const Pose final_pose = localizer.estimate().pose;  // after every scan arrived
   std::printf(
     "  final estimate: %.9f %.9f %.9f (stamp %.3f)\n", final_pose.position.x(),
@@ -606,10 +586,9 @@ int main(int argc, char ** argv)
         << ", \"max_stages\": " << config.max_stages << ", \"mcmc_steps\": " << config.mcmc_steps
         << ", \"kernel\": \"" << config.kernel << "\", \"cess\": " << config.cess
         << ", \"effective\": " << config.effective << ", \"sample\": " << config.sample
-        << ", \"sigma\": " << config.sigma << ", \"scan_matching\": " << config.scan_matching
-        << ", \"device\": \"" << config.device << "\", \"rmse\": " << t.rmse
-        << ", \"mean\": " << t.mean << ", \"p95\": " << t.p95 << ", \"max\": " << t.max
-        << ", \"yaw_rmse_deg\": " << y.rmse * 180 / M_PI
+        << ", \"sigma\": " << config.sigma << ", \"device\": \"" << config.device
+        << "\", \"rmse\": " << t.rmse << ", \"mean\": " << t.mean << ", \"p95\": " << t.p95
+        << ", \"max\": " << t.max << ", \"yaw_rmse_deg\": " << y.rmse * 180 / M_PI
         << ", \"rotation_rmse_deg\": " << rotation.rmse * 180 / M_PI << ", \"lost\": " << lost
         << ", \"frames\": " << filter_errors.translation.size() << ", \"nees\": " << mean(nees)
         << ", \"coverage95\": "

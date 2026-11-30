@@ -103,7 +103,6 @@ Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/confi
   (`scan_tempered_smc`; random walk or Gauss-Newton moves), which gather the cloud where the scan
   fits rather than where the motion model scattered it, while keeping the posterior: the particle
   covariance matches the error (NEES ~3)
-- **Refinement**: optional GICP scan matching of the published estimate (cm-level)
 - **Estimate**: mean and covariance (quaternion averaging) of the most likely cluster of particles
   (`estimate.type`), so that a multimodal cloud, e.g. during global localization, yields a pose on
   its strongest mode rather than between the modes; plus `map` -> `odom`
@@ -111,7 +110,7 @@ Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/confi
 ## Design
 
 ```
-Localizer                      time handling, resampling policy, recovery, refinement
+Localizer                      time handling, resampling policy, recovery
  ├─ ParticleFilter             initialize / predict / update / resample / estimate
  │   └─ ParticleSet            structure of arrays + log weights (vectorization / GPU friendly)
  ├─ MotionModel                TwistMotionModel, VehicleMotionModel
@@ -127,8 +126,7 @@ Localizer                      time handling, resampling policy, recovery, refin
  │                             GaussNewtonMove (log-likelihood gradients and Gauss-Newton
  │                             curvature from LikelihoodField on CPU and CUDA, PoseMeasurementModel)
  ├─ Resampler                  SystematicResampler, KldResampler
- ├─ ScanFilter
- └─ ScanMatcher                GicpScanMatcher
+ └─ ScanFilter
 PoseSampler                    GaussianPoseSampler, GroundPoseSampler (global localization)
 createMotionModel()            builds the MotionModel selected by MotionModelParams
 createPointCloudLikelihood()   builds the likelihood and its map selected by
@@ -188,15 +186,30 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 |---|---|
 | `.` | `Localizer`, `ParticleFilter`, `ParticleSet`, `ScanFilter`, value types, math, random |
 | `map/` | `PointCloudMap` and its implementations, `map_factory`; `src/map/cuda/` holds the CUDA code |
-| `measurement_model/`, `point_cloud_likelihood/`, `motion_model/`, `resampler/`, `scan_matcher/`, `pose_sampler/` | one interface and its implementations each |
-| `tools/` | KITTI evaluation (`kitti_dataset`, `statistics`) and the likelihood benchmark |
+| `measurement_model/`, `point_cloud_likelihood/`, `motion_model/`, `resampler/`, `pose_sampler/` | one interface and its implementations each |
+| `tools/` | KITTI and Autoware rosbag evaluations (`kitti_dataset`, `autoware_dataset`, `statistics`) and the likelihood benchmark |
 
 ## Evaluation
 
-KITTI odometry sequences 07, 03, 04, 06, 10 and 01 (highway), 3 seeds each, 500 particles, the
-node defaults (tempered SMC with random walk moves): the map from even frames registered with the
-ground truth, odd frames localized with odometry derived from the ground truth with a 2 % scale
-error, a yaw rate bias and noise. Means over the 18 runs:
+On a real vehicle with Autoware (a 6 min urban drive, real wheel and gyro odometry, Autoware's
+1500-point NDT input scans and its point cloud map; the bag's EKF output as ground truth), 5 seeds,
+the node defaults:
+
+| | horizontal RMSE [m] | p95 [m] | scan-to-scan jitter lon / lat [m], yaw [deg] | update [ms] |
+|---|---|---|---|---|
+| node defaults | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
+| previous defaults (motion noise for simulated odometry, 100 effective points) | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
+| Autoware's NDT, against the same reference (which fuses it) | 0.058 | 0.111 | 0.034 / 0.026, 0.033 | |
+
+The motion noise matches the odometry, and a scan counts as at most 10 independent points: each
+scan then corrects the estimate without dragging it around with the noise of its sampled points
+([evaluation](docs/evaluation.md#autoware-rosbag-real-odometry)).
+
+KITTI odometry sequences 07, 03, 04, 06, 10 and 01 (highway), 3 seeds each, 500 particles,
+tempered SMC with random walk moves, 100 effective points and the C++ default motion noise
+(matched to the simulated odometry): the map from even frames registered with the ground truth,
+odd frames localized with odometry derived from the ground truth with a 2 % scale error, a yaw
+rate bias and noise. Means over the 18 runs:
 
 | scenario | translation RMSE [m] | NEES (x, y, yaw; 3 if consistent) | likelihood evaluations / scan | KITTI 07 update CPU / CUDA [ms] |
 |---|---|---|---|---|
@@ -204,17 +217,21 @@ error, a yaw rate bias and noise. Means over the 18 runs:
 | initial guess 3 m / 8.6 deg off | 0.075 | | | |
 | kidnapped (5 m, expansion resetting) | 0.104 | | | |
 
-With GICP refinement of the published pose, KITTI 07 reaches 0.043 m.
-[docs/evaluation.md](docs/evaluation.md) holds every measurement behind the defaults: map
-representations, particle counts, tempering, tempered SMC against the annealed particle filter,
-move kernels, delayed measurements, scan likelihoods, motion models, and the options removed
-because they lost. Reproduce with
+[docs/evaluation.md](docs/evaluation.md) holds every measurement behind the defaults: the
+Autoware rosbag, map representations, particle counts, tempering, tempered SMC against the
+annealed particle filter, move kernels, delayed measurements, scan likelihoods, motion models, and
+the options removed because they lost. Reproduce with
 [`kitti_benchmark.py`](amcl_3d_core/tools/kitti_benchmark.py) and
-[`benchmark.yaml`](amcl_3d_core/tools/config/benchmark.yaml):
+[`benchmark.yaml`](amcl_3d_core/tools/config/benchmark.yaml), and for a rosbag with
+[`extract_autoware_dataset.py`](amcl_3d_core/tools/extract_autoware_dataset.py) and
+`autoware_evaluation`:
 
 ```bash
 # sequences from https://www.cvlibs.net/datasets/kitti/eval_odometry.php (velodyne, calib, poses)
 ./kitti_evaluation <kitti>/dataset 07 update=tsmc effective=100 cess=0.15 seed=1
+# an Autoware rosbag (mcap; needs ROS 2 and the Autoware messages) and its divided map
+extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
+./autoware_evaluation <dataset_dir> <map_dir> seed=1
 ```
 
 ## Limitations

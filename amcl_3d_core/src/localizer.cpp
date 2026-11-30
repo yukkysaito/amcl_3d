@@ -4,7 +4,6 @@
 #include <cmath>
 #include <iterator>
 #include <numeric>
-#include <optional>
 #include <stdexcept>
 
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
@@ -142,7 +141,6 @@ void Localizer::initialize(ParticleFilter filter, const Time & stamp)
 {
   base_ = FilterState{std::move(filter), stamp, {}, {}, 0, {}};
   history_.clear();
-  refined_pose_.reset();
   initialized_ = true;
   twists_.pruneBefore(stamp);
 }
@@ -222,13 +220,9 @@ LocalizerStatus Localizer::updateWithPointCloud(const PointCloud & scan, const T
   if (stamp < base_.stamp) {
     return LocalizerStatus::kStaleStamp;  // before building the model, which may be costly
   }
-  const LocalizerStatus status = update(
+  return update(
     kPointCloudSensor,
     point_cloud_likelihood_->createMeasurementModel(points, samplePoints(points, stamp)), stamp);
-  if (status == LocalizerStatus::kOk && scan_matcher_ && stamp == this->stamp()) {
-    refineByScanMatching(points, stamp);
-  }
-  return status;
 }
 
 LocalizerStatus Localizer::updateWithPose(
@@ -241,14 +235,6 @@ LocalizerStatus Localizer::updateWithPose(
     return LocalizerStatus::kInvalidMeasurement;
   }
   return update(kPoseSensor, std::move(model), stamp);
-}
-
-std::optional<Pose> Localizer::refinedPose() const
-{
-  if (!refined_pose_ || !(refined_pose_->first == stamp())) {
-    return std::nullopt;
-  }
-  return refined_pose_->second;
 }
 
 // ---- history
@@ -389,19 +375,6 @@ std::vector<Eigen::Vector3d> Localizer::samplePoints(
   sampled.reserve(sample_num);
   std::sample(points.begin(), points.end(), std::back_inserter(sampled), sample_num, rng);
   return sampled;
-}
-
-void Localizer::refineByScanMatching(
-  const std::vector<Eigen::Vector3d> & points, const Time & stamp)
-{
-  refined_pose_.reset();
-  const Pose estimate = this->estimate().pose;
-  const ScanMatchingResult result = scan_matcher_->align(points, estimate);
-  const double correction = (result.pose.position - estimate.position).norm();
-  if (!result.converged || correction > params_.scan_matching.max_correction) {
-    return;
-  }
-  refined_pose_.emplace(stamp, result.pose);
 }
 
 }  // namespace amcl_3d
