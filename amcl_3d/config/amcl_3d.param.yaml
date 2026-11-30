@@ -149,9 +149,14 @@
         bin_size_yaw: 0.2  # [rad]
 
     # spread all particles when even the best particle explains the scan poorly (emcl)
+    # The per-point likelihood of the best particle depends on the scene (points off the map:
+    # vehicles, vegetation) more than on failure: 0.0015-0.2 (median 0.044) while localized on the
+    # Autoware rosbag, 0.0005-0.001 just after a 3-6 m jump, but 0.009-0.02 when stuck 2.6 m off
+    # (docs/evaluation.md). 0.001 never fired while localized and halved the recovery from a 6 m
+    # jump; tempered SMC alone recovers from 1.5-3 m within 2-6 s.
     expansion_reset:
       enabled: false
-      likelihood_threshold: 0.05  # per-point likelihood of the best particle, e.g. exp(-d^2 / (2 sigma^2))
+      likelihood_threshold: 0.001  # per-point likelihood of the best particle, e.g. exp(-d^2 / (2 sigma^2))
       stddev: [0.3, 0.3, 0.05, 0.01, 0.01, 0.1]  # x, y, z [m], roll, pitch, yaw [rad]
 
     # ~/global_localization service (std_srvs/Trigger); use resampling.type: kld with it

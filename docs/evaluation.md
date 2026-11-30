@@ -82,9 +82,7 @@ sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
 - **Initialization**: a wrong but confident initial guess (5 m off with a 0.7 m stddev) recovered
   in 7 s with the previous defaults, whose diffusion searched the surroundings, and not within a
   minute with the matched noise. With an initial stddev covering the error, the matched noise
-  converges on the first scan (last rows). Expansion resetting (`expansion_reset`) recovered the
-  wrong guess in 0.6 s, but its threshold (0.05 per point) also fired during normal driving with
-  these scans (0.165 m), so it stays off.
+  converges on the first scan (last rows). Expansion resetting: see below.
 - **Motion models**: the vehicle model with its noise matched likewise (speed 0.005 |v| + 0.01,
   yaw rate 0.005 |w| + 0.005, lateral and vertical 0.01 |v|, attitude 0.002 |v|) jitters least
   (0.008 / 0.011 m) but is less accurate: 0.072 m with the gyro_odometer twist, 0.084-0.087 m with
@@ -126,6 +124,28 @@ differ by at most 0.005 deg):
 - The accelerometer is no help here: its longitudinal reading departs from the wheel speed's
   derivative by 0.13 m/s^2 RMS (0.15 s smoothing), a 0.8 deg gravity direction error, beyond the
   scans' 0.1 deg.
+
+### Expansion resetting
+
+`expansion_reset` spreads the particles when the per-point likelihood of the best particle falls
+below `likelihood_threshold`. That likelihood depends on the scene more than on a failure: while
+localized it spans 0.0015-0.2 (0.1 % / 1 % / 5 % / 50 % quantiles 0.0022 / 0.004 / 0.0074 /
+0.044), so the former threshold 0.05 fired on 2289 of 3605 scans (0.162 m). A jump of the
+estimate (`kidnap=<s> kidnap_offset=<m>`: re-initialized that far to the left, tightly) drops it to
+0.0005-0.001, but a wrong initial guess stuck 2.6 m off (5 m off, 0.7 m stddev) gave
+0.009-0.02, above many correct scans (truth: 0.09-0.18 at the same time). No absolute threshold
+separates both. With 0.001 (now in `amcl_3d.param.yaml`, still disabled):
+
+| jump | without resetting: RMSE, recovery (< 0.3 m) | 0.001: RMSE, recovery, resets |
+|---|---|---|
+| none | 0.064 m | 0.064 m, 0 resets |
+| 1.5 m at 100 / 250 s | 0.088 / 0.092 m, 1.6 s | the same, 0 resets |
+| 3 m at 100 / 250 s | 0.197 / 0.284 m, 3.7 / 5.7 s | 0.201 / 0.197 m, 5.1 / 4.5 s, 1 reset |
+| 6 m at 100 / 250 s | 0.555 / 0.652 m, 8.1 / 10.0 s | 0.309 / 0.332 m, 4.6 / 4.5 s, 9-11 resets |
+
+The margin to correct scans is only 1.5x here, and other routes may see more unmapped points, so
+it stays off by default; a failure detector that compares against what the scene allows (e.g. the
+likelihood of the scan at the odometry-predicted pose over time) would be needed to go further.
 
 ### Angular velocity bias
 

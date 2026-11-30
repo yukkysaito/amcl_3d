@@ -28,8 +28,12 @@
 // speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
 // bias=0|1 bias_time_constant=<s> (angular velocity bias estimation)
-// expansion_reset=0|1 threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
-// output=<trajectory.csv> (stamp, true and estimated poses, errors, update time)
+// kidnap=<s> kidnap_offset=<m> (re-initialize that far to the left at that time, tightly, to
+//   test the recovery; reports when the error falls below 0.3 m again)
+// expansion_reset=0|1 expansion_threshold=<likelihood>
+// threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
+// output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
+//   likelihood of the best particle)
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -82,7 +86,10 @@ struct Config
   double init_yaw_stddev = 0.1;
   bool bias = true;
   double bias_time_constant = LocalizerParams::AngularVelocityBias{}.time_constant;
+  double kidnap = -1.0;
+  double kidnap_offset = 3.0;
   bool expansion_reset = false;
+  double expansion_threshold = 0.001;
   size_t threads = 4;
   uint64_t seed = 1;
   double start = 0.0;
@@ -158,7 +165,10 @@ Config parseConfig(int argc, char ** argv)
   take("init_yaw_stddev", c.init_yaw_stddev);
   take("bias", c.bias);
   take("bias_time_constant", c.bias_time_constant);
+  take("kidnap", c.kidnap);
+  take("kidnap_offset", c.kidnap_offset);
   take("expansion_reset", c.expansion_reset);
+  take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
   take("seed", c.seed);
   take("start", c.start);
@@ -200,6 +210,7 @@ LocalizerParams localizerParams(const Config & config)
   params.angular_velocity_bias.enabled = config.bias;
   params.angular_velocity_bias.time_constant = config.bias_time_constant;
   params.expansion_reset.enabled = config.expansion_reset;
+  params.point_cloud_sensor.expansion_reset_threshold = config.expansion_threshold;
   params.motion_model.type = toMotionModelType(config.motion);
   params.motion_model.vehicle = config.vehicle;
   params.motion_model.vehicle.thread_num = config.threads;
@@ -315,7 +326,7 @@ int main(int argc, char ** argv)
   if (!config.output.empty()) {
     csv.open(config.output);
     csv << "stamp,gt_x,gt_y,gt_z,gt_qx,gt_qy,gt_qz,gt_qw,est_x,est_y,est_z,est_qx,est_qy,est_qz,"
-           "est_qw,lon,lat,z,roll,pitch,yaw,ms\n";
+           "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood\n";
     csv.precision(10);
   }
   std::vector<Vector6d> errors, ndt_errors;
@@ -323,11 +334,26 @@ int main(int argc, char ** argv)
   auto twist = std::lower_bound(
     dataset.twists.begin(), dataset.twists.end(), stamps.front() - 1'000'000'000,
     [](const auto & entry, int64_t stamp) { return entry.first < stamp; });
+  const int64_t kidnap_stamp =
+    config.kidnap >= 0.0 ? stamps.front() + static_cast<int64_t>(config.kidnap * 1e9) : -1;
+  bool kidnapped = false;
+  double recovery_seconds = -1.0;  // after the kidnapping, until the error is below 0.3 m
+  size_t expansion_reset_num = 0;
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
     for (; twist != dataset.twists.end() && twist->first <= stamp; ++twist) {
       localizer.addTwist(twist->second, Time{twist->first});
+    }
+    if (kidnap_stamp >= 0 && !kidnapped && stamp >= kidnap_stamp) {
+      // a localization failure: confident, but off to the left
+      PoseWithCovariance wrong = localizer.estimate();
+      wrong.pose.position += wrong.pose.orientation * Eigen::Vector3d(0, config.kidnap_offset, 0);
+      wrong.covariance.setZero();
+      wrong.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
+      expansion_reset_num += localizer.expansionResetCount();
+      localizer.initialize(wrong, localizer.stamp());
+      kidnapped = true;
     }
     const PointCloud scan = loadScan(dataset, stamp);
     const auto start = std::chrono::steady_clock::now();
@@ -341,6 +367,9 @@ int main(int argc, char ** argv)
     const Pose estimate = localizer.estimate().pose;
     const Pose truth = dataset.ground_truth.at(stamp);
     const Vector6d error = errorOf(estimate, truth);
+    if (kidnapped && recovery_seconds < 0.0 && error.head<2>().norm() < 0.3) {
+      recovery_seconds = static_cast<double>(stamp - kidnap_stamp) * 1e-9;
+    }
     if (static_cast<double>(stamp - stamps.front()) * 1e-9 >= kWarmup) {
       errors.push_back(error);
       update_ms.push_back(ms);
@@ -358,7 +387,7 @@ int main(int argc, char ** argv)
       for (int k = 0; k < 6; ++k) {
         csv << ',' << error(k);
       }
-      csv << ',' << ms << '\n';
+      csv << ',' << ms << ',' << localizer.lastLikelihood().max << '\n';
     }
   }
   const double run_seconds =
@@ -379,6 +408,13 @@ int main(int argc, char ** argv)
     const Eigen::Vector3d & bias = localizer.angularVelocityBias();
     std::printf(
       "  angular velocity bias at the end [rad/s]: %.5f %.5f %.5f\n", bias.x(), bias.y(), bias.z());
+  }
+  expansion_reset_num += localizer.expansionResetCount();
+  if (config.expansion_reset) {
+    std::printf("  expansion resets: %zu\n", expansion_reset_num);
+  }
+  if (kidnapped) {
+    std::printf("  recovered from the kidnapping after %.1f s (-1: never)\n", recovery_seconds);
   }
   const auto time = summarize(update_ms);
   std::printf(
