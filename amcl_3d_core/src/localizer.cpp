@@ -6,6 +6,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 #include "amcl_3d_core/random.hpp"
 #include "amcl_3d_core/resampler/systematic_resampler.hpp"
@@ -80,6 +81,9 @@ Localizer::Localizer(const LocalizerParams & params)
   if (!(params_.max_measurement_delay >= 0.0)) {
     throw std::invalid_argument("Localizer: max_measurement_delay must not be negative");
   }
+  if (!(params_.angular_velocity_bias.time_constant > 0.0)) {
+    throw std::invalid_argument("Localizer: angular_velocity_bias.time_constant must be positive");
+  }
   addSensor(params_.point_cloud_sensor);
   addSensor(params_.pose_sensor);
 }
@@ -139,7 +143,9 @@ void Localizer::initialize(const PoseSampler & sampler, size_t particle_num, con
 
 void Localizer::initialize(ParticleFilter filter, const Time & stamp)
 {
-  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, {}};
+  // the bias belongs to the odometry, not to the pose: keep it
+  const Eigen::Vector3d bias = current().angular_velocity_bias;
+  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, {}, bias};
   history_.clear();
   initialized_ = true;
   twists_.pruneBefore(stamp);
@@ -291,22 +297,43 @@ void Localizer::prune()
 
 void Localizer::process(FilterState & state, const Entry & entry) const
 {
+  const double dt = entry.stamp - state.stamp;
   predict(state, entry.stamp);
-  if (entry.model) {
-    correct(state, entry.sensor, *entry.model);
-    state.filter.startTransitionPrior();
+  if (!entry.model) {
+    return;
   }
+  const bool estimate_bias = params_.angular_velocity_bias.enabled;
+  const Eigen::Quaterniond predicted =
+    estimate_bias ? state.filter.estimate().pose.orientation : Eigen::Quaterniond::Identity();
+  if (correct(state, entry.sensor, *entry.model) && estimate_bias) {
+    estimateAngularVelocityBias(state, predicted, dt);
+  }
+  state.filter.startTransitionPrior();
 }
 
 void Localizer::predict(FilterState & state, const Time & stamp) const
 {
-  twists_.integrate(state.stamp, stamp, [&](const Twist & twist, double dt) {
+  twists_.integrate(state.stamp, stamp, [&](Twist twist, double dt) {
+    twist.angular -= state.angular_velocity_bias;
     state.filter.predict(*motion_model_, twist, dt);
   });
   state.stamp = stamp;
 }
 
-void Localizer::correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const
+void Localizer::estimateAngularVelocityBias(
+  FilterState & state, const Eigen::Quaterniond & predicted, double dt) const
+{
+  const auto & params = params_.angular_velocity_bias;
+  // rotation of the correction in the body frame, where the twist is
+  const Eigen::Vector3d correction =
+    logMap(predicted.conjugate() * state.filter.estimate().pose.orientation);
+  const double max_correction = params.max_bias * dt;
+  Eigen::Vector3d & bias = state.angular_velocity_bias;
+  bias -= correction.cwiseMax(-max_correction).cwiseMin(max_correction) / params.time_constant;
+  bias = bias.cwiseMax(-params.max_bias).cwiseMin(params.max_bias);
+}
+
+bool Localizer::correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const
 {
   const SensorParams & sensor_params = sensors_[sensor];
   UpdateContext context;
@@ -332,12 +359,12 @@ void Localizer::correct(FilterState & state, SensorId sensor, const MeasurementM
       state.last_likelihood.max < sensor_params.expansion_reset_threshold) {
       state.filter.expand(expansion_sampler_);
       ++state.expansion_reset_count;
-      return;
+      return false;
     }
   }
 
   if (!needsResampling(state.filter)) {
-    return;
+    return true;
   }
   state.filter.resample(*resampler_);
   if (params_.augmented_mcl.enabled) {
@@ -351,6 +378,7 @@ void Localizer::correct(FilterState & state, SensorId sensor, const MeasurementM
       state.filter.injectRandomParticles(ratio, injection_sampler_);
     }
   }
+  return true;
 }
 
 bool Localizer::needsResampling(const ParticleFilter & filter) const

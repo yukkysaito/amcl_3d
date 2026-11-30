@@ -63,10 +63,11 @@
       #   axle center) with anisotropic noise that grows with the speed
       # The noise matches the odometry of a vehicle (wheel speed and a gyro, e.g. Autoware's
       # gyro_odometer: speed within 0.5 %): larger noise lets each scan pull the estimate around
-      # (docs/evaluation.md). The angular bias term absorbs a yaw rate bias of ~0.01 rad/s (e.g. a
-      # vehicle's own heading rate; 0.002 diverged with it) at the cost of some jitter. With a
-      # bias-corrected 3-axis gyro (use_imu, Autoware's gyro_odometer), 0.002 follows the body's
-      # roll and pitch vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
+      # (docs/evaluation.md). The angular bias term absorbs the error of a vehicle's own heading
+      # rate (0.002 diverged with it: its error changes by ~0.01 rad/s within a minute, which
+      # angular_velocity_bias cannot follow) at the cost of some jitter. With a 3-axis gyro
+      # (use_imu) and angular_velocity_bias enabled, 0.002 follows the body's roll and pitch
+      # vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
       # 0.038 -> 0.021 deg, at the same position error.
       # Simulated odometry with a few % of error needs about 10 times more (the C++ defaults, used
       # by the KITTI evaluation).
@@ -85,6 +86,14 @@
         vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
         attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|
         min_noise_speed: 1.0        # [m/s] noise floor, keeps refining while stopped
+
+    # Estimates the bias of the twist's angular velocity from what the scans correct, and
+    # subtracts it before the prediction: a gyro bias up to max_bias then no longer turns the
+    # particles away, even with a small angular noise. Converges within ~time_constant.
+    angular_velocity_bias:
+      enabled: true
+      time_constant: 20.0  # [s] longer is steadier but recovers more slowly from a bias change
+      max_bias: 0.02       # [rad/s] per axis; also limits each correction to max_bias * dt
 
     # applied to each scan in the base frame before sampling
     scan_filter:

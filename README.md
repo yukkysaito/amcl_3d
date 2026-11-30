@@ -83,6 +83,10 @@ Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/confi
   - `vehicle`: car-like motion (forward speed and yaw rate, base frame at the rear axle) with
     anisotropic noise growing with the speed; 25 % lower yaw error than `twist` on KITTI with
     wheel-like odometry ([evaluation](docs/evaluation.md#motion-models))
+
+  The bias of the angular velocity (e.g. a gyro's) is estimated from the rotations the scans
+  apply and subtracted (`angular_velocity_bias`): a 0.01 rad/s gyro bias no longer costs accuracy
+  ([evaluation](docs/evaluation.md#angular-velocity-bias))
 - **Correction** by a scan likelihood (`point_cloud_likelihood.type`), robust to points not in
   the map by clipping:
   - `likelihood_field` (default): distance from each point to the nearest map point, on

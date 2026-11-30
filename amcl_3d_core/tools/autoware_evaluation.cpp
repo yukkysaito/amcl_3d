@@ -27,6 +27,7 @@
 //   linear_noise_scale= linear_noise_bias= angular_noise_scale= angular_noise_bias= (twist)
 // speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
+// bias=0|1 bias_time_constant=<s> (angular velocity bias estimation)
 // expansion_reset=0|1 threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time)
 #include <algorithm>
@@ -79,6 +80,8 @@ struct Config
   double init_yaw_offset = 0.03;
   double init_stddev = 0.7;
   double init_yaw_stddev = 0.1;
+  bool bias = true;
+  double bias_time_constant = LocalizerParams::AngularVelocityBias{}.time_constant;
   bool expansion_reset = false;
   size_t threads = 4;
   uint64_t seed = 1;
@@ -153,6 +156,8 @@ Config parseConfig(int argc, char ** argv)
   take("init_yaw_offset", c.init_yaw_offset);
   take("init_stddev", c.init_stddev);
   take("init_yaw_stddev", c.init_yaw_stddev);
+  take("bias", c.bias);
+  take("bias_time_constant", c.bias_time_constant);
   take("expansion_reset", c.expansion_reset);
   take("threads", c.threads);
   take("seed", c.seed);
@@ -192,6 +197,8 @@ LocalizerParams localizerParams(const Config & config)
                                        : SensorParams::TemperedSmc::Kernel::kRandomWalk;
     smc.thread_num = config.threads;
   }
+  params.angular_velocity_bias.enabled = config.bias;
+  params.angular_velocity_bias.time_constant = config.bias_time_constant;
   params.expansion_reset.enabled = config.expansion_reset;
   params.motion_model.type = toMotionModelType(config.motion);
   params.motion_model.vehicle = config.vehicle;
@@ -368,6 +375,11 @@ int main(int argc, char ** argv)
     likelihood->description().c_str());
   report("amcl_3d", errors);
   report("autoware ndt", ndt_errors);
+  if (config.bias) {
+    const Eigen::Vector3d & bias = localizer.angularVelocityBias();
+    std::printf(
+      "  angular velocity bias at the end [rad/s]: %.5f %.5f %.5f\n", bias.x(), bias.y(), bias.z());
+  }
   const auto time = summarize(update_ms);
   std::printf(
     "  update [ms] mean %.1f p95 %.1f max %.1f, %zu scans in %.1f s\n", time.mean, time.p95,
