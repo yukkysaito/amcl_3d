@@ -232,7 +232,8 @@ the options removed because they lost. Reproduce with
 [`benchmark.yaml`](amcl_3d_core/tools/config/benchmark.yaml), and for a rosbag with
 [`extract_autoware_dataset.py`](amcl_3d_core/tools/extract_autoware_dataset.py) and
 `autoware_evaluation` (roll and pitch against a gyro-based reference with
-[`attitude_reference.py`](amcl_3d_core/tools/attitude_reference.py)):
+[`attitude_reference.py`](amcl_3d_core/tools/attitude_reference.py); the vehicle's acceleration
+with `acceleration_evaluation`):
 
 ```bash
 # sequences from https://www.cvlibs.net/datasets/kitti/eval_odometry.php (velodyne, calib, poses)
@@ -241,6 +242,7 @@ the options removed because they lost. Reproduce with
 extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
 ./autoware_evaluation <dataset_dir> <map_dir> seed=1 output=trajectory.csv
 attitude_reference.py <dataset_dir> trajectory.csv
+./acceleration_evaluation <dataset_dir>
 ```
 
 ## Limitations

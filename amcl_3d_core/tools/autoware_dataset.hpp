@@ -27,6 +27,14 @@ private:
   std::map<int64_t, Pose> poses_;
 };
 
+struct Row
+{
+  int64_t stamp;  // [ns]
+  std::vector<double> values;
+};
+/// Rows of every <name>_<chunk>.csv (one per mcap file, e.g. "velocity", "imu"), in time order.
+std::vector<Row> loadRows(const std::string & directory, const std::string & name);
+
 /// Source of the twist fed to the filter.
 enum class Odometry
 {

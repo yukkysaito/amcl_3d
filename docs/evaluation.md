@@ -174,6 +174,33 @@ IMU (and in `gyro_odometer`, which corrects only the yaw rate).
   by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
   top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
+### Acceleration
+
+Autoware publishes the vehicle's acceleration (`/localization/acceleration`) from twist2accel: the
+EKF's speed (50 Hz) differentiated and low-passed with gain 0.9. `LongitudinalStateEstimator`
+(core library, not used by the node yet) is a Kalman filter on speed and acceleration with a
+white jerk, fed with the wheel speed. [`acceleration_evaluation`](../amcl_3d_core/tools/acceleration_evaluation.cpp)
+compares them against the wheel speed smoothed by a centered Gaussian (0.15 s) and differentiated,
+which has no lag, while moving (> 0.5 m/s, 362 s):
+
+| estimate | RMSE [m/s^2] | lag [ms] | noise (10 ms change) [m/s^2] |
+|---|---|---|---|
+| twist2accel, gain 0.9, 50 Hz (Autoware) | 0.084 | 140 | 0.058 |
+| twist2accel, gain 0.8 / 0.95, 50 Hz | 0.130 / 0.094 | 80 / 250 | 0.122 / 0.029 |
+| twist2accel, gain 0.9, every wheel speed (120 Hz) | 1.111 | 200 | 0.502 |
+| **estimator, jerk noise 0.5 (default)** | 0.096 | **90** | **0.040** |
+| estimator, jerk noise 0.3 / 1.0 | **0.083** / 0.133 | 110 / 60 | **0.026** / 0.074 |
+| accelerometer, gravity and offset (-0.42 m/s^2) removed | 0.290 | 220 | 0.361 |
+
+- At the default the estimator has 50 ms less lag and 30 % less noise than Autoware's; at the same
+  lag (jerk noise 0.3) less than half the noise. A low-pass filter of the derivative lags a ramp
+  by a constant; the constant-acceleration model follows it.
+- **The accelerometer** (a second observation of acceleration plus a bias, gravity removed with
+  the attitude; tried and dropped): its reading lags the wheel speed's derivative by 0.2 s (also
+  with a body pitch term in the fit; its gyro is in sync with the scans), presumably its internal
+  filter. Fused, it changed the lag / noise trade-off by at most ~10 %, so the estimator keeps the
+  wheel speed only. An accelerometer without that delay would be worth fusing.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with

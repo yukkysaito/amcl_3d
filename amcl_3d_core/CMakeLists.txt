@@ -33,6 +33,7 @@ add_library(${PROJECT_NAME} SHARED
   src/pose_sampler/gaussian_pose_sampler.cpp
   src/pose_sampler/ground_pose_sampler.cpp
   src/localizer.cpp
+  src/longitudinal_state_estimator.cpp
   src/map/cuda_distance_field_map.cpp
   src/map/distance_field_map.cpp
   src/map/gaussian_voxel_map.cpp
@@ -91,8 +92,9 @@ option(AMCL3D_BUILD_TOOLS "Build evaluation tools" ON)
 if(AMCL3D_BUILD_TOOLS)
   add_executable(kitti_evaluation tools/kitti_evaluation.cpp tools/kitti_dataset.cpp)
   add_executable(autoware_evaluation tools/autoware_evaluation.cpp tools/autoware_dataset.cpp)
+  add_executable(acceleration_evaluation tools/acceleration_evaluation.cpp tools/autoware_dataset.cpp)
   add_executable(likelihood_benchmark tools/likelihood_benchmark.cpp)
-  foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark)
+  foreach(tool kitti_evaluation autoware_evaluation acceleration_evaluation likelihood_benchmark)
     target_link_libraries(${tool} ${PROJECT_NAME})
   endforeach()
 endif()
@@ -110,6 +112,7 @@ set(TEST_SOURCES
   test/test_twist_history.cpp
   test/test_asynchronous_localizer.cpp
   test/test_localizer.cpp
+  test/test_longitudinal_state_estimator.cpp
   test/test_cuda_distance_field_map.cpp
 )
 
