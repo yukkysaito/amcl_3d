@@ -69,6 +69,10 @@ Service `~/global_localization` (`std_srvs/Trigger`) spreads particles over the 
 (use `resampling.type: kld` with it).
 
 Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/config/amcl_3d.param.yaml).
+Its motion noise covers odometry with a few % of error. A car with accurate wheel and gyro odometry
+needs about 10 times less: load the preset
+[`amcl_3d/config/vehicle.param.yaml`](amcl_3d/config/vehicle.param.yaml) after it with the
+`extra_param_file` launch argument.
 
 ## Features
 
@@ -197,12 +201,12 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 
 On a real vehicle with Autoware (a 6 min urban drive, real wheel and gyro odometry, Autoware's
 1500-point NDT input scans and its point cloud map; the bag's EKF output as ground truth), 5 seeds,
-the node defaults:
+the node with the vehicle preset:
 
 | | horizontal RMSE [m] | p95 [m] | scan-to-scan jitter lon / lat [m], yaw [deg] | update [ms] |
 |---|---|---|---|---|
-| node defaults | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
-| previous defaults (motion noise for simulated odometry, 100 effective points) | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
+| vehicle preset | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
+| motion noise for simulated odometry (the generic defaults), 100 effective points | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
 | Autoware's NDT, against the same reference (which fuses it) | 0.058 | 0.111 | 0.034 / 0.026, 0.033 | |
 
 The motion noise matches the odometry, and a scan counts as at most 10 independent points: each
