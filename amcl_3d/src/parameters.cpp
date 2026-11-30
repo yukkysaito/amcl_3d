@@ -307,6 +307,17 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   filter.voxel_size = declare<double>(
     node, "scan_filter.voxel_size", 0.5, "Downsampling voxel size [m] (0: disabled)");
 
+  auto & bias = p.angular_velocity_bias;
+  bias.enabled = declare<bool>(
+    node, "angular_velocity_bias.enabled", defaults.angular_velocity_bias.enabled,
+    "Estimate the bias of the twist's angular velocity from the scan corrections");
+  bias.time_constant = declare<double>(
+    node, "angular_velocity_bias.time_constant", defaults.angular_velocity_bias.time_constant,
+    "Time constant of the bias estimate [s]");
+  bias.max_bias = declare<double>(
+    node, "angular_velocity_bias.max_bias", defaults.angular_velocity_bias.max_bias,
+    "Largest bias estimated per axis [rad/s]");
+
   auto & expansion = p.expansion_reset;
   expansion.enabled = declare<bool>(
     node, "expansion_reset.enabled", defaults.expansion_reset.enabled,

@@ -1,0 +1,29 @@
+# Overrides of amcl_3d.param.yaml for a car with accurate odometry: wheel speed and a gyro (e.g.
+# Autoware's gyro_odometer, speed within 0.5 %). Load it after amcl_3d.param.yaml:
+#   ros2 launch amcl_3d amcl_3d.launch.py \
+#     extra_param_file:=$(ros2 pkg prefix amcl_3d)/share/amcl_3d/config/vehicle.param.yaml
+# On an Autoware rosbag (docs/evaluation.md): 0.105 -> 0.065 m RMSE, scan-to-scan jitter
+# 0.07 -> 0.013 m, update 5.2 -> 3.0 ms.
+/**:
+  ros__parameters:
+    motion_model:
+      # About 10 times less noise than for generic odometry: larger noise lets each scan pull the
+      # estimate around. The angular bias term absorbs the error of a vehicle's own heading rate
+      # (0.002 diverged with it: its error changes by ~0.01 rad/s within a minute, which
+      # angular_velocity_bias cannot follow) at the cost of some jitter. With a 3-axis gyro
+      # (use_imu) and angular_velocity_bias enabled, 0.002 follows the body's roll and pitch
+      # vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
+      # 0.038 -> 0.021 deg, at the same position error.
+      twist:
+        linear_noise_scale: 0.01   # [1/sqrt(s)]
+        linear_noise_bias: 0.01    # [m/s*sqrt(s)]
+        angular_noise_scale: 0.01  # [1/sqrt(s)]
+        angular_noise_bias: 0.005  # [rad/s*sqrt(s)]
+      vehicle:
+        speed_noise_scale: 0.005     # [1/sqrt(s)]
+        speed_noise_bias: 0.01       # [m/s*sqrt(s)]
+        yaw_rate_noise_scale: 0.005  # [1/sqrt(s)]
+        yaw_rate_noise_bias: 0.005   # [rad/s*sqrt(s)]
+        lateral_noise_scale: 0.01    # [1/sqrt(s)] lateral slip per |v|
+        vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
+        attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|

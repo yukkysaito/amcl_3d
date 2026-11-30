@@ -69,6 +69,10 @@ Service `~/global_localization` (`std_srvs/Trigger`) spreads particles over the 
 (use `resampling.type: kld` with it).
 
 Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/config/amcl_3d.param.yaml).
+Its motion noise covers odometry with a few % of error. A car with accurate wheel and gyro odometry
+needs about 10 times less: load the preset
+[`amcl_3d/config/vehicle.param.yaml`](amcl_3d/config/vehicle.param.yaml) after it with the
+`extra_param_file` launch argument.
 
 ## Features
 
@@ -83,6 +87,10 @@ Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/confi
   - `vehicle`: car-like motion (forward speed and yaw rate, base frame at the rear axle) with
     anisotropic noise growing with the speed; 25 % lower yaw error than `twist` on KITTI with
     wheel-like odometry ([evaluation](docs/evaluation.md#motion-models))
+
+  The bias of the angular velocity (e.g. a gyro's) is estimated from the rotations the scans
+  apply and subtracted (`angular_velocity_bias`): a 0.01 rad/s gyro bias no longer costs accuracy
+  ([evaluation](docs/evaluation.md#angular-velocity-bias))
 - **Correction** by a scan likelihood (`point_cloud_likelihood.type`), robust to points not in
   the map by clipping:
   - `likelihood_field` (default): distance from each point to the nearest map point, on
@@ -193,17 +201,20 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 
 On a real vehicle with Autoware (a 6 min urban drive, real wheel and gyro odometry, Autoware's
 1500-point NDT input scans and its point cloud map; the bag's EKF output as ground truth), 5 seeds,
-the node defaults:
+the node with the vehicle preset:
 
 | | horizontal RMSE [m] | p95 [m] | scan-to-scan jitter lon / lat [m], yaw [deg] | update [ms] |
 |---|---|---|---|---|
-| node defaults | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
-| previous defaults (motion noise for simulated odometry, 100 effective points) | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
+| vehicle preset | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
+| motion noise for simulated odometry (the generic defaults), 100 effective points | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
 | Autoware's NDT, against the same reference (which fuses it) | 0.058 | 0.111 | 0.034 / 0.026, 0.033 | |
 
 The motion noise matches the odometry, and a scan counts as at most 10 independent points: each
 scan then corrects the estimate without dragging it around with the noise of its sampled points
-([evaluation](docs/evaluation.md#autoware-rosbag-real-odometry)).
+([evaluation](docs/evaluation.md#autoware-rosbag-real-odometry)). Roll and pitch follow the body's
+vibrations through the gyro: against a gyro-based reference their fast error is 0.052 / 0.036 deg
+(0.033 / 0.024 deg with `angular_noise_bias: 0.002` and an IMU), where Autoware's EKF misses
+them (0.108 / 0.051 deg; [roll and pitch](docs/evaluation.md#roll-and-pitch)).
 
 KITTI odometry sequences 07, 03, 04, 06, 10 and 01 (highway), 3 seeds each, 500 particles,
 tempered SMC with random walk moves, 100 effective points and the C++ default motion noise
@@ -224,14 +235,16 @@ the options removed because they lost. Reproduce with
 [`kitti_benchmark.py`](amcl_3d_core/tools/kitti_benchmark.py) and
 [`benchmark.yaml`](amcl_3d_core/tools/config/benchmark.yaml), and for a rosbag with
 [`extract_autoware_dataset.py`](amcl_3d_core/tools/extract_autoware_dataset.py) and
-`autoware_evaluation`:
+`autoware_evaluation` (roll and pitch against a gyro-based reference with
+[`attitude_reference.py`](amcl_3d_core/tools/attitude_reference.py)):
 
 ```bash
 # sequences from https://www.cvlibs.net/datasets/kitti/eval_odometry.php (velodyne, calib, poses)
 ./kitti_evaluation <kitti>/dataset 07 update=tsmc effective=100 cess=0.15 seed=1
 # an Autoware rosbag (mcap; needs ROS 2 and the Autoware messages) and its divided map
 extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
-./autoware_evaluation <dataset_dir> <map_dir> seed=1
+./autoware_evaluation <dataset_dir> <map_dir> seed=1 output=trajectory.csv
+attitude_reference.py <dataset_dir> trajectory.csv
 ```
 
 ## Limitations

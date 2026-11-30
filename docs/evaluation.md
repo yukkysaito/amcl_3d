@@ -47,23 +47,24 @@ by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_datase
   pose on top of its slowly varying bias
 - initial guess 0.5 m / 1.7 deg off, 500 particles, tempered SMC with random walk moves,
   `cess_ratio` 0.15; 5 seeds (means, RMSE range in parentheses); timing on 4 threads of an
-  Ryzen 9 5900X with 6 runs in parallel (a single run of the defaults: 3.0 ms)
+  Ryzen 9 5900X with 6 runs in parallel (a single run with the vehicle preset: 3.0 ms)
 
 | configuration | RMSE [m] | p95 [m] | max [m] | jitter lon / lat [m] | yaw jitter [deg] | update [ms] |
 |---|---|---|---|---|---|---|
-| previous defaults: C++ motion noise, 100 effective points | 0.135 (0.133-0.136) | 0.251 | 0.590 | 0.117 / 0.099 | 0.129 | 15.9 |
-| C++ motion noise, 10 effective points | 0.104 (0.103-0.106) | 0.200 | 0.417 | 0.073 / 0.064 | 0.090 | 8.8 |
+| C++ motion noise, 100 effective points (the former node defaults) | 0.135 (0.133-0.136) | 0.251 | 0.590 | 0.117 / 0.099 | 0.129 | 15.9 |
+| C++ motion noise, 10 effective points (`amcl_3d.param.yaml`) | 0.104 (0.103-0.106) | 0.200 | 0.417 | 0.073 / 0.064 | 0.090 | 8.8 |
 | motion noise / 10, 100 effective points | 0.083 (0.078-0.085) | 0.155 | 0.372 | 0.034 / 0.031 | 0.092 | 10.9 |
-| **motion noise / 10, 10 effective points (defaults)** | **0.065 (0.061-0.067)** | **0.119** | 0.216 | **0.013 / 0.012** | 0.038 | 5.7 |
+| **motion noise / 10, 10 effective points (with `vehicle.param.yaml`)** | **0.065 (0.061-0.067)** | **0.119** | 0.216 | **0.013 / 0.012** | 0.038 | 5.7 |
 | the same, 250 particles | 0.068 (0.067-0.071) | 0.127 | 0.233 | 0.014 / 0.012 | 0.039 | 4.0 |
 | the same, odometry: wheel speed + IMU angular velocity | 0.068 (0.065-0.073) | 0.127 | 0.239 | 0.013 / 0.012 | 0.038 | 6.6 |
 | the same, odometry: wheel speed + the vehicle's heading rate | 0.071 (0.066-0.073) | 0.130 | 0.262 | 0.013 / 0.012 | 0.040 | 8.0 |
 | the same, initial guess 5 m / 11 deg off (initial stddev 3 m / 17 deg) | 0.065 (0.061-0.070) | 0.123 | 0.233 | 0.013 / 0.012 | 0.038 | 8.1 |
-| previous defaults, initial guess 5 m / 11 deg off | 0.135 (0.134-0.135) | 0.253 | 0.708 | 0.118 / 0.099 | 0.129 | 13.7 |
+| C++ motion noise, 100 effective points, initial guess 5 m / 11 deg off | 0.135 (0.134-0.135) | 0.253 | 0.708 | 0.118 / 0.099 | 0.129 | 13.7 |
 | Autoware's NDT | 0.058 | 0.111 | 0.207 | 0.034 / 0.026 | 0.033 | |
 
 ("motion noise / 10": twist model, linear 0.01 |v| + 0.01 m/s, angular 0.01 |w| + 0.005 rad/s per
-sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
+sqrt(s), now `config/vehicle.param.yaml`; the C++ defaults and the generic `amcl_3d.param.yaml`
+are ten times larger, angular bias 0.02, for odometry with a few % of error.)
 
 - **Why the estimate jittered**: the C++ default noise is sized for KITTI's simulated odometry (2 %
   scale error, 0.1 m/s noise): at 10 m/s it spreads the particles by ~0.35 m per axis per scan,
@@ -80,11 +81,9 @@ sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
   absorbs it. The angular bias term trades yaw jitter for that robustness (0.002: 0.021 deg,
   0.005: 0.038 deg, 0.01: 0.059 deg) at the same position error.
 - **Initialization**: a wrong but confident initial guess (5 m off with a 0.7 m stddev) recovered
-  in 7 s with the previous defaults, whose diffusion searched the surroundings, and not within a
+  in 7 s with the C++ motion noise, whose diffusion searched the surroundings, and not within a
   minute with the matched noise. With an initial stddev covering the error, the matched noise
-  converges on the first scan (last rows). Expansion resetting (`expansion_reset`) recovered the
-  wrong guess in 0.6 s, but its threshold (0.05 per point) also fired during normal driving with
-  these scans (0.165 m), so it stays off.
+  converges on the first scan (last rows). Expansion resetting: see below.
 - **Motion models**: the vehicle model with its noise matched likewise (speed 0.005 |v| + 0.01,
   yaw rate 0.005 |w| + 0.005, lateral and vertical 0.01 |v|, attitude 0.002 |v|) jitters least
   (0.008 / 0.011 m) but is less accurate: 0.072 m with the gyro_odometer twist, 0.084-0.087 m with
@@ -94,6 +93,87 @@ sqrt(s); the previous C++ defaults are ten times larger, angular bias 0.02.)
   0.02 m and 5 % 0.13 m (longitudinal lag), a bias of 0.01 rad/s 0.02 m. Estimating them as states
   would pay off only with larger errors.
 - Not helpful here: 1000-2000 particles, Gauss-Newton moves, `cess_ratio` 0.5.
+- `autoware_evaluation` reports errors in all six axes; roll and pitch are in the next section.
+
+### Roll and pitch
+
+The ground truth (an EKF) lags the roll and pitch vibrations of the body on its suspension, so
+[`attitude_reference.py`](../amcl_3d_core/tools/attitude_reference.py) builds a reference from the
+slow part (periods above 3 s) of the ground truth and the fast part of the integrated IMU roll and
+pitch rates. The body's fast motion (periods below 2 s) is 0.141 deg in roll and 0.069 deg in
+pitch. Errors against the reference, bias removed, and their fast part (means of 3 seeds, which
+differ by at most 0.005 deg):
+
+| estimate | roll [deg] | roll, fast [deg] | pitch [deg] | pitch, fast [deg] | yaw jitter [deg] | RMSE [m] |
+|---|---|---|---|---|---|---|
+| Autoware's EKF (`kinematic_state`) | 0.127 | 0.108 | 0.063 | 0.051 | | |
+| Autoware's NDT | 0.105 | 0.054 | 0.070 | 0.030 | 0.033 | |
+| defaults (angular noise 0.01 \|w\| + 0.005) | 0.115 | 0.052 | 0.082 | 0.036 | 0.038 | 0.063 |
+| angular noise bias 0.002 | 0.103 | 0.033 | 0.076 | 0.024 | 0.021 | 0.063 |
+| angular noise bias 0.001 | 0.109 | 0.025 | 0.074 | 0.019 | 0.014 | 0.065 |
+
+- The filter follows the vibrations through the gyro's roll and pitch rates in the prediction
+  (the twist model integrates all three); the EKF misses most of them (fast error close to the
+  motion itself). The less angular noise, the less each scan pulls roll and pitch away from the
+  gyro, down to the gyro drift: with a bias of 0.0005 rad/s the roll drifted by 0.16 deg.
+- The defaults keep 0.005 so that a vehicle's heading rate (the node's default input, without an
+  IMU) does not diverge; with a 3-axis gyro 0.002 is better on every attitude measure, and the
+  bias estimate below keeps it robust to a gyro bias.
+- The vehicle model ignores the roll and pitch rates (0.115 deg fast roll error). Feeding it the
+  gyro's rates (tried) followed the vibrations no better than the twist model and lost position
+  accuracy (0.065-0.097 m), so it stays planar.
+- The accelerometer is no help here: its longitudinal reading departs from the wheel speed's
+  derivative by 0.13 m/s^2 RMS (0.15 s smoothing), a 0.8 deg gravity direction error, beyond the
+  scans' 0.1 deg.
+
+### Expansion resetting
+
+`expansion_reset` spreads the particles when the per-point likelihood of the best particle falls
+below `likelihood_threshold`. That likelihood depends on the scene more than on a failure: while
+localized it spans 0.0015-0.2 (0.1 % / 1 % / 5 % / 50 % quantiles 0.0022 / 0.004 / 0.0074 /
+0.044), so the former threshold 0.05 fired on 2289 of 3605 scans (0.162 m). A jump of the
+estimate (`kidnap=<s> kidnap_offset=<m>`: re-initialized that far to the left, tightly) drops it to
+0.0005-0.001, but a wrong initial guess stuck 2.6 m off (5 m off, 0.7 m stddev) gave
+0.009-0.02, above many correct scans (truth: 0.09-0.18 at the same time). No absolute threshold
+separates both. With 0.001 (now the default, still disabled):
+
+| jump | without resetting: RMSE, recovery (< 0.3 m) | 0.001: RMSE, recovery, resets |
+|---|---|---|
+| none | 0.064 m | 0.064 m, 0 resets |
+| 1.5 m at 100 / 250 s | 0.088 / 0.092 m, 1.6 s | the same, 0 resets |
+| 3 m at 100 / 250 s | 0.197 / 0.284 m, 3.7 / 5.7 s | 0.201 / 0.197 m, 5.1 / 4.5 s, 1 reset |
+| 6 m at 100 / 250 s | 0.555 / 0.652 m, 8.1 / 10.0 s | 0.309 / 0.332 m, 4.6 / 4.5 s, 9-11 resets |
+| 6 m at 200 s | 1.790 m, 42.9 s | 0.623 m, 31.0 s, 13 resets |
+
+The margin to correct scans is only 1.5x here, and other routes may see more unmapped points, so
+it stays off by default; a failure detector that compares against what the scene allows (e.g. the
+likelihood of the scan at the odometry-predicted pose over time) would be needed to go further.
+
+### Angular velocity bias
+
+`angular_velocity_bias` estimates the bias of the twist's angular velocity from the rotations the
+scans apply (see `LocalizerParams::AngularVelocityBias`). A gyro bias added to the 3-axis IMU
+rates (`odometry=wheel_imu yaw_rate_bias=<b>`), angular noise bias 0.002, seed 1:
+
+| added yaw rate bias [rad/s] | RMSE without the estimate [m] | with it [m] | estimated at the end [rad/s] |
+|---|---|---|---|
+| 0.005 | 0.072 | 0.070 | 0.0051 |
+| 0.01 | 0.123 | 0.069 | 0.0101 |
+| 0.02 | diverges (387) | 0.332 | 0.0200 |
+
+(with angular noise bias 0.005: 0.078 vs 0.068 m at 0.02 rad/s.) Without an added bias it changes
+nothing (5 seeds: 0.0646 vs 0.0644 m with the defaults, 0.068 vs 0.069 m with `wheel_imu` and
+0.002, the same jitter and attitude errors). It finds a roll rate bias of -0.0015 rad/s in this
+IMU (and in `gyro_odometer`, which corrects only the yaw rate).
+
+- **Time constant**: 20 s. With 60 or 200 s the estimate wanders less (the roll rate bias settles
+  at -0.0007 instead of -0.0015 rad/s, as if it were not constant) but converges too slowly: with
+  0.01 rad/s added and angular noise bias 0.001, 0.35 m at 60 s, divergence at 200 s. At 20 s
+  and angular noise bias 0.001, the roll error against the reference grows from 0.109 to 0.141 deg
+  (its fast part stays at 0.024 deg); at 0.002 from 0.102 to 0.107 deg.
+- **Not a fix for a vehicle's heading rate**: its error against the gyro is not a bias but changes
+  by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
+  top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
 ## KITTI 07: map representations and particle counts
 
@@ -265,7 +345,8 @@ proposals are kept, so a step costs one evaluation like the random walk. Same be
 
 - At the cost of annealing or less, tempered SMC with random walk moves and a conditional ESS
   of 0.15 (fewer, larger stages) is more accurate in every scenario and its covariance is
-  consistent: it is the node default now (`scan_tempered_smc`, `scan_max_effective_points: 100`).
+  consistent: it is the node default now (`scan_tempered_smc`; `scan_max_effective_points` was
+  100 then, 10 since the [Autoware rosbag](#autoware-rosbag-real-odometry) evaluation).
 - Gauss-Newton moves are the most accurate near the truth (acceptance 0.47-0.52) but recover
   worse from a wrong pose: the local curvature pulls a particle into the nearest basin, which is
   what a far-off particle should leave. It stays as the option for accuracy near the truth.
