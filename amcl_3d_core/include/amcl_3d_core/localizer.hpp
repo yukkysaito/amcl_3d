@@ -86,6 +86,22 @@ struct LocalizerParams
     Vector6d stddev = (Vector6d() << 0.3, 0.3, 0.05, 0.01, 0.01, 0.1).finished();
   } expansion_reset;
 
+  /// Online estimation of the bias of the twist's angular velocity (e.g. a gyro or a vehicle's yaw
+  /// rate). Every correction rotates the particles back by what the biased angular velocity turned
+  /// them too far, c ~ -(bias - estimate) * dt; the estimate integrates these corrections,
+  /// estimate -= c / time_constant, so that the residual bias decays with `time_constant`, and
+  /// predictions use the twist minus the estimate. The motion noise then only needs to cover the
+  /// random walk of the angular velocity, not its bias: a small angular noise follows the vehicle's
+  /// roll and pitch vibrations better and makes the yaw smoother (see docs/evaluation.md).
+  /// Corrections are clipped to `max_bias` * dt per axis, so that convergence after initialization
+  /// barely moves the estimate.
+  struct AngularVelocityBias
+  {
+    bool enabled = false;
+    double time_constant = 20.0;  // [s]
+    double max_bias = 0.02;       // [rad/s]
+  } angular_velocity_bias;
+
   /// How estimate() summarizes the particles. The mean of a multimodal cloud lies between its
   /// modes, where no particle is; the best cluster stays on the most likely mode.
   struct Estimate
@@ -196,6 +212,9 @@ public:
   const LikelihoodSummary & lastLikelihood() const { return current().last_likelihood; }
   /// Diagnostics of the latest update (stages, likelihood evaluations, MCMC acceptance, ESS).
   const UpdateStatistics & lastUpdateStatistics() const { return current().last_update; }
+  /// Estimated bias of the twists' angular velocity (body frame), see
+  /// LocalizerParams::angular_velocity_bias. Zero when disabled.
+  const Eigen::Vector3d & angularVelocityBias() const { return current().angular_velocity_bias; }
   /// Number of expansion resets since initialization, for diagnostics.
   size_t expansionResetCount() const { return current().expansion_reset_count; }
   /// Time the particles currently represent (the newest measurement).
@@ -222,6 +241,7 @@ private:
     LikelihoodSummary last_likelihood;
     size_t expansion_reset_count = 0;
     UpdateStatistics last_update;
+    Eigen::Vector3d angular_velocity_bias = Eigen::Vector3d::Zero();
   };
 
   struct Entry
@@ -240,7 +260,12 @@ private:
   void prune();
   void process(FilterState & state, const Entry & entry) const;
   void predict(FilterState & state, const Time & stamp) const;
-  void correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const;
+  /// Returns false if the particles were reset (expansion resetting) instead of corrected.
+  bool correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const;
+  /// Updates the bias estimate with the rotation a correction applied after `dt` seconds of
+  /// prediction.
+  void estimateAngularVelocityBias(
+    FilterState & state, const Eigen::Quaterniond & predicted, double dt) const;
   bool needsResampling(const ParticleFilter & filter) const;
   std::vector<Eigen::Vector3d> samplePoints(
     const std::vector<Eigen::Vector3d> & points, const Time & stamp) const;

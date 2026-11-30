@@ -117,15 +117,41 @@ differ by at most 0.005 deg):
   (the twist model integrates all three); the EKF misses most of them (fast error close to the
   motion itself). The less angular noise, the less each scan pulls roll and pitch away from the
   gyro, down to the gyro drift: with a bias of 0.0005 rad/s the roll drifted by 0.16 deg.
-- The defaults keep 0.005 so that a biased yaw rate (a vehicle's heading rate without an IMU, the
-  node's default input) does not diverge; with a bias-corrected 3-axis gyro 0.002 is better on
-  every attitude measure. Estimating the yaw rate bias as a state would allow both.
+- The defaults keep 0.005 so that a vehicle's heading rate (the node's default input, without an
+  IMU) does not diverge; with a 3-axis gyro 0.002 is better on every attitude measure, and the
+  bias estimate below keeps it robust to a gyro bias.
 - The vehicle model ignores the roll and pitch rates (0.115 deg fast roll error). Feeding it the
   gyro's rates (tried) followed the vibrations no better than the twist model and lost position
   accuracy (0.065-0.097 m), so it stays planar.
 - The accelerometer is no help here: its longitudinal reading departs from the wheel speed's
   derivative by 0.13 m/s^2 RMS (0.15 s smoothing), a 0.8 deg gravity direction error, beyond the
   scans' 0.1 deg.
+
+### Angular velocity bias
+
+`angular_velocity_bias` estimates the bias of the twist's angular velocity from the rotations the
+scans apply (see `LocalizerParams::AngularVelocityBias`). A gyro bias added to the 3-axis IMU
+rates (`odometry=wheel_imu yaw_rate_bias=<b>`), angular noise bias 0.002, seed 1:
+
+| added yaw rate bias [rad/s] | RMSE without the estimate [m] | with it [m] | estimated at the end [rad/s] |
+|---|---|---|---|
+| 0.005 | 0.072 | 0.070 | 0.0051 |
+| 0.01 | 0.123 | 0.069 | 0.0101 |
+| 0.02 | diverges (387) | 0.332 | 0.0200 |
+
+(with angular noise bias 0.005: 0.078 vs 0.068 m at 0.02 rad/s.) Without an added bias it changes
+nothing (5 seeds: 0.0646 vs 0.0644 m with the defaults, 0.068 vs 0.069 m with `wheel_imu` and
+0.002, the same jitter and attitude errors). It finds a roll rate bias of -0.0015 rad/s in this
+IMU (and in `gyro_odometer`, which corrects only the yaw rate).
+
+- **Time constant**: 20 s. With 60 or 200 s the estimate wanders less (the roll rate bias settles
+  at -0.0007 instead of -0.0015 rad/s, as if it were not constant) but converges too slowly: with
+  0.01 rad/s added and angular noise bias 0.001, 0.35 m at 60 s, divergence at 200 s. At 20 s
+  and angular noise bias 0.001, the roll error against the reference grows from 0.109 to 0.141 deg
+  (its fast part stays at 0.024 deg); at 0.002 from 0.102 to 0.107 deg.
+- **Not a fix for a vehicle's heading rate**: its error against the gyro is not a bias but changes
+  by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
+  top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
 ## KITTI 07: map representations and particle counts
 
