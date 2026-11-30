@@ -134,7 +134,7 @@ localized it spans 0.0015-0.2 (0.1 % / 1 % / 5 % / 50 % quantiles 0.0022 / 0.004
 estimate (`kidnap=<s> kidnap_offset=<m>`: re-initialized that far to the left, tightly) drops it to
 0.0005-0.001, but a wrong initial guess stuck 2.6 m off (5 m off, 0.7 m stddev) gave
 0.009-0.02, above many correct scans (truth: 0.09-0.18 at the same time). No absolute threshold
-separates both. With 0.001 (now in `amcl_3d.param.yaml`, still disabled):
+separates both. With 0.001 (now the default, still disabled):
 
 | jump | without resetting: RMSE, recovery (< 0.3 m) | 0.001: RMSE, recovery, resets |
 |---|---|---|
@@ -142,6 +142,7 @@ separates both. With 0.001 (now in `amcl_3d.param.yaml`, still disabled):
 | 1.5 m at 100 / 250 s | 0.088 / 0.092 m, 1.6 s | the same, 0 resets |
 | 3 m at 100 / 250 s | 0.197 / 0.284 m, 3.7 / 5.7 s | 0.201 / 0.197 m, 5.1 / 4.5 s, 1 reset |
 | 6 m at 100 / 250 s | 0.555 / 0.652 m, 8.1 / 10.0 s | 0.309 / 0.332 m, 4.6 / 4.5 s, 9-11 resets |
+| 6 m at 200 s | 1.790 m, 42.9 s | 0.623 m, 31.0 s, 13 resets |
 
 The margin to correct scans is only 1.5x here, and other routes may see more unmapped points, so
 it stays off by default; a failure detector that compares against what the scene allows (e.g. the

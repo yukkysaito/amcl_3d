@@ -89,7 +89,7 @@ struct Config
   double kidnap = -1.0;
   double kidnap_offset = 3.0;
   bool expansion_reset = false;
-  double expansion_threshold = 0.001;
+  double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
   uint64_t seed = 1;
   double start = 0.0;

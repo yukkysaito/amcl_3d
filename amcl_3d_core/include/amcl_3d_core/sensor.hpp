@@ -26,8 +26,10 @@ struct SensorParams
   /// an update that reuses another one (e.g. scan matching feedback) must not count twice.
   bool drives_recovery = false;
   /// Expansion resetting triggers when the best per-observation likelihood of an update is below
-  /// this (only for sensors that drive recovery).
-  double expansion_reset_threshold = 0.05;
+  /// this (only for sensors that drive recovery). It depends on the scene (observations off the
+  /// map) as much as on a failure: real scans that fit well can stay below 0.05, so the default
+  /// only catches a clear failure (docs/evaluation.md).
+  double expansion_reset_threshold = 0.001;
 
   /// Fuses each measurement by adaptive tempered SMC with MCMC moves (TemperedSmcUpdate): the
   /// likelihood enters in as many stages as its sharpness needs (at most max_stages), and the

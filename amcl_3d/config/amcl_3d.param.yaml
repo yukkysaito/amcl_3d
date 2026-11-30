@@ -152,8 +152,9 @@
     # The per-point likelihood of the best particle depends on the scene (points off the map:
     # vehicles, vegetation) more than on failure: 0.0015-0.2 (median 0.044) while localized on the
     # Autoware rosbag, 0.0005-0.001 just after a 3-6 m jump, but 0.009-0.02 when stuck 2.6 m off
-    # (docs/evaluation.md). 0.001 never fired while localized and halved the recovery from a 6 m
-    # jump; tempered SMC alone recovers from 1.5-3 m within 2-6 s.
+    # (docs/evaluation.md). 0.001 never fired while localized; it shortened the recovery from a 6 m
+    # jump from 8-10 s to 4.5 s, but only from 43 to 31 s at another place. Tempered SMC alone
+    # recovers from 1.5-3 m within 2-6 s.
     expansion_reset:
       enabled: false
       likelihood_threshold: 0.001  # per-point likelihood of the best particle, e.g. exp(-d^2 / (2 sigma^2))

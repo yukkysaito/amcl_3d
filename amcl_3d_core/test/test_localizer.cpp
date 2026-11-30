@@ -258,6 +258,8 @@ TEST_F(RoomLocalizationTest, ExpansionResetRecoversFromWrongInitialPose)
     EXPECT_GT(positionError(without_reset), 0.3);
   }
   params_.expansion_reset.enabled = true;
+  // the simulated scans fit the room exactly: even a slight misfit is a failure here
+  params_.point_cloud_sensor.expansion_reset_threshold = 0.05;
   Localizer with_reset(params_);
   with_reset.setPointCloudLikelihood(likelihood);
   with_reset.initialize(initialGuess(1.2, tight), seconds(time_));
