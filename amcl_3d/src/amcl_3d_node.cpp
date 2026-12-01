@@ -68,6 +68,11 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   points_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
     "~/input/points", rclcpp::SensorDataQoS().keep_last(1),
     std::bind(&Amcl3dNode::onPointCloud, this, _1));
+  if (params_.node.pose_input.enabled) {
+    pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      "~/input/pose", rclcpp::SensorDataQoS().keep_last(10),
+      std::bind(&Amcl3dNode::onPose, this, _1));
+  }
   global_localization_srv_ = create_service<std_srvs::srv::Trigger>(
     "~/global_localization", std::bind(&Amcl3dNode::onGlobalLocalization, this, _1, _2));
 }
@@ -142,6 +147,7 @@ void Amcl3dNode::onInitialPose(
     return;
   }
   reported_expansion_resets_ = 0;
+  reported_sensor_resets_ = 0;
 
   const Pose & pose = initial_pose.pose;
   RCLCPP_INFO(
@@ -164,6 +170,7 @@ void Amcl3dNode::onGlobalLocalization(
     [this](RandomGenerator & rng) { return global_sampler_->sample(rng); },
     params_.node.global_localization.particle_num, Time{stamp.nanoseconds()});
   reported_expansion_resets_ = 0;
+  reported_sensor_resets_ = 0;
   if (params_.localizer.resampling.type != ResamplerType::kKld) {
     RCLCPP_WARN(
       get_logger(),
@@ -284,6 +291,43 @@ void Amcl3dNode::onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
   // A delayed scan updates the past and replays the newer measurements: the estimate is the one at
   // the newest measurement.
   publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
+}
+
+void Amcl3dNode::onPose(const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg)
+{
+  if (!localizer_->isInitialized()) {
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), kThrottleMs, "waiting for the initial pose");
+    return;
+  }
+  if (isAhead(rclcpp::Time(msg->header.stamp, get_clock()->get_clock_type()))) {
+    return;
+  }
+  const auto global_from_msg =
+    lookupTransform(params_.node.global_frame_id, msg->header.frame_id, rclcpp::Time(0));
+  if (!global_from_msg) {
+    return;
+  }
+  PoseWithCovariance observation = transform(fromMsg(msg->pose), *global_from_msg);
+  observation.covariance *= params_.node.pose_input.covariance_scale;
+
+  const Time previous_stamp = localizer_->stamp();
+  const LocalizerStatus status = localizer_->updateWithPose(
+    observation, params_.node.pose_input.components, fromMsg(msg->header.stamp));
+  if (status != LocalizerStatus::kOk) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), kThrottleMs, "pose input skipped: %s", toString(status));
+    return;
+  }
+  if (localizer_->sensorResetCount() > reported_sensor_resets_) {
+    reported_sensor_resets_ = localizer_->sensorResetCount();
+    RCLCPP_WARN(
+      get_logger(), "particles reset to the pose input, inconsistent with all of them; %zu so far",
+      reported_sensor_resets_);
+  }
+  // a delayed pose updates the past: the newest estimate was already published
+  if (previous_stamp < localizer_->stamp()) {
+    publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
+  }
 }
 
 void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)

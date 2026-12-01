@@ -2,6 +2,8 @@
 
 #include "amcl_3d_core/motion_model/motion_model_factory.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -152,6 +154,22 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     node, "global_localization.cell_size", 1.0, "Grid cell size to find the ground [m]");
   p.global_localization.sampler.base_height = declare<double>(
     node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
+
+  p.pose_input.enabled = declare<bool>(
+    node, "pose_input.enabled", false, "Fuse the absolute poses of ~/input/pose (e.g. GNSS)");
+  const auto components = declare<std::vector<bool>>(
+    node, "pose_input.components", std::vector<bool>(6, true),
+    "Components of the pose input used: x, y, z, roll, pitch, yaw");
+  if (components.size() != 6) {
+    throw std::invalid_argument("parameter 'pose_input.components' must have 6 elements");
+  }
+  std::copy(components.begin(), components.end(), p.pose_input.components.begin());
+  p.pose_input.covariance_scale = declare<double>(
+    node, "pose_input.covariance_scale", 1.0,
+    "Multiplies the covariance of the pose input (errors correlated over time)");
+  if (!(p.pose_input.covariance_scale > 0.0)) {
+    throw std::invalid_argument("parameter 'pose_input.covariance_scale' must be positive");
+  }
   return p;
 }
 
@@ -339,6 +357,21 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   expansion.stddev = declareVector6(
     node, "expansion_reset.stddev", defaults.expansion_reset.stddev,
     "Spread: x, y, z [m], roll, pitch, yaw [rad]");
+
+  // the pose input's (NodeParams::PoseInput)
+  auto & pose_reset = p.pose_sensor.sensor_reset;
+  pose_reset.update_num = declareCount(
+    node, "pose_input.reset.update_num", pose_reset.update_num,
+    "Draw the particles from the pose input after this many inconsistent ones in a row (0: never)");
+  const double reset_distance = declare<double>(
+    node, "pose_input.reset.mahalanobis_distance", 5.0,
+    "A pose input this far from every particle is inconsistent [std dev]");
+  if (!(reset_distance > 0.0)) {
+    throw std::invalid_argument(
+      "parameter 'pose_input.reset.mahalanobis_distance' must be positive");
+  }
+  // the per-observation likelihood of PoseMeasurementModel
+  pose_reset.likelihood_threshold = std::exp(-0.5 * reset_distance * reset_distance);
 
   auto & augmented = p.augmented_mcl;
   augmented.enabled = declare<bool>(

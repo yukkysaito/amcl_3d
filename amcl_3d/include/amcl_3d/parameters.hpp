@@ -41,6 +41,17 @@ struct NodeParams
     size_t particle_num;
     GroundPoseSampler::Params sampler;
   } global_localization;
+
+  /// Absolute pose of the base frame (e.g. GNSS, motion capture, another localizer) on
+  /// ~/input/pose. Its sensor reset is LocalizerParams::pose_sensor.
+  struct PoseInput
+  {
+    bool enabled;
+    /// Components used, in the global frame: x, y, z, roll, pitch, yaw.
+    PoseComponents components;
+    /// Multiplies the message covariance.
+    double covariance_scale;
+  } pose_input;
 };
 
 struct Amcl3dParams

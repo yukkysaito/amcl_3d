@@ -24,6 +24,7 @@ def amcl_3d_node(context):
             ('~/input/odom', LaunchConfiguration('input_odom')),
             ('~/input/imu', LaunchConfiguration('input_imu')),
             ('~/input/initialpose', LaunchConfiguration('input_initialpose')),
+            ('~/input/pose', LaunchConfiguration('input_pose')),
         ],
     )]
 
@@ -42,6 +43,8 @@ def generate_launch_description():
         DeclareLaunchArgument('input_odom', default_value='/odom'),
         DeclareLaunchArgument('input_imu', default_value='/imu'),
         DeclareLaunchArgument('input_initialpose', default_value='/initialpose'),
+        # absolute pose input (e.g. GNSS), used if pose_input.enabled
+        DeclareLaunchArgument('input_pose', default_value='/pose_with_covariance'),
     ]
 
     rviz = Node(
