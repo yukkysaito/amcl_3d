@@ -206,9 +206,14 @@ public:
   /// cloud likelihood. The sample is drawn from a generator seeded by the stamp, so that it does
   /// not depend on the arrival order. Several LiDARs can be registered with addSensor(), each
   /// fused at its own stamps and tempered and watched for recovery on its own; they share the map
-  /// and the scan filter. Throws std::invalid_argument for an unknown sensor.
+  /// and the scan filter. With `point_times` (one per point, [s] after `stamp`, e.g. the firing
+  /// times of a spinning LiDAR), the scan is first deskewed to `stamp` with the buffered twists
+  /// (deskewScan()); empty: the points are taken as seen at `stamp`. kInvalidMeasurement for
+  /// times that do not match the points or are not finite. Throws std::invalid_argument for an
+  /// unknown sensor.
   LocalizerStatus updateWithPointCloud(
-    SensorId sensor, const PointCloud & scan, const Time & stamp);
+    SensorId sensor, const PointCloud & scan, const Time & stamp,
+    const std::vector<float> & point_times = {});
   /// updateWithPointCloud() by LocalizerParams::point_cloud_sensor.
   LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp)
   {

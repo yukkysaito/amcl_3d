@@ -55,6 +55,7 @@ add_library(${PROJECT_NAME} SHARED
   src/random.cpp
   src/resampler/kld_resampler.cpp
   src/resampler/systematic_resampler.cpp
+  src/scan_deskew.cpp
   src/scan_filter.cpp
   src/transition_prior.cpp
   src/update/measurement_update.cpp
@@ -105,6 +106,7 @@ set(TEST_SOURCES
   test/test_particle_filter.cpp
   test/test_motion_model.cpp
   test/test_resampler.cpp
+  test/test_scan_deskew.cpp
   test/test_scan_filter.cpp
   test/test_tempered_smc.cpp
   test/test_twist_history.cpp
