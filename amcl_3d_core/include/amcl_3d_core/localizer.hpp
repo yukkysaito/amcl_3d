@@ -50,9 +50,9 @@ struct LocalizerParams
   /// Sensor of updateWithPointCloud(): drives recovery. A scan counts as at most 10 independent
   /// points: on KITTI this cut the error by 25-40 % for every likelihood, motion model and
   /// particle count tried (5-10 was best; less converged more slowly), see docs/evaluation.md.
-  SensorParams point_cloud_sensor{"point_cloud", 10, true, 0.05, {}};
+  SensorParams point_cloud_sensor{"point_cloud", 10, true, 0.05, {}, true};
   /// Sensor of updateWithPose().
-  SensorParams pose_sensor{"pose", 0, false, 0.05, {}};
+  SensorParams pose_sensor{"pose", 0, false, 0.05, {}, false};
 
   struct Resampling
   {
@@ -87,8 +87,9 @@ struct LocalizerParams
   } expansion_reset;
 
   /// Online estimation of the bias of the twist's angular velocity (e.g. a gyro or a vehicle's yaw
-  /// rate). Every correction rotates the particles back by what the biased angular velocity turned
-  /// them too far, c ~ -(bias - estimate) * dt; the estimate integrates these corrections,
+  /// rate). Every correction (of the sensors with SensorParams::estimates_angular_velocity_bias:
+  /// the scans) rotates the particles back by what the biased angular velocity turned them too
+  /// far, c ~ -(bias - estimate) * dt; the estimate integrates these corrections,
   /// estimate -= c / time_constant, so that the residual bias decays with `time_constant`, and
   /// predictions use the twist minus the estimate. The motion noise then only needs to cover the
   /// random walk of the angular velocity, not its bias: a small angular noise follows the vehicle's

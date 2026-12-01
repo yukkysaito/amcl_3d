@@ -9,6 +9,7 @@
 #include "amcl_3d_core/map/distance_field_map.hpp"
 #include "amcl_3d_core/map/kdtree_map.hpp"
 #include "amcl_3d_core/math.hpp"
+#include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/likelihood_field.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/ndt_likelihood.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
@@ -500,37 +501,72 @@ TEST(Localizer, PoseUpdateConvergesToObservation)
   EXPECT_EQ(localizer.stamp(), seconds(1.0));  // a rejected measurement does not advance the filter
 }
 
-TEST(Localizer, EstimatesTheAngularVelocityBias)
+namespace
 {
-  // A standing vehicle whose gyro reads 0.01 rad/s of yaw rate, observed by poses that keep it
-  // at the origin.
-  constexpr double kBias = 0.01;
+/// A standing vehicle whose gyro reads 0.01 rad/s of yaw rate.
+constexpr double kGyroBias = 0.01;
+
+LocalizerParams biasEstimationParams()
+{
   LocalizerParams params;
   params.random_seed = 3;
   params.initial_particle_num = 200;
   params.motion_model.twist.angular_noise_bias = 0.002;
   params.angular_velocity_bias.enabled = true;
   params.angular_velocity_bias.time_constant = 5.0;
-  Localizer localizer(params);
+  return params;
+}
+
+void startBiased(Localizer & localizer)
+{
   PoseWithCovariance initial;
   initial.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
   localizer.initialize(initial, seconds(0.0));
   Twist biased;
-  biased.angular.z() = kBias;
+  biased.angular.z() = kGyroBias;
   ASSERT_EQ(localizer.addTwist(biased, seconds(0.0)), LocalizerStatus::kOk);
+}
 
+/// Keeps the vehicle at the origin.
+PoseWithCovariance originObservation()
+{
   PoseWithCovariance observation;
   observation.covariance.diagonal() << 1e-4, 1e-4, 1e-4, 1e-6, 1e-6, 1e-6;
+  return observation;
+}
+}  // namespace
+
+TEST(Localizer, EstimatesTheAngularVelocityBias)
+{
+  Localizer localizer(biasEstimationParams());
+  // e.g. scan matching: its corrections reflect the orientation error
+  SensorParams sensor_params{"orientation", 0, false, 0.0, {}, true};
+  const SensorId sensor = localizer.addSensor(sensor_params);
+  startBiased(localizer);
+
+  const auto model = std::make_shared<PoseMeasurementModel>(originObservation());
   for (int i = 1; i <= 300; ++i) {
-    ASSERT_EQ(localizer.updateWithPose(observation, seconds(0.1 * i)), LocalizerStatus::kOk);
+    ASSERT_EQ(localizer.update(sensor, model, seconds(0.1 * i)), LocalizerStatus::kOk);
   }
-  EXPECT_NEAR(localizer.angularVelocityBias().z(), kBias, 0.002);
+  EXPECT_NEAR(localizer.angularVelocityBias().z(), kGyroBias, 0.002);
   EXPECT_LT(localizer.angularVelocityBias().head<2>().norm(), 0.002);
   // and the predictions no longer turn
   const double yaw_before = logMap(localizer.estimate().pose.orientation).z();
   ASSERT_EQ(localizer.predict(seconds(40.0)), LocalizerStatus::kOk);
   const double yaw_after = logMap(localizer.estimate().pose.orientation).z();
   EXPECT_LT(std::abs(yaw_after - yaw_before), 0.002 * 10.0);
+}
+
+TEST(Localizer, OnlyChosenSensorsEstimateTheAngularVelocityBias)
+{
+  // The pose sensor (e.g. GNSS) does not: its corrections are not taken for a bias.
+  Localizer localizer(biasEstimationParams());
+  startBiased(localizer);
+  for (int i = 1; i <= 100; ++i) {
+    ASSERT_EQ(
+      localizer.updateWithPose(originObservation(), seconds(0.1 * i)), LocalizerStatus::kOk);
+  }
+  EXPECT_EQ(localizer.angularVelocityBias(), Eigen::Vector3d::Zero());
 }
 
 TEST(Localizer, AngularVelocityBiasIsZeroWhenDisabled)

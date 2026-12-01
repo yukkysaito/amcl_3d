@@ -49,6 +49,13 @@ struct SensorParams
     } kernel = Kernel::kRandomWalk;
     size_t thread_num = 4;  // proposals and acceptance (CPU threads, 0: all)
   } tempered_smc;
+
+  /// Whether the corrections of this sensor update the angular velocity bias estimate
+  /// (LocalizerParams::angular_velocity_bias). Only for sensors whose corrections reflect the
+  /// orientation error, like scan matching: a sensor that observes the position only (GNSS) moves
+  /// the mean orientation of the particles by selecting among them, which the estimate would take
+  /// for a bias and feed back into every prediction.
+  bool estimates_angular_velocity_bias = false;
 };
 
 }  // namespace amcl_3d
