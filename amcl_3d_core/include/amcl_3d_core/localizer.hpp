@@ -238,6 +238,10 @@ public:
   // State at the newest measurement.
   /// Pose and covariance of the particles, as set by LocalizerParams::estimate.
   PoseWithCovariance estimate() const;
+  /// estimate() moved on to `stamp` with the buffered twists (minus the angular velocity bias),
+  /// for an output at the twist rate; the particles are untouched. The covariance is the
+  /// estimate's. A stamp before stamp() returns estimate().
+  PoseWithCovariance extrapolate(const Time & stamp) const;
   const ParticleSet & particles() const { return current().filter.particles(); }
   double effectiveSampleSize() const { return current().filter.effectiveSampleSize(); }
   /// Likelihood of the newest measurement update, for diagnostics.

@@ -8,6 +8,7 @@
 
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
+#include "amcl_3d_core/motion_model/twist_motion_model.hpp"
 #include "amcl_3d_core/random.hpp"
 #include "amcl_3d_core/resampler/systematic_resampler.hpp"
 #include "amcl_3d_core/scan_deskew.hpp"
@@ -67,6 +68,17 @@ PoseWithCovariance Localizer::estimate() const
       break;
   }
   return filter.estimate();
+}
+
+PoseWithCovariance Localizer::extrapolate(const Time & stamp) const
+{
+  PoseWithCovariance pose = estimate();
+  const FilterState & state = current();
+  twists_.integrate(state.stamp, stamp, [&](Twist twist, double dt) {
+    twist.angular -= state.angular_velocity_bias;
+    pose.pose = TwistMotionModel::integrate(pose.pose, twist, dt);
+  });
+  return pose;
 }
 
 Localizer::Localizer(const LocalizerParams & params)

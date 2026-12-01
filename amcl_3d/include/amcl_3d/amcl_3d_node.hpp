@@ -69,7 +69,9 @@ private:
   void addTwist(const Twist & twist, const builtin_interfaces::msg::Time & stamp);
   /// Whether `stamp` is more than max_stamp_lead ahead of the node clock (warns if so).
   bool isAhead(const rclcpp::Time & stamp);
+  /// After a measurement: the pose (unless publish_on_twist) and the particles.
   void publishEstimate(const rclcpp::Time & stamp);
+  void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
   void publishMapToOdom(const rclcpp::Time & stamp, const Pose & base_in_map);
 
   /// Transform mapping points from `source_frame` to `target_frame` at `stamp` (zero: latest).

@@ -28,6 +28,9 @@ struct NodeParams
   /// looping rosbag): the filter restarts at its estimate [s].
   double time_jump_threshold;
   bool publish_tf;
+  /// Publish the pose and map->odom at each twist (odometry or IMU), the estimate extrapolated
+  /// with the twists since the newest measurement, instead of at each measurement.
+  bool publish_on_twist;
   bool publish_particles;
   /// Used when the initial pose message has no covariance: x, y, z, roll, pitch, yaw.
   Vector6d default_initial_pose_stddev;

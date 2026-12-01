@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <pcl/common/transforms.h>
 #include <pcl_conversions/pcl_conversions.h>
+#include <nav_msgs/msg/odometry.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/static_transform_broadcaster.hpp>
@@ -471,6 +472,53 @@ TEST_F(Amcl3dNodeTest, PoseInputsResetAFailedFilter)
   publishScans(30);
   EXPECT_LT(positionError(), 0.1);
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
+}
+
+TEST_F(Amcl3dNodeTest, PublishesAtEachTwistWithPublishOnTwist)
+{
+  start({{"publish_on_twist", true}});
+  auto odom_pub = io_->create_publisher<nav_msgs::msg::Odometry>("/amcl_3d/input/odom", 10);
+  nav_msgs::msg::Odometry odom;
+  odom.header.frame_id = "odom";
+  odom.child_frame_id = "base_link";
+  const auto publish_odom = [&](const rclcpp::Time & stamp, double velocity) {
+    odom.header.stamp = stamp;
+    odom.twist.twist.linear.x = velocity;
+    const int expected_count = pose_count_ + 1;
+    odom_pub->publish(odom);
+    EXPECT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
+    EXPECT_EQ(rclcpp::Time(last_pose_->header.stamp), stamp);
+  };
+
+  const rclcpp::Time start = io_->now();
+  PoseMsg initial_pose;
+  initial_pose.header.frame_id = "map";
+  initial_pose.header.stamp = start;
+  initial_pose.pose.pose = toMsg(true_pose_);
+  initial_pose.pose.covariance[0] = initial_pose.pose.covariance[7] = 0.01;
+  initial_pose.pose.covariance[35] = 0.001;
+  initial_pose_pub_->publish(initial_pose);
+  spinUntil([] { return false; }, 200ms);
+  EXPECT_EQ(pose_count_, 0);  // only the twists publish the pose
+
+  // standing still: one pose per twist, none per scan
+  for (int i = 1; i <= 10; ++i) {
+    const rclcpp::Time stamp = start + rclcpp::Duration::from_seconds(0.1 * i);
+    points_pub_->publish(toMsg(scan_, "lidar", stamp));
+    spinUntil([] { return false; }, 50ms);  // let the node process it
+    publish_odom(stamp + rclcpp::Duration::from_seconds(0.05), 0.0);
+  }
+  EXPECT_EQ(pose_count_, 10);
+  EXPECT_LT(positionError(), 0.1);
+
+  // moving at 1 m/s for 0.5 s with no scan: the pose moves 0.5 m forward
+  const Pose before = fromMsg(last_pose_->pose.pose);
+  const rclcpp::Time moving = start + rclcpp::Duration::from_seconds(1.1);
+  publish_odom(moving, 1.0);
+  publish_odom(moving + rclcpp::Duration::from_seconds(0.5), 1.0);
+  const Pose after = fromMsg(last_pose_->pose.pose);
+  const Eigen::Vector3d expected = before.orientation * Eigen::Vector3d(0.5, 0.0, 0.0);
+  EXPECT_LT((after.position - before.position - expected).norm(), 5e-3);
 }
 
 TEST_F(Amcl3dNodeTest, LocalizesWithTemperedSmc)

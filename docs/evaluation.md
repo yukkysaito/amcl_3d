@@ -187,6 +187,22 @@ errors).
   by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
   top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
+### Output at the odometry rate
+
+`publish_on_twist` publishes, at each twist, the estimate of the newest scan extrapolated with the
+twists since (`Localizer::extrapolate`): the twist rate (100-200 Hz here) instead of the scan rate
+(10 Hz). The evaluation reports it as "at twists", against the ground truth at the twist stamps
+(defaults, seed 1):
+
+| odometry | at scans RMSE [m] | at twists RMSE [m] | at twists max [m] |
+|---|---|---|---|
+| gyro_odometer (~100 Hz) | 0.065 | 0.065 | 0.201 |
+| wheel_imu (IMU, ~200 Hz) | 0.066 | 0.067 | 0.200 |
+
+Within 0.1 s the odometry barely drifts, so the extrapolation costs no accuracy. Between two scans
+the outputs follow the odometry; each scan's correction shows as one step, the same as at the scans
+(jitter 3-4 mm from one twist to the next, 12-13 mm from one scan to the next).
+
 ### Absolute pose input (GNSS)
 
 The vehicle's GNSS (`/sensing/gnss/pose_with_covariance`, 5 Hz, extracted as `gnss_*.csv`) fused
