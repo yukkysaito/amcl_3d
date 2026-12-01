@@ -76,7 +76,7 @@ Localizer::Localizer(const LocalizerParams & params)
     GaussianPoseSampler::fromStandardDeviations(params.augmented_mcl.injection_stddev)),
   expansion_sampler_(GaussianPoseSampler::fromStandardDeviations(params.expansion_reset.stddev)),
   scan_filter_(params.scan_filter),
-  base_{ParticleFilter(params.random_seed), Time{}, {}, {}, 0, {}}
+  base_{ParticleFilter(params.random_seed), Time{}, {}, {}, 0, 0, {}}
 {
   if (!(params_.max_measurement_delay >= 0.0)) {
     throw std::invalid_argument("Localizer: max_measurement_delay must not be negative");
@@ -95,6 +95,10 @@ SensorId Localizer::addSensor(const SensorParams & params)
 {
   if (!(params.expansion_reset_threshold >= 0.0)) {
     throw std::invalid_argument("Localizer: expansion_reset_threshold must not be negative");
+  }
+  if (!(params.sensor_reset.likelihood_threshold >= 0.0)) {
+    throw std::invalid_argument(
+      "Localizer: sensor_reset.likelihood_threshold must not be negative");
   }
   updates_.push_back(createMeasurementUpdate(params));
   sensors_.push_back(params);
@@ -148,7 +152,7 @@ void Localizer::initialize(ParticleFilter filter, const Time & stamp)
 {
   // the bias belongs to the odometry, not to the pose: keep it
   const Eigen::Vector3d bias = current().angular_velocity_bias;
-  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, {}, bias};
+  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, 0, {}, bias};
   history_.clear();
   initialized_ = true;
   twists_.pruneBefore(stamp);
@@ -235,11 +239,11 @@ LocalizerStatus Localizer::updateWithPointCloud(const PointCloud & scan, const T
 }
 
 LocalizerStatus Localizer::updateWithPose(
-  const PoseWithCovariance & observation, const Time & stamp)
+  const PoseWithCovariance & observation, const PoseComponents & observed, const Time & stamp)
 {
   std::shared_ptr<const MeasurementModel> model;
   try {
-    model = std::make_shared<PoseMeasurementModel>(observation);
+    model = std::make_shared<PoseMeasurementModel>(observation, observed);
   } catch (const std::invalid_argument &) {
     return LocalizerStatus::kInvalidMeasurement;
   }
@@ -348,12 +352,23 @@ bool Localizer::correct(FilterState & state, SensorId sensor, const MeasurementM
   const UpdateResult result = updates_[sensor]->apply(state.filter, model, context);
   state.last_likelihood = result.likelihood;
   state.last_update = result.statistics;
+  if (state.recovery.size() <= sensor) {
+    state.recovery.resize(sensor + 1);
+  }
+  RecoveryStatistics & statistics = state.recovery[sensor];
+
+  const auto & sensor_reset = sensor_params.sensor_reset;
+  if (sensor_reset.update_num > 0) {
+    const bool poor = state.last_likelihood.max < sensor_reset.likelihood_threshold;
+    statistics.poor_update_num = poor ? statistics.poor_update_num + 1 : 0;
+    if (statistics.poor_update_num >= sensor_reset.update_num && state.filter.resetFrom(model)) {
+      statistics.poor_update_num = 0;
+      ++state.sensor_reset_count;
+      return false;
+    }
+  }
 
   if (sensor_params.drives_recovery) {
-    if (state.recovery.size() <= sensor) {
-      state.recovery.resize(sensor + 1);
-    }
-    RecoveryStatistics & statistics = state.recovery[sensor];
     const double mean = state.last_likelihood.mean;
     statistics.w_slow += params_.augmented_mcl.alpha_slow * (mean - statistics.w_slow);
     statistics.w_fast += params_.augmented_mcl.alpha_fast * (mean - statistics.w_fast);
@@ -373,9 +388,9 @@ bool Localizer::correct(FilterState & state, SensorId sensor, const MeasurementM
   state.filter.resample(*resampler_);
   if (params_.augmented_mcl.enabled) {
     double ratio = 0.0;
-    for (const auto & statistics : state.recovery) {
-      if (statistics.w_slow > 0.0) {
-        ratio = std::max(ratio, 1.0 - statistics.w_fast / statistics.w_slow);
+    for (const auto & averages : state.recovery) {
+      if (averages.w_slow > 0.0) {
+        ratio = std::max(ratio, 1.0 - averages.w_fast / averages.w_slow);
       }
     }
     if (ratio > 0.0) {

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <limits>
 
 #include <memory>
@@ -540,7 +541,7 @@ TEST(Localizer, EstimatesTheAngularVelocityBias)
 {
   Localizer localizer(biasEstimationParams());
   // e.g. scan matching: its corrections reflect the orientation error
-  SensorParams sensor_params{"orientation", 0, false, 0.0, {}, true};
+  SensorParams sensor_params{"orientation", 0, false, 0.0, {}, true, {}};
   const SensorId sensor = localizer.addSensor(sensor_params);
   startBiased(localizer);
 
@@ -580,6 +581,88 @@ TEST(Localizer, AngularVelocityBiasIsZeroWhenDisabled)
   observation.covariance.diagonal() << 1e-4, 1e-4, 1e-4, 1e-6, 1e-6, 1e-6;
   ASSERT_EQ(localizer.updateWithPose(observation, seconds(1.0)), LocalizerStatus::kOk);
   EXPECT_EQ(localizer.angularVelocityBias(), Eigen::Vector3d::Zero());
+}
+
+namespace
+{
+/// Particles converged tightly 30 m off a GNSS-like fix of x and y (1 m std dev) that can reset
+/// them after 3 poor updates in a row.
+struct SensorResetFixture
+{
+  SensorResetFixture()
+  {
+    LocalizerParams params = noiselessParams();
+    params.initial_particle_num = 200;
+    params.pose_sensor.sensor_reset.update_num = 3;
+    params.pose_sensor.sensor_reset.likelihood_threshold = std::exp(-0.5 * 5.0 * 5.0);
+    localizer = std::make_unique<Localizer>(params);
+    PoseWithCovariance converged;
+    converged.pose.position = Eigen::Vector3d(30.0, 0.0, 2.0);
+    converged.pose.orientation = test::yawQuaternion(0.7);
+    converged.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
+    localizer->initialize(converged, seconds(0.0));
+    fix.covariance.diagonal() << 1.0, 1.0, 0.0, 0.0, 0.0, 0.0;
+  }
+
+  LocalizerStatus update(double stamp)
+  {
+    return localizer->updateWithPose(fix, kXy, seconds(stamp));
+  }
+
+  static constexpr PoseComponents kXy{true, true, false, false, false, false};
+  std::unique_ptr<Localizer> localizer;
+  PoseWithCovariance fix;  // at the origin
+};
+}  // namespace
+
+TEST(Localizer, SensorResetDrawsTheParticlesFromAPersistentlyInconsistentFix)
+{
+  SensorResetFixture f;
+  ASSERT_EQ(f.update(0.1), LocalizerStatus::kOk);
+  ASSERT_EQ(f.update(0.2), LocalizerStatus::kOk);
+  EXPECT_EQ(f.localizer->sensorResetCount(), 0u);
+  EXPECT_GT(f.localizer->estimate().pose.position.x(), 29.0);  // weighting alone cannot move them
+
+  ASSERT_EQ(f.update(0.3), LocalizerStatus::kOk);
+  EXPECT_EQ(f.localizer->sensorResetCount(), 1u);
+  const PoseWithCovariance estimate = f.localizer->estimate();
+  EXPECT_LT(estimate.pose.position.head<2>().norm(), 0.3);
+  EXPECT_NEAR(std::sqrt(estimate.covariance(0, 0)), 1.0, 0.2);  // drawn from the fix
+  // what the fix does not observe is kept
+  EXPECT_NEAR(estimate.pose.position.z(), 2.0, 0.1);
+  EXPECT_NEAR(test::yawOf(estimate.pose.orientation), 0.7, 0.01);
+}
+
+TEST(Localizer, SensorResetNeedsPoorUpdatesInARow)
+{
+  SensorResetFixture f;
+  ASSERT_EQ(f.update(0.1), LocalizerStatus::kOk);
+  ASSERT_EQ(f.update(0.2), LocalizerStatus::kOk);
+  PoseWithCovariance consistent = f.fix;
+  consistent.pose.position.x() = 30.0;
+  ASSERT_EQ(
+    f.localizer->updateWithPose(consistent, SensorResetFixture::kXy, seconds(0.3)),
+    LocalizerStatus::kOk);
+  ASSERT_EQ(f.update(0.4), LocalizerStatus::kOk);
+  ASSERT_EQ(f.update(0.5), LocalizerStatus::kOk);
+  EXPECT_EQ(f.localizer->sensorResetCount(), 0u);
+  ASSERT_EQ(f.update(0.6), LocalizerStatus::kOk);
+  EXPECT_EQ(f.localizer->sensorResetCount(), 1u);
+}
+
+TEST(Localizer, ScansDoNotResetFromTheMeasurement)
+{
+  // a point cloud model cannot sample a pose: the sensor reset is skipped, the update applies
+  LocalizerParams params = noiselessParams();
+  params.point_cloud_sensor.sensor_reset.update_num = 1;
+  params.point_cloud_sensor.sensor_reset.likelihood_threshold = 1.0;
+  Localizer localizer(params);
+  localizer.setPointCloudLikelihood(std::make_shared<LikelihoodField>(
+    std::make_shared<KdTreeMap>(test::makeRoomMap()), LikelihoodField::Params{}));
+  localizer.initialize(PoseWithCovariance{}, seconds(0.0));
+  const PointCloud scan = *test::makeScan(*test::makeRoomMap(), Pose{});
+  ASSERT_EQ(localizer.updateWithPointCloud(scan, seconds(0.1)), LocalizerStatus::kOk);
+  EXPECT_EQ(localizer.sensorResetCount(), 0u);
 }
 
 }  // namespace amcl_3d

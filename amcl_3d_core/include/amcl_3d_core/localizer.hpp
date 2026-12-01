@@ -50,9 +50,9 @@ struct LocalizerParams
   /// Sensor of updateWithPointCloud(): drives recovery. A scan counts as at most 10 independent
   /// points: on KITTI this cut the error by 25-40 % for every likelihood, motion model and
   /// particle count tried (5-10 was best; less converged more slowly), see docs/evaluation.md.
-  SensorParams point_cloud_sensor{"point_cloud", 10, true, 0.05, {}, true};
+  SensorParams point_cloud_sensor{"point_cloud", 10, true, 0.05, {}, true, {}};
   /// Sensor of updateWithPose().
-  SensorParams pose_sensor{"pose", 0, false, 0.05, {}, false};
+  SensorParams pose_sensor{"pose", 0, false, 0.05, {}, false, {}};
 
   struct Resampling
   {
@@ -206,8 +206,16 @@ public:
   /// depend on the arrival order.
   LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp);
 
-  /// update() with an absolute pose observation (e.g. external scan matching, GNSS).
-  LocalizerStatus updateWithPose(const PoseWithCovariance & observation, const Time & stamp);
+  /// update() with an absolute pose observation (e.g. GNSS, motion capture, external scan
+  /// matching) of the `observed` components (see PoseMeasurementModel). kInvalidMeasurement if it
+  /// is not finite or the covariance of the observed components not positive definite.
+  LocalizerStatus updateWithPose(
+    const PoseWithCovariance & observation, const PoseComponents & observed, const Time & stamp);
+  /// updateWithPose() of all components.
+  LocalizerStatus updateWithPose(const PoseWithCovariance & observation, const Time & stamp)
+  {
+    return updateWithPose(observation, kAllPoseComponents, stamp);
+  }
 
   // State at the newest measurement.
   /// Pose and covariance of the particles, as set by LocalizerParams::estimate.
@@ -223,6 +231,8 @@ public:
   const Eigen::Vector3d & angularVelocityBias() const { return current().angular_velocity_bias; }
   /// Number of expansion resets since initialization, for diagnostics.
   size_t expansionResetCount() const { return current().expansion_reset_count; }
+  /// Number of sensor resets (SensorParams::SensorReset) since initialization, for diagnostics.
+  size_t sensorResetCount() const { return current().sensor_reset_count; }
   /// Time the particles currently represent (the newest measurement).
   const Time & stamp() const { return current().stamp; }
   /// Measurements kept for delayed ones, buffered twists and measurements processed again so far
@@ -234,8 +244,9 @@ public:
 private:
   struct RecoveryStatistics
   {
-    double w_slow = 0.0;
+    double w_slow = 0.0;  // only for sensors that drive recovery
     double w_fast = 0.0;
+    size_t poor_update_num = 0;  // in a row, for SensorParams::SensorReset
   };
 
   /// Everything a measurement changes; restored to replay.
@@ -246,6 +257,7 @@ private:
     std::vector<RecoveryStatistics> recovery;  // per sensor
     LikelihoodSummary last_likelihood;
     size_t expansion_reset_count = 0;
+    size_t sensor_reset_count = 0;
     UpdateStatistics last_update;
     Eigen::Vector3d angular_velocity_bias = Eigen::Vector3d::Zero();
   };
@@ -266,7 +278,8 @@ private:
   void prune();
   void process(FilterState & state, const Entry & entry) const;
   void predict(FilterState & state, const Time & stamp) const;
-  /// Returns false if the particles were reset (expansion resetting) instead of corrected.
+  /// Returns false if the particles were reset (sensor or expansion resetting) instead of
+  /// corrected.
   bool correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const;
   /// Updates the bias estimate with the rotation a correction applied after `dt` seconds of
   /// prediction.

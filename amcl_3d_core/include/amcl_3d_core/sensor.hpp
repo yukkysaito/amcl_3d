@@ -56,6 +56,19 @@ struct SensorParams
   /// the mean orientation of the particles by selecting among them, which the estimate would take
   /// for a bias and feed back into every prediction.
   bool estimates_angular_velocity_bias = false;
+
+  /// Sensor resetting (Lenser and Veloso, 2000): after `update_num` updates in a row in which even
+  /// the best particle explains the measurement poorly (per-observation likelihood below
+  /// `likelihood_threshold`), the particles are drawn from the measurement itself
+  /// (MeasurementModel::samplePose(): the components it determines, the others kept). Recovers
+  /// from a failure that weighting cannot correct: a cloud that converged far from a GNSS fix gets
+  /// the same small likelihood on every particle. Several updates in a row keep a single outlier
+  /// from resetting. Only for models that can sample; independent of drives_recovery.
+  struct SensorReset
+  {
+    size_t update_num = 0;  // 0: disabled
+    double likelihood_threshold = 0.0;
+  } sensor_reset;
 };
 
 }  // namespace amcl_3d
