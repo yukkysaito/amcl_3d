@@ -57,7 +57,7 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 | `~/input/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | (re)initializes the particles |
 | `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction |
 | `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
-| `~/input/points` | `sensor_msgs/PointCloud2` | LiDAR scan, any frame with a TF to the base frame |
+| `~/input/points` (`point_cloud_topics`) | `sensor_msgs/PointCloud2` | LiDAR scans, any frame with a TF to the base frame; several LiDARs as several topics, each fused at its own stamps |
 | `pose_inputs.<name>.topic` | `geometry_msgs/PoseWithCovarianceStamped` | absolute poses of the base frame (e.g. GNSS), one per pose input |
 | `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame |
 | `~/output/pose_with_covariance` | `geometry_msgs/PoseWithCovarianceStamped` | estimate with the covariance of the particles |
@@ -81,6 +81,8 @@ needs about 10 times less: load the preset
   stamps whatever their arrival order; one that arrives up to `max_measurement_delay` late is
   inserted at its time and the newer measurements are replayed, with the same result as if it had
   arrived in time (see Design)
+- **Several LiDARs** (`point_cloud_topics`): no merging node needed; each scan is fused at its
+  own stamp, tempered and watched for recovery on its own, against the shared map
 - **Prediction**: odometry twists (optionally with IMU angular velocity) are buffered and integrated
   on SE(3) up to each measurement stamp; white velocity noise independent of the odometry rate,
   with

@@ -219,6 +219,17 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   p.global_localization.sampler.base_height = declare<double>(
     node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
 
+  p.point_cloud_topics = declare<std::vector<std::string>>(
+    node, "point_cloud_topics", {"~/input/points"},
+    "LiDAR scans, each fused on its own (several LiDARs without merging their scans)");
+  if (p.point_cloud_topics.empty()) {
+    throw std::invalid_argument("parameter 'point_cloud_topics' must not be empty");
+  }
+  for (const std::string & topic : p.point_cloud_topics) {
+    if (std::count(p.point_cloud_topics.begin(), p.point_cloud_topics.end(), topic) > 1) {
+      throw std::invalid_argument("parameter 'point_cloud_topics' has '" + topic + "' twice");
+    }
+  }
   const auto pose_input_names = declare<std::vector<std::string>>(
     node, "pose_inputs.names", {}, "Absolute pose inputs, each configured as pose_inputs.<name>");
   for (const std::string & name : pose_input_names) {

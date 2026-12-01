@@ -33,6 +33,9 @@ struct NodeParams
   Vector6d default_initial_pose_stddev;
   /// Take the angular velocity from the IMU instead of the odometry.
   bool use_imu;
+  /// LiDAR scans (sensor_msgs/PointCloud2), each a sensor of its own fused at its own stamps with
+  /// LocalizerParams::point_cloud_sensor's settings; the first is that sensor.
+  std::vector<std::string> point_cloud_topics;
 
   /// Scan likelihood and the map representation it is built on.
   PointCloudLikelihoodParams point_cloud_likelihood;

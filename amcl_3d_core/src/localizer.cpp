@@ -218,8 +218,12 @@ LocalizerStatus Localizer::update(
 // Measurements are validated before they are inserted, so that a rejected one leaves the filter
 // untouched.
 
-LocalizerStatus Localizer::updateWithPointCloud(const PointCloud & scan, const Time & stamp)
+LocalizerStatus Localizer::updateWithPointCloud(
+  SensorId sensor, const PointCloud & scan, const Time & stamp)
 {
+  if (sensor >= sensors_.size()) {
+    throw std::invalid_argument("Localizer: unknown sensor");
+  }
   if (!hasPointCloudLikelihood()) {
     return LocalizerStatus::kNoMap;
   }
@@ -234,8 +238,8 @@ LocalizerStatus Localizer::updateWithPointCloud(const PointCloud & scan, const T
     return LocalizerStatus::kStaleStamp;  // before building the model, which may be costly
   }
   return update(
-    kPointCloudSensor,
-    point_cloud_likelihood_->createMeasurementModel(points, samplePoints(points, stamp)), stamp);
+    sensor, point_cloud_likelihood_->createMeasurementModel(points, samplePoints(points, stamp)),
+    stamp);
 }
 
 LocalizerStatus Localizer::updateWithPose(

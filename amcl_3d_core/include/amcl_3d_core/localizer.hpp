@@ -202,10 +202,18 @@ public:
   LocalizerStatus update(
     SensorId sensor, std::shared_ptr<const MeasurementModel> model, const Time & stamp);
 
-  /// Filters and samples a scan given in the base frame, then update() with the point cloud
-  /// likelihood. The sample is drawn from a generator seeded by the stamp, so that it does not
-  /// depend on the arrival order.
-  LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp);
+  /// Filters and samples a scan given in the base frame, then update() of `sensor` with the point
+  /// cloud likelihood. The sample is drawn from a generator seeded by the stamp, so that it does
+  /// not depend on the arrival order. Several LiDARs can be registered with addSensor(), each
+  /// fused at its own stamps and tempered and watched for recovery on its own; they share the map
+  /// and the scan filter. Throws std::invalid_argument for an unknown sensor.
+  LocalizerStatus updateWithPointCloud(
+    SensorId sensor, const PointCloud & scan, const Time & stamp);
+  /// updateWithPointCloud() by LocalizerParams::point_cloud_sensor.
+  LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp)
+  {
+    return updateWithPointCloud(kPointCloudSensor, scan, stamp);
+  }
 
   /// update() of `sensor` with an absolute pose observation (e.g. GNSS, motion capture, external
   /// scan matching) used as `params` sets (see PoseMeasurementModel). Several such sensors can be
