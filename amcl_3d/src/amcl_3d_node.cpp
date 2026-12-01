@@ -335,9 +335,10 @@ void Amcl3dNode::onPose(
     }
   }
 
-  const Time previous_stamp = localizer_->stamp();
+  const Time stamp = fromMsg(msg->header.stamp);
+  const bool newest = !(stamp < localizer_->stamp());
   const LocalizerStatus status =
-    localizer_->updateWithPose(sensor, observation, input.observation, fromMsg(msg->header.stamp));
+    localizer_->updateWithPose(sensor, observation, input.observation, stamp);
   if (status != LocalizerStatus::kOk) {
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), kThrottleMs, "pose input '%s' skipped: %s", input.name.c_str(),
@@ -351,8 +352,9 @@ void Amcl3dNode::onPose(
       "particles reset to pose input '%s', inconsistent with all of them; %zu resets so far",
       input.name.c_str(), reported_sensor_resets_);
   }
-  // a delayed pose updates the past: the newest estimate was already published
-  if (previous_stamp < localizer_->stamp()) {
+  // a delayed pose updates the past: the newest estimate was already published. At the newest
+  // stamp, e.g. a second pose input of the same message, the estimate changed: publish it.
+  if (newest) {
     publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
   }
 }
