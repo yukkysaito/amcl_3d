@@ -305,8 +305,8 @@ void Localizer::process(FilterState & state, const Entry & entry) const
   if (!entry.model) {
     return;
   }
-  const bool estimate_bias = params_.angular_velocity_bias.enabled &&
-                             sensors_[entry.sensor].estimates_angular_velocity_bias;
+  const bool estimate_bias =
+    params_.angular_velocity_bias.enabled && sensors_[entry.sensor].estimates_angular_velocity_bias;
   const Eigen::Quaterniond predicted =
     estimate_bias ? state.filter.estimate().pose.orientation : Eigen::Quaterniond::Identity();
   if (correct(state, entry.sensor, *entry.model) && estimate_bias) {
