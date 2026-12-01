@@ -178,6 +178,46 @@ TEST_F(RoomLocalizationTest, ConvergesWithTwoLidarsEachSeeingHalfTheRoom)
     std::invalid_argument);
 }
 
+TEST_F(RoomLocalizationTest, DeskewsScansWithPointTimes)
+{
+  // driving at 2 m/s, every point fired 0.1 s after the stamp: seen 0.2 m further on
+  const auto error_after_driving = [this](bool deskew) {
+    Localizer localizer(params_);
+    localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+    PoseWithCovariance start;
+    start.pose = true_pose_;
+    start.covariance.diagonal() << 0.01, 0.01, 0.0, 0.0, 0.0, 1e-4;
+    localizer.initialize(start, seconds(0.0));
+    Twist forward;
+    forward.linear.x() = 2.0;
+    EXPECT_EQ(localizer.addTwist(forward, seconds(0.0)), LocalizerStatus::kOk);
+    double time = 0.0;
+    for (int i = 1; i <= 10; ++i) {
+      time = 0.1 * i;
+      Pose fired = true_pose_;  // where the base is when the points are fired
+      fired.position += true_pose_.orientation * Eigen::Vector3d(2.0 * (time + 0.1), 0.0, 0.0);
+      const PointCloud scan = *test::makeScan(*map_, fired);
+      const std::vector<float> times(deskew ? scan.size() : 0, 0.1f);
+      EXPECT_EQ(
+        localizer.updateWithPointCloud(Localizer::kPointCloudSensor, scan, seconds(time), times),
+        LocalizerStatus::kOk);
+    }
+    Pose expected = true_pose_;
+    expected.position += true_pose_.orientation * Eigen::Vector3d(2.0 * time, 0.0, 0.0);
+    return (localizer.estimate().pose.position - expected.position).head<2>().norm();
+  };
+  EXPECT_GT(error_after_driving(false), 0.1);
+  EXPECT_LT(error_after_driving(true), 0.05);
+
+  Localizer localizer(params_);
+  localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+  localizer.initialize(PoseWithCovariance{}, seconds(0.0));
+  const std::vector<float> one_time(1, 0.0f);  // not one per point
+  EXPECT_EQ(
+    localizer.updateWithPointCloud(Localizer::kPointCloudSensor, *scan_, seconds(0.1), one_time),
+    LocalizerStatus::kInvalidMeasurement);
+}
+
 TEST_F(RoomLocalizationTest, ConvergesWithKdTreeMap)
 {
   Localizer localizer(params_);

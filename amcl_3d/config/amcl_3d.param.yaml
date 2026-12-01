@@ -13,6 +13,15 @@
     # need no merging: each is fused at its own stamps and watched for recovery on its own, with
     # the scan settings below.
     point_cloud_topics: ["~/input/points"]
+    # Motion compensation: a spinning LiDAR fires its points over ~0.1 s while the base moves
+    # (1 m at 10 m/s); each point is moved to the header stamp with the odometry, from its time
+    # field. Drivers differ: nebula "time_stamp" / Ouster "t" (ns after the header stamp:
+    # time_scale 1e-9), Velodyne "time" (s after it: 1.0), some "timestamp" (absolute s: 1.0,
+    # time_absolute). Leave empty for scans that are already deskewed (e.g. Autoware's).
+    scan_deskew:
+      time_field: ""
+      time_scale: 1.0e-9    # [s] per unit of the field
+      time_absolute: false  # absolute times, not after the header stamp
 
     # tf / output
     transform_tolerance: 0.1  # [s] future dating of map->odom
@@ -103,6 +112,10 @@
       min_z: -100.0     # [m]
       max_z: 100.0      # [m]
       voxel_size: 0.5   # [m] uniform density; 0 disables
+      # Points inside are dropped, e.g. the vehicle body, which raw scans of a large vehicle see
+      # beyond min_range (with scan_deskew: as fired, before deskewing). min x, y, z, max x, y, z
+      # in the base frame [m]; all zero: none
+      exclude_box: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
     # how well a scan fits the map at each particle (see docs/evaluation.md)
     point_cloud_likelihood:

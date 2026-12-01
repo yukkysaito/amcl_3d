@@ -7,6 +7,8 @@
 #include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_listener.hpp>
 
+#include <nav_msgs/msg/odometry.hpp>
+
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -332,6 +334,63 @@ TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
   // the distance field trades ~1-2 cm of accuracy for speed (see DistanceFieldMap)
   EXPECT_LT(positionError(), 0.1);
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
+}
+
+TEST_F(Amcl3dNodeTest, DeskewsScansWithThePointTimeField)
+{
+  // driving at 1 m/s, every point fired 0.2 s after the scan stamp (seen 0.2 m further on), its
+  // time in a float field (intensity, [s])
+  start({{"scan_deskew.time_field", "intensity"}, {"scan_deskew.time_scale", 1.0}});
+  const rclcpp::Time start = io_->now();
+  auto odom_pub = io_->create_publisher<nav_msgs::msg::Odometry>("/amcl_3d/input/odom", 10);
+  nav_msgs::msg::Odometry odom;
+  odom.header.stamp = start;
+  odom.child_frame_id = "base_link";
+  odom.twist.twist.linear.x = 1.0;
+  odom_pub->publish(odom);
+  spinUntil([] { return false; }, 100ms);
+
+  PoseMsg initial;
+  initial.header.frame_id = "map";
+  initial.header.stamp = start;
+  initial.pose.pose = toMsg(true_pose_);
+  initial.pose.covariance[0] = initial.pose.covariance[7] = 0.01;
+  initial.pose.covariance[35] = 1e-4;
+  int expected_count = pose_count_ + 1;
+  initial_pose_pub_->publish(initial);
+  ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
+
+  const auto pose_at = [&](double t) {
+    Pose pose = true_pose_;
+    pose.position += true_pose_.orientation * Eigen::Vector3d(t, 0.0, 0.0);
+    return pose;
+  };
+  double t = 0.0;
+  for (int i = 1; i <= 10; ++i) {
+    t = 0.1 * i;
+    const Eigen::Isometry3d lidar_from_map =
+      (toIsometry(pose_at(t + 0.2)) * base_from_lidar_).inverse();
+    PointCloud seen;
+    pcl::transformPointCloud(*map_, seen, lidar_from_map.matrix().cast<float>());
+    pcl::PointCloud<pcl::PointXYZI> timed;
+    for (const auto & p : seen.points) {
+      pcl::PointXYZI q;
+      q.x = p.x;
+      q.y = p.y;
+      q.z = p.z;
+      q.intensity = 0.2f;
+      timed.push_back(q);
+    }
+    sensor_msgs::msg::PointCloud2 msg;
+    pcl::toROSMsg(timed, msg);
+    msg.header.frame_id = "lidar";
+    msg.header.stamp = start + rclcpp::Duration::from_seconds(t);
+    expected_count = pose_count_ + 1;
+    points_pub_->publish(msg);
+    ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s)) << "scan " << i;
+  }
+  // without the time field the estimate leads by 0.2 m
+  EXPECT_LT((fromMsg(last_pose_->pose.pose).position - pose_at(t).position).head<2>().norm(), 0.06);
 }
 
 TEST_F(Amcl3dNodeTest, LocalizesWithTwoLidarsEachSeeingHalfTheRoom)

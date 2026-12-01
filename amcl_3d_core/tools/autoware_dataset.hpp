@@ -47,6 +47,9 @@ struct Dataset
   std::vector<std::pair<int64_t, amcl_3d::Twist>> twists;  // in time order
   /// /sensing/gnss/pose_with_covariance in time order (empty if not extracted).
   std::vector<std::pair<int64_t, amcl_3d::PoseWithCovariance>> gnss;
+  /// Sweeps of each LiDAR decoded from its packets (raw_lidar/<lidar>/<sweep start>.bin, see
+  /// loadRawScan()), by LiDAR: the sweep start stamps in time order (empty if not extracted).
+  std::map<std::string, std::vector<int64_t>> raw_sweeps;
   std::string directory;
 };
 
@@ -56,6 +59,18 @@ Dataset load(const std::string & directory, Odometry odometry);
 
 /// Points of the scan at `stamp`, in the base frame.
 amcl_3d::PointCloud loadScan(const Dataset & dataset, int64_t stamp);
+
+/// A scan of raw LiDAR points: as fired, distorted by the motion during the sweep.
+struct RawScan
+{
+  amcl_3d::PointCloud points;  // base frame at each point's time
+  std::vector<float> times;    // [s] after the scan stamp
+};
+
+/// The sweep of every LiDAR that starts nearest to `stamp` (as Autoware concatenates them),
+/// merged. A sweep file holds float32 x, y, z (base frame), time after the sweep start [s] per
+/// point (decoded from the packets, see docs/evaluation.md).
+RawScan loadRawScan(const Dataset & dataset, int64_t stamp);
 
 /// The points of the Autoware map tiles (<map_dir>/pointcloud_map.pcd/<name>_<x>_<y>.pcd, 20 m
 /// tiles from (x, y)) within `margin` of `path` (xy, relative to `origin`), relative to `origin`.

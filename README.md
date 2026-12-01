@@ -113,7 +113,10 @@ needs about 10 times less: load the preset
   over 6 min without scans on the Autoware rosbag
   ([evaluation](docs/evaluation.md#absolute-pose-input-gnss))
 - **Other sensors** plug in as a `MeasurementModel` fused by `Localizer::update()` (see Design)
-- **Scan preprocessing**: range / height crop, voxel grid, random subsampling
+- **Scan preprocessing**: motion compensation (deskewing) from a per-point time field
+  (`scan_deskew`; raw scans of the Autoware rosbag: 0.30 -> 0.074 m RMSE,
+  [evaluation](docs/evaluation.md#raw-lidar-scans-and-motion-compensation)), range / height crop,
+  vehicle body box (`scan_filter.exclude_box`), voxel grid, random subsampling
 - **Resampling**: systematic or KLD sampling, triggered by the effective sample size
 - **Recovery**: augmented MCL, expansion resetting (statistics per sensor), sensor resetting
   (particles drawn from a pose input that disagrees with all of them), global localization

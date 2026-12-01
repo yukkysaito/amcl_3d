@@ -10,6 +10,7 @@
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 #include "amcl_3d_core/random.hpp"
 #include "amcl_3d_core/resampler/systematic_resampler.hpp"
+#include "amcl_3d_core/scan_deskew.hpp"
 #include "amcl_3d_core/update/update_factory.hpp"
 
 namespace amcl_3d
@@ -219,7 +220,8 @@ LocalizerStatus Localizer::update(
 // untouched.
 
 LocalizerStatus Localizer::updateWithPointCloud(
-  SensorId sensor, const PointCloud & scan, const Time & stamp)
+  SensorId sensor, const PointCloud & scan, const Time & stamp,
+  const std::vector<float> & point_times)
 {
   if (sensor >= sensors_.size()) {
     throw std::invalid_argument("Localizer: unknown sensor");
@@ -227,7 +229,33 @@ LocalizerStatus Localizer::updateWithPointCloud(
   if (!hasPointCloudLikelihood()) {
     return LocalizerStatus::kNoMap;
   }
-  const std::vector<Eigen::Vector3d> points = scan_filter_.apply(scan);
+  std::vector<Eigen::Vector3d> points;
+  if (point_times.empty()) {
+    points = scan_filter_.apply(scan);
+  } else {
+    const bool finite = std::all_of(
+      point_times.begin(), point_times.end(), [](float time) { return std::isfinite(time); });
+    if (point_times.size() != scan.size() || !finite) {
+      return LocalizerStatus::kInvalidMeasurement;
+    }
+    // cropped as fired (the vehicle body moves with the base), then deskewed with the twists
+    // buffered for the prediction and the bias of the newest state, then downsampled
+    PointCloud kept;
+    std::vector<float> kept_times;
+    for (size_t i = 0; i < scan.size(); ++i) {
+      if (scan_filter_.keeps(Eigen::Vector3d(scan[i].x, scan[i].y, scan[i].z))) {
+        kept.push_back(scan[i]);
+        kept_times.push_back(point_times[i]);
+      }
+    }
+    const PointCloud deskewed =
+      deskewScan(kept, kept_times, stamp, twists_, current().angular_velocity_bias);
+    points.reserve(deskewed.size());
+    for (const auto & p : deskewed) {
+      points.emplace_back(p.x, p.y, p.z);
+    }
+    points = scan_filter_.downsample(std::move(points));
+  }
   if (points.empty()) {
     return LocalizerStatus::kInvalidMeasurement;
   }
