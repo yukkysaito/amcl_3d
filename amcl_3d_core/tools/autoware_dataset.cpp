@@ -300,9 +300,7 @@ Dataset load(const std::string & directory, Odometry odometry)
   return dataset;
 }
 
-RawScan loadRawScan(
-  const Dataset & dataset, int64_t stamp, const Eigen::Vector3f & ego_min,
-  const Eigen::Vector3f & ego_max)
+RawScan loadRawScan(const Dataset & dataset, int64_t stamp)
 {
   RawScan scan;
   for (const auto & [lidar, starts] : dataset.raw_sweeps) {
@@ -325,11 +323,7 @@ RawScan loadRawScan(
       static_cast<std::streamsize>(values.size() * sizeof(float)));
     const auto offset = static_cast<float>(static_cast<double>(*nearest - stamp) * 1e-9);
     for (size_t i = 0; i + 3 < values.size(); i += 4) {
-      const Eigen::Vector3f p(values[i], values[i + 1], values[i + 2]);
-      if ((p.array() >= ego_min.array()).all() && (p.array() <= ego_max.array()).all()) {
-        continue;
-      }
-      scan.points.push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+      scan.points.push_back(pcl::PointXYZ(values[i], values[i + 1], values[i + 2]));
       scan.times.push_back(offset + values[i + 3]);
     }
   }

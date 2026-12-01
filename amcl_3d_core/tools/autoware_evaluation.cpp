@@ -43,8 +43,8 @@
 // gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
 //   test dead reckoning and the recovery when the scans come back)
 // scans=autoware|raw deskew=0|1 (raw: the LiDAR sweeps decoded from the packets, raw_lidar/, as
-//   fired, merged per Autoware scan stamp, the vehicle body removed; deskewed to the stamp with
-//   the point times, or taken as seen at the stamp)
+//   fired, merged per Autoware scan stamp, the vehicle body in the scan filter's exclude box;
+//   deskewed to the stamp with the point times, or taken as seen at the stamp)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
@@ -75,9 +75,10 @@ using evaluation::summarize;
 namespace
 {
 constexpr double kWarmup = 5.0;  // [s] excluded from the statistics
-// The vehicle body in the base frame (J6 gen2 vehicle_info, 0.2 m margin), removed from raw scans.
-const Eigen::Vector3f kEgoMin(-1.73f, -1.43f, -1.0f);
-const Eigen::Vector3f kEgoMax(5.91f, 1.40f, 3.3f);
+// The vehicle body in the base frame (J6 gen2 vehicle_info, 0.2 m margin): the exclude box of the
+// scan filter for raw scans.
+const Eigen::AlignedBox3d kVehicleBody(
+  Eigen::Vector3d(-1.73, -1.43, -1.0), Eigen::Vector3d(5.91, 1.40, 3.3));
 constexpr int64_t kRawSweepLatencyNs = 200'000'000;
 
 struct Config
@@ -257,6 +258,9 @@ LocalizerParams localizerParams(const Config & config)
   params.scan_filter.min_range = 1.0;
   params.scan_filter.max_range = 100.0;
   params.scan_filter.voxel_size = config.voxel;
+  if (config.scans == "raw") {
+    params.scan_filter.exclude_box = kVehicleBody;
+  }
   params.point_cloud_sensor.max_effective_observation_num = config.effective;
   if (config.update == "tsmc") {
     auto & smc = params.point_cloud_sensor.tempered_smc;
@@ -477,7 +481,7 @@ int main(int argc, char ** argv)
     RawScan scan;
     if (!in_gap) {
       if (raw_scans) {
-        scan = loadRawScan(dataset, stamp, kEgoMin, kEgoMax);
+        scan = loadRawScan(dataset, stamp);
         if (!config.deskew) {
           scan.times.clear();
         }

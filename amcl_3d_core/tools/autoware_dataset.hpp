@@ -68,12 +68,9 @@ struct RawScan
 };
 
 /// The sweep of every LiDAR that starts nearest to `stamp` (as Autoware concatenates them),
-/// merged, with the points of the vehicle body removed (box `ego_min`-`ego_max`, base frame).
-/// A sweep file holds float32 x, y, z (base frame), time after the sweep start [s] per point
-/// (decoded from the packets, see docs/evaluation.md).
-RawScan loadRawScan(
-  const Dataset & dataset, int64_t stamp, const Eigen::Vector3f & ego_min,
-  const Eigen::Vector3f & ego_max);
+/// merged. A sweep file holds float32 x, y, z (base frame), time after the sweep start [s] per
+/// point (decoded from the packets, see docs/evaluation.md).
+RawScan loadRawScan(const Dataset & dataset, int64_t stamp);
 
 /// The points of the Autoware map tiles (<map_dir>/pointcloud_map.pcd/<name>_<x>_<y>.pcd, 20 m
 /// tiles from (x, y)) within `margin` of `path` (xy, relative to `origin`), relative to `origin`.

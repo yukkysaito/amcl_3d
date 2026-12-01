@@ -253,20 +253,21 @@ transformed into base_link with the bag's static transforms, and stored per swee
 point's time after the sweep start (`raw_lidar/<lidar>/<sweep start ns>.bin`: float32 x, y, z,
 time [s]; 16000 random points per sweep). `scans=raw` merges, per Autoware scan stamp, the sweep
 of each LiDAR that starts nearest to it (as Autoware concatenates them), drops the vehicle body
-(its vehicle_info box with a 0.2 m margin) and fuses it with the point times (`deskew=1`) or as
+(`scan_filter.exclude_box`: its vehicle_info box with a 0.2 m margin, applied to the points as
+fired, before deskewing) and fuses it with the point times (`deskew=1`) or as
 if all points were seen at the stamp (`deskew=0`); ~110 000 points per scan before the voxel
 grid. The points span -0.05 to +0.13 s around the stamp. Seeds 1-3:
 
 | scans | RMSE [m] | longitudinal [m] | yaw [deg] | update [ms] (mean) |
 |---|---|---|---|---|
 | Autoware's (deskewed, 1500 points) | 0.065 / 0.063 / 0.066 | 0.047 | 0.181 | 3.1 |
-| raw, not deskewed | 0.303 / 0.300 / 0.297 | 0.298 | 0.346 | 6.2 |
-| raw, deskewed | 0.076 / 0.076 / 0.075 | 0.055 | 0.182 | 7.7 |
+| raw, not deskewed | 0.303 / 0.300 / 0.297 | 0.298 | 0.346 | 6.7 |
+| raw, deskewed | 0.074 / 0.075 / 0.072 | 0.055 | 0.184 | 8.6 |
 
 - Without motion compensation a scan is smeared along the direction of travel (up to 1.3 m at
   10 m/s over the 0.13 s span) and the estimate is off longitudinally by 0.3 m.
-- Deskewing with the odometry removes it (4x less error) for 1.5 ms per scan of 110 000 points.
-  The remaining gap to Autoware's scans (0.076 vs 0.065 m) is not explained yet: its other
+- Deskewing with the odometry removes it (4x less error) for ~2 ms per scan of 110 000 points.
+  The remaining gap to Autoware's scans (0.074 vs 0.065 m) is not explained yet: its other
   preprocessing (outlier filters, downsampling) and the random 16 000 points kept per sweep here
   are candidates.
 
