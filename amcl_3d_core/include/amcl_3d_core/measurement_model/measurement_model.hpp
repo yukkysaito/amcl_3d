@@ -2,9 +2,11 @@
 
 #include <Eigen/Core>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "amcl_3d_core/particle_set.hpp"
+#include "amcl_3d_core/random.hpp"
 #include "amcl_3d_core/types.hpp"
 
 namespace amcl_3d
@@ -55,6 +57,16 @@ public:
     static_cast<void>(particles);
     static_cast<void>(derivatives);
     return false;
+  }
+  /// Draws a pose from the measurement alone, for sensor resetting (SensorParams::SensorReset):
+  /// the components the measurement determines are drawn from it, the others are kept from
+  /// `prior`. nullopt: not available for this model (e.g. a scan, which does not determine a pose
+  /// on its own).
+  virtual std::optional<Pose> samplePose(const Pose & prior, RandomGenerator & rng) const
+  {
+    static_cast<void>(prior);
+    static_cast<void>(rng);
+    return std::nullopt;
   }
 };
 

@@ -1,14 +1,18 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
 #include "amcl_3d_core/map/distance_field_map.hpp"
 #include "amcl_3d_core/map/gaussian_voxel_map.hpp"
 #include "amcl_3d_core/map/kdtree_map.hpp"
+#include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/measurement_model/point_cloud_measurement_model.hpp"
+#include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/likelihood_field.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/ndt_likelihood.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
@@ -216,6 +220,80 @@ TEST(PointCloudMeasurementModel, CountsOnePointAsOneObservation)
   EXPECT_EQ(result.values, likelihood->logLikelihood(particles, points));
 
   EXPECT_THROW(PointCloudMeasurementModel(nullptr, points), std::invalid_argument);
+}
+
+namespace
+{
+/// A GNSS-like fix: x and y observed with 1 m and 2 m std dev, the rest unknown.
+PoseWithCovariance horizontalFix()
+{
+  PoseWithCovariance fix;
+  fix.pose.position = Eigen::Vector3d(10.0, 20.0, 30.0);
+  fix.pose.orientation = test::yawQuaternion(0.5);
+  fix.covariance.diagonal() << 1.0, 4.0, 0.0, 0.0, 0.0, 0.0;  // not positive definite as a whole
+  return fix;
+}
+constexpr PoseComponents kHorizontal{true, true, false, false, false, false};
+}  // namespace
+
+TEST(PoseMeasurementModel, IgnoresTheComponentsItDoesNotObserve)
+{
+  const PoseMeasurementModel model(horizontalFix(), kHorizontal);
+  ParticleSet particles(3);
+  Pose pose;
+  pose.position = Eigen::Vector3d(11.0, 22.0, 30.0);  // 1 std dev off in x and y
+  particles.setPose(0, pose);
+  pose.position.z() = -100.0;
+  pose.orientation = expMap(Eigen::Vector3d(0.3, -0.2, 2.0));
+  particles.setPose(1, pose);
+  pose.position.y() = 20.0;
+  particles.setPose(2, pose);
+
+  const LogLikelihood log_likelihood = model.computeLogLikelihood(particles);
+  EXPECT_NEAR(log_likelihood.values(0), -0.5 * (1.0 + 1.0), 1e-12);
+  EXPECT_NEAR(log_likelihood.values(1), log_likelihood.values(0), 1e-12);
+  EXPECT_NEAR(log_likelihood.values(2), -0.5, 1e-12);
+
+  LogLikelihoodDerivatives derivatives;
+  ASSERT_TRUE(model.computeDerivatives(particles, derivatives));
+  EXPECT_TRUE(derivatives.values.isApprox(log_likelihood.values));
+  EXPECT_NEAR(derivatives.gradients[2].tail<3>().norm(), 0.0, 1e-12);  // nothing about the rotation
+}
+
+TEST(PoseMeasurementModel, SamplesTheObservedComponentsAndKeepsTheOthers)
+{
+  const PoseMeasurementModel model(horizontalFix(), kHorizontal);
+  Pose prior;
+  prior.position = Eigen::Vector3d(-50.0, 70.0, 5.0);
+  prior.orientation = expMap(Eigen::Vector3d(0.1, -0.05, 1.5));
+  RandomGenerator rng(7);
+  constexpr int kSampleNum = 20000;
+  Eigen::Vector2d sum = Eigen::Vector2d::Zero();
+  Eigen::Vector2d squared_sum = Eigen::Vector2d::Zero();
+  for (int i = 0; i < kSampleNum; ++i) {
+    const std::optional<Pose> sample = model.samplePose(prior, rng);
+    ASSERT_TRUE(sample.has_value());
+    EXPECT_NEAR(sample->position.z(), prior.position.z(), 1e-9);
+    EXPECT_LT(sample->orientation.angularDistance(prior.orientation), 1e-9);
+    const Eigen::Vector2d offset = sample->position.head<2>() - Eigen::Vector2d(10.0, 20.0);
+    sum += offset;
+    squared_sum += offset.cwiseAbs2();
+  }
+  EXPECT_LT((sum / kSampleNum).norm(), 0.05);
+  EXPECT_NEAR(std::sqrt(squared_sum.x() / kSampleNum), 1.0, 0.03);
+  EXPECT_NEAR(std::sqrt(squared_sum.y() / kSampleNum), 2.0, 0.06);
+}
+
+TEST(PoseMeasurementModel, RejectsInvalidObservations)
+{
+  EXPECT_THROW(PoseMeasurementModel{horizontalFix()}, std::invalid_argument);  // all components
+  EXPECT_THROW(
+    (PoseMeasurementModel{horizontalFix(), PoseComponents{}}), std::invalid_argument);  // none
+  PoseWithCovariance fix = horizontalFix();
+  fix.covariance(2, 2) = std::numeric_limits<double>::quiet_NaN();  // not observed: ignored
+  EXPECT_NO_THROW((PoseMeasurementModel{fix, kHorizontal}));
+  fix.covariance(1, 1) = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW((PoseMeasurementModel{fix, kHorizontal}), std::invalid_argument);
 }
 
 }  // namespace amcl_3d

@@ -68,6 +68,12 @@ public:
   /// (expansion resetting).
   void expand(const GaussianPoseSampler & sampler);
 
+  /// Draws every particle from the measurement alone (MeasurementModel::samplePose(), given the
+  /// particle as the prior of what the measurement does not determine) and resets the weights to
+  /// uniform (sensor resetting). Returns false, leaving the particles untouched, if the model
+  /// cannot sample.
+  bool resetFrom(const MeasurementModel & model);
+
   /// Weighted mean (MMSE estimate) and covariance of the particles.
   PoseWithCovariance estimate() const;
   /// Weighted mean and covariance of the cluster with the largest total weight (see

@@ -6,6 +6,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <array>
 #include <cstdint>
 
 namespace amcl_3d
@@ -54,6 +55,11 @@ struct PoseWithCovariance
   Pose pose;
   Matrix6d covariance = Matrix6d::Zero();
 };
+
+/// Selects components of a pose, in the covariance order: x, y, z, rotation about the fixed X, Y, Z
+/// axes (e.g. the components a GNSS fix observes: x, y).
+using PoseComponents = std::array<bool, 6>;
+inline constexpr PoseComponents kAllPoseComponents{true, true, true, true, true, true};
 
 /// Velocity expressed in the body (base_link) frame.
 struct Twist

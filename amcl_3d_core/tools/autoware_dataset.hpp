@@ -45,6 +45,8 @@ struct Dataset
   Trajectory ndt;           // /localization/pose_estimator/pose_with_covariance
   std::vector<int64_t> scan_stamps;
   std::vector<std::pair<int64_t, amcl_3d::Twist>> twists;  // in time order
+  /// /sensing/gnss/pose_with_covariance in time order (empty if not extracted).
+  std::vector<std::pair<int64_t, amcl_3d::PoseWithCovariance>> gnss;
   std::string directory;
 };
 

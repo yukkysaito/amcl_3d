@@ -277,6 +277,15 @@ Dataset load(const std::string & directory, Odometry odometry)
     throw std::runtime_error("no scans in " + directory + "/scans");
   }
   dataset.twists = loadTwists(directory, odometry);
+  for (const auto & row : loadRows(directory, "gnss")) {
+    if (row.values.size() != 7 + 36) {
+      throw std::runtime_error("gnss_*.csv: expected a pose and a 6x6 covariance per row");
+    }
+    amcl_3d::PoseWithCovariance gnss;
+    gnss.pose = toPose(row.values, dataset.origin);
+    gnss.covariance = Eigen::Map<const amcl_3d::Matrix6d>(row.values.data() + 7);  // symmetric
+    dataset.gnss.emplace_back(row.stamp, gnss);
+  }
   return dataset;
 }
 

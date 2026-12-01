@@ -32,6 +32,10 @@
 //   max_bias about the body x and y axes, 0: yaw only)
 // kidnap=<s> kidnap_offset=<m> (re-initialize that far to the left at that time, tightly, to
 //   test the recovery; reports when the error falls below 0.3 m again)
+// gnss=<components> gnss_covariance_scale=<k> gnss_reset=<n> gnss_reset_distance=<std dev>
+//   (fuse /sensing/gnss/pose_with_covariance, if extracted, by updateWithPose(): the components,
+//   comma separated from x,y,z,roll,pitch,yaw, e.g. gnss=x,y; its covariance times k; sensor
+//   resetting after n inconsistent fixes in a row, 0: never; like the node's pose_input)
 // gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
 //   test dead reckoning and the recovery when the scans come back)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
@@ -39,6 +43,7 @@
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
 //   likelihood of the best particle)
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -95,6 +100,10 @@ struct Config
   double kidnap_offset = 3.0;
   double gap = -1.0;
   double gap_duration = 0.0;
+  std::string gnss;  // components, empty: not used
+  double gnss_covariance_scale = 1.0;
+  size_t gnss_reset = 0;
+  double gnss_reset_distance = 5.0;
   bool expansion_reset = false;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
@@ -177,6 +186,10 @@ Config parseConfig(int argc, char ** argv)
   take("kidnap_offset", c.kidnap_offset);
   take("gap", c.gap);
   take("gap_duration", c.gap_duration);
+  take("gnss", c.gnss);
+  take("gnss_covariance_scale", c.gnss_covariance_scale);
+  take("gnss_reset", c.gnss_reset);
+  take("gnss_reset_distance", c.gnss_reset_distance);
   take("expansion_reset", c.expansion_reset);
   take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
@@ -195,6 +208,23 @@ Config parseConfig(int argc, char ** argv)
     throw std::invalid_argument("kernel must be rwm or gn: " + c.kernel);
   }
   return c;
+}
+
+/// "x,y,yaw" -> the PoseComponents x, y and yaw.
+PoseComponents toPoseComponents(const std::string & names)
+{
+  static const std::array<std::string, 6> kNames{"x", "y", "z", "roll", "pitch", "yaw"};
+  PoseComponents components{};
+  std::stringstream stream(names);
+  std::string name;
+  while (std::getline(stream, name, ',')) {
+    const auto it = std::find(kNames.begin(), kNames.end(), name);
+    if (it == kNames.end()) {
+      throw std::invalid_argument("unknown pose component: " + name);
+    }
+    components[static_cast<size_t>(it - kNames.begin())] = true;
+  }
+  return components;
 }
 
 LocalizerParams localizerParams(const Config & config)
@@ -222,6 +252,9 @@ LocalizerParams localizerParams(const Config & config)
   params.angular_velocity_bias.max_bias.head<2>().setConstant(config.bias_roll_pitch);
   params.expansion_reset.enabled = config.expansion_reset;
   params.point_cloud_sensor.expansion_reset_threshold = config.expansion_threshold;
+  params.pose_sensor.sensor_reset.update_num = config.gnss_reset;
+  params.pose_sensor.sensor_reset.likelihood_threshold =
+    std::exp(-0.5 * config.gnss_reset_distance * config.gnss_reset_distance);
   params.motion_model.type = toMotionModelType(config.motion);
   params.motion_model.vehicle = config.vehicle;
   params.motion_model.vehicle.thread_num = config.threads;
@@ -279,6 +312,10 @@ int main(int argc, char ** argv)
   }
   const Config config = parseConfig(argc, argv);
   Dataset dataset = load(argv[1], toOdometry(config.odometry));
+  const PoseComponents gnss_components = toPoseComponents(config.gnss);
+  if (!config.gnss.empty() && dataset.gnss.empty()) {
+    throw std::runtime_error("no GNSS (gnss_*.csv) in " + dataset.directory);
+  }
   for (auto & [stamp, twist] : dataset.twists) {
     twist.linear *= config.speed_scale;
     twist.angular.z() += config.yaw_rate_bias;
@@ -351,6 +388,10 @@ int main(int argc, char ** argv)
   double recovery_seconds = -1.0;  // after the kidnapping, until the error is below 0.3 m
   size_t expansion_reset_num = 0;
   double gap_max_error = 0.0, gap_end_error = -1.0;  // horizontal [m]
+  auto gnss = std::upper_bound(
+    dataset.gnss.begin(), dataset.gnss.end(), stamps.front(),
+    [](int64_t stamp, const auto & entry) { return stamp < entry.first; });
+  size_t gnss_num = 0;
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
@@ -366,6 +407,14 @@ int main(int argc, char ** argv)
       expansion_reset_num += localizer.expansionResetCount();
       localizer.initialize(wrong, localizer.stamp());
       kidnapped = true;
+    }
+    for (; !config.gnss.empty() && gnss != dataset.gnss.end() && gnss->first <= stamp; ++gnss) {
+      PoseWithCovariance fix = gnss->second;
+      fix.covariance *= config.gnss_covariance_scale;
+      if (
+        localizer.updateWithPose(fix, gnss_components, Time{gnss->first}) == LocalizerStatus::kOk) {
+        ++gnss_num;
+      }
     }
     const double since_start = static_cast<double>(stamp - stamps.front()) * 1e-9;
     const bool in_gap = since_start >= config.gap && since_start < config.gap + config.gap_duration;
@@ -433,6 +482,11 @@ int main(int argc, char ** argv)
   expansion_reset_num += localizer.expansionResetCount();
   if (config.expansion_reset) {
     std::printf("  expansion resets: %zu\n", expansion_reset_num);
+  }
+  if (!config.gnss.empty()) {
+    std::printf(
+      "  GNSS (%s): %zu fixes, %zu sensor resets\n", config.gnss.c_str(), gnss_num,
+      localizer.sensorResetCount());
   }
   if (gap_end_error >= 0.0) {
     std::printf(

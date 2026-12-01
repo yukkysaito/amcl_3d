@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "amcl_3d_core/math.hpp"
@@ -115,6 +117,21 @@ void ParticleFilter::expand(const GaussianPoseSampler & sampler)
     particles_.setPose(i, sampler.sample(particles_.pose(i), rng_));
   }
   particles_.setUniformWeights();
+}
+
+bool ParticleFilter::resetFrom(const MeasurementModel & model)
+{
+  ParticleSet reset = particles_;
+  for (size_t i = 0; i < reset.size(); ++i) {
+    const std::optional<Pose> pose = model.samplePose(particles_.pose(i), rng_);
+    if (!pose) {
+      return false;
+    }
+    reset.setPose(i, *pose);
+  }
+  reset.setUniformWeights();
+  particles_ = std::move(reset);
+  return true;
 }
 
 PoseWithCovariance ParticleFilter::estimate() const

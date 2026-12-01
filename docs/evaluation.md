@@ -187,6 +187,33 @@ errors).
   by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
   top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
+### Absolute pose input (GNSS)
+
+The vehicle's GNSS (`/sensing/gnss/pose_with_covariance`, 5 Hz, extracted as `gnss_*.csv`) fused
+like the node's `pose_input` (`gnss=x,y gnss_covariance_scale=<k> gnss_reset=<n>`). Its receiver
+had no RTK correction (SBAS or standalone): against the reference the horizontal error is 1.4-2 m
+(median), up to 9 m, and varies slowly (correlation 0.5 after 10 s); the reported covariance is
+1.7-6 m std dev. Its height is 36 m off the map (another vertical datum), and its orientation
+carries a placeholder variance of 1 rad^2, so only x and y are used. Seed 1:
+
+| scenario | scans only | GNSS, covariance x1 | GNSS, covariance x4 |
+|---|---|---|---|
+| normal: RMSE [m] | 0.065 | 0.061 | 0.064 |
+| no scans for 60 s from 30 s (`gap=30 gap_duration=60`): RMSE [m] | 0.185 | 0.233 | 0.245 |
+| no scans after 5 s (6 min, odometry and GNSS only): RMSE [m] | 34.5 (height 43) | 1.52 (height 16) | 1.76 (height 34) |
+| 30 m jump at 100 / 200 / 250 s (`kidnap_offset=30`), reset after 5 fixes: recovery [s] | never | - / 25.5 / - | 4.2 / 42.2 / 2.4 |
+| 6 m jump at 200 s, the same: recovery [s] | 43.3 | | 44.2 (no reset) |
+
+- With scans the GNSS changes little: it is 20-100x less precise. Without them for a minute the
+  odometry drifts ~1 m, less than the GNSS error, which then pulls the estimate around. Over
+  minutes without scans it bounds the horizontal error; the height and attitude, which it does not
+  observe, still drift.
+- Sensor resetting (`pose_input.reset`, Mahalanobis distance 5) never fired in normal operation.
+  It replaces a cloud that converged far from the fixes, which weighting cannot move (every
+  particle gets the same small likelihood). It only sees what is beyond 5 reported std dev: at
+  200 s the receiver reported a large covariance, so a 30 m failure took 25-42 s to trigger it,
+  and a 6 m one never did. After the reset the scans refine the cloud drawn from the fix.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with

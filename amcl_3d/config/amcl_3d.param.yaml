@@ -157,6 +157,26 @@
       likelihood_threshold: 0.001  # per-point likelihood of the best particle, e.g. exp(-d^2 / (2 sigma^2))
       stddev: [0.3, 0.3, 0.05, 0.01, 0.01, 0.1]  # x, y, z [m], roll, pitch, yaw [rad]
 
+    # Absolute pose of the base frame on ~/input/pose (geometry_msgs/PoseWithCovarianceStamped):
+    # GNSS projected to the map, motion capture, another localizer. Its covariance weighs it
+    # against the scans, so it should be honest; components it does not observe are left out.
+    # On the Autoware rosbag (docs/evaluation.md) a GNSS without RTK (x, y; 1.5-9 m errors) did not
+    # improve on the scans, but kept the error at 1.5 m instead of 34 m without them for 6 min.
+    pose_input:
+      enabled: false
+      # x, y, z, roll, pitch, yaw (in global_frame_id); e.g. GNSS: x, y, and yaw with two antennas
+      components: [true, true, true, true, true, true]
+      # Errors correlated over time (GNSS multipath, atmosphere) count again at every message:
+      # inflate the covariance to make up for it
+      covariance_scale: 1.0
+      # Sensor resetting: when update_num pose inputs in a row are farther than
+      # mahalanobis_distance from every particle (a failure the weights cannot correct: they are
+      # equally small), the particles are drawn from the pose input (its components; the others
+      # are kept). 0 disables.
+      reset:
+        update_num: 0
+        mahalanobis_distance: 5.0  # [std dev]
+
     # ~/global_localization service (std_srvs/Trigger); use resampling.type: kld with it
     global_localization:
       particle_num: 20000

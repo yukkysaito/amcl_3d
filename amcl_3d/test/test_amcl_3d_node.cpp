@@ -334,6 +334,48 @@ TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
 
+TEST_F(Amcl3dNodeTest, PoseInputResetsAFailedFilter)
+{
+  start(
+    {{"pose_input.enabled", true},
+     {"pose_input.components", std::vector<bool>{true, true, false, false, false, false}},
+     {"pose_input.covariance_scale", 4.0},
+     {"pose_input.reset.update_num", 3}});
+  auto pose_input_pub = io_->create_publisher<PoseMsg>("/amcl_3d/input/pose", 10);
+  // converged 20 m off
+  PoseMsg wrong;
+  wrong.header.frame_id = "map";
+  wrong.header.stamp = io_->now();
+  wrong.pose.pose = toMsg(true_pose_);
+  wrong.pose.pose.position.x += 20.0;
+  wrong.pose.covariance[0] = wrong.pose.covariance[7] = 0.01;
+  wrong.pose.covariance[35] = 0.001;
+  int expected_count = pose_count_ + 1;
+  initial_pose_pub_->publish(wrong);
+  ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
+
+  // GNSS-like: x and y with 0.5 m std dev (1 m after scaling); orientation, z unknown (zero)
+  PoseMsg fix;
+  fix.header.frame_id = "map";
+  fix.pose.pose.position.x = true_pose_.position.x();
+  fix.pose.pose.position.y = true_pose_.position.y();
+  fix.pose.covariance[0] = fix.pose.covariance[7] = 0.25;
+  const rclcpp::Time start = io_->now();
+  for (int i = 0; i < 3; ++i) {
+    fix.header.stamp = start + rclcpp::Duration::from_seconds(0.1 * (i + 1));
+    expected_count = pose_count_ + 1;
+    pose_input_pub->publish(fix);
+    ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s))
+      << "no estimate for pose input " << i;  // each pose input publishes the estimate
+  }
+  EXPECT_LT(positionError(), 1.0);  // drawn from the fix
+
+  // the scans refine it
+  publishScans(30);
+  EXPECT_LT(positionError(), 0.1);
+  EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
+}
+
 TEST_F(Amcl3dNodeTest, LocalizesWithTemperedSmc)
 {
   start({{"scan_tempered_smc.enabled", true}, {"scan_max_effective_points", 100}});
