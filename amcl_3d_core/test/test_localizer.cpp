@@ -606,7 +606,7 @@ struct SensorResetFixture
 
   LocalizerStatus update(double stamp)
   {
-    return localizer->updateWithPose(fix, kXy, seconds(stamp));
+    return localizer->updateWithPose(Localizer::kPoseSensor, fix, {kXy}, seconds(stamp));
   }
 
   static constexpr PoseComponents kXy{true, true, false, false, false, false};
@@ -641,13 +641,41 @@ TEST(Localizer, SensorResetNeedsPoorUpdatesInARow)
   PoseWithCovariance consistent = f.fix;
   consistent.pose.position.x() = 30.0;
   ASSERT_EQ(
-    f.localizer->updateWithPose(consistent, SensorResetFixture::kXy, seconds(0.3)),
+    f.localizer->updateWithPose(
+      Localizer::kPoseSensor, consistent, {SensorResetFixture::kXy}, seconds(0.3)),
     LocalizerStatus::kOk);
   ASSERT_EQ(f.update(0.4), LocalizerStatus::kOk);
   ASSERT_EQ(f.update(0.5), LocalizerStatus::kOk);
   EXPECT_EQ(f.localizer->sensorResetCount(), 0u);
   ASSERT_EQ(f.update(0.6), LocalizerStatus::kOk);
   EXPECT_EQ(f.localizer->sensorResetCount(), 1u);
+}
+
+TEST(Localizer, PoseSensorsWithAnOutlierFloorIgnoreAnOutlier)
+{
+  // a dual antenna GNSS heading off by 90 degrees, as one in ten of them on the Autoware rosbag
+  const auto yaw_after_outlier = [](double outlier_distance) {
+    LocalizerParams params = noiselessParams();
+    params.initial_particle_num = 500;
+    Localizer localizer(params);
+    SensorParams heading_sensor = params.pose_sensor;
+    heading_sensor.name = "heading";
+    const SensorId heading = localizer.addSensor(heading_sensor);
+    PoseWithCovariance start;
+    start.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 0.05 * 0.05;
+    localizer.initialize(start, seconds(0.0));
+    PoseWithCovariance outlier;
+    outlier.pose.orientation = test::yawQuaternion(M_PI / 2.0);
+    outlier.covariance(5, 5) = 0.02 * 0.02;
+    PoseObservationParams yaw_only;
+    yaw_only.observed = {false, false, false, false, false, true};
+    yaw_only.outlier_distance = outlier_distance;
+    EXPECT_EQ(
+      localizer.updateWithPose(heading, outlier, yaw_only, seconds(0.1)), LocalizerStatus::kOk);
+    return test::yawOf(localizer.estimate().pose.orientation);
+  };
+  EXPECT_GT(yaw_after_outlier(0.0), 0.08);            // Gaussian: pulled to the extreme particles
+  EXPECT_LT(std::abs(yaw_after_outlier(3.0)), 0.01);  // robust: nearly uniform weights
 }
 
 TEST(Localizer, ScansDoNotResetFromTheMeasurement)

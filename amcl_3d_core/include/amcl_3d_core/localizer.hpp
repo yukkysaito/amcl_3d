@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "amcl_3d_core/measurement_model/measurement_model.hpp"
+#include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 #include "amcl_3d_core/motion_model/motion_model_factory.hpp"
 #include "amcl_3d_core/particle_filter.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood.hpp"
@@ -206,15 +207,19 @@ public:
   /// depend on the arrival order.
   LocalizerStatus updateWithPointCloud(const PointCloud & scan, const Time & stamp);
 
-  /// update() with an absolute pose observation (e.g. GNSS, motion capture, external scan
-  /// matching) of the `observed` components (see PoseMeasurementModel). kInvalidMeasurement if it
-  /// is not finite or the covariance of the observed components not positive definite.
+  /// update() of `sensor` with an absolute pose observation (e.g. GNSS, motion capture, external
+  /// scan matching) used as `params` sets (see PoseMeasurementModel). Several such sensors can be
+  /// registered with addSensor(), e.g. the position and the heading of a GNSS with their own
+  /// outlier handling. kInvalidMeasurement if the observation is not finite or the covariance of
+  /// the observed components not positive definite. Throws std::invalid_argument for an unknown
+  /// sensor or invalid `params`.
   LocalizerStatus updateWithPose(
-    const PoseWithCovariance & observation, const PoseComponents & observed, const Time & stamp);
-  /// updateWithPose() of all components.
+    SensorId sensor, const PoseWithCovariance & observation, const PoseObservationParams & params,
+    const Time & stamp);
+  /// updateWithPose() of all components by LocalizerParams::pose_sensor.
   LocalizerStatus updateWithPose(const PoseWithCovariance & observation, const Time & stamp)
   {
-    return updateWithPose(observation, kAllPoseComponents, stamp);
+    return updateWithPose(kPoseSensor, observation, {}, stamp);
   }
 
   // State at the newest measurement.

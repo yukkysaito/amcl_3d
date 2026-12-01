@@ -190,7 +190,7 @@ errors).
 ### Absolute pose input (GNSS)
 
 The vehicle's GNSS (`/sensing/gnss/pose_with_covariance`, 5 Hz, extracted as `gnss_*.csv`) fused
-like the node's `pose_input` (`gnss=x,y gnss_covariance_scale=<k> gnss_reset=<n>`). Its receiver
+like a pose input of the node (`gnss=x,y gnss_covariance_scale=<k> gnss_reset=<n>`). Its receiver
 had no RTK correction (SBAS or standalone): against the reference the horizontal error is 1.4-2 m
 (median), up to 9 m, and varies slowly (correlation 0.5 after 10 s); the reported covariance is
 1.7-6 m std dev. Its height is 36 m off the map (another vertical datum), and its orientation
@@ -208,11 +208,40 @@ carries a placeholder variance of 1 rad^2, so only x and y are used. Seed 1:
   odometry drifts ~1 m, less than the GNSS error, which then pulls the estimate around. Over
   minutes without scans it bounds the horizontal error; the height and attitude, which it does not
   observe, still drift.
-- Sensor resetting (`pose_input.reset`, Mahalanobis distance 5) never fired in normal operation.
+- Sensor resetting (`pose_inputs.<name>.reset`, Mahalanobis distance 5) never fired in normal operation.
   It replaces a cloud that converged far from the fixes, which weighting cannot move (every
   particle gets the same small likelihood). It only sees what is beyond 5 reported std dev: at
   200 s the receiver reported a large covariance, so a 30 m failure took 25-42 s to trigger it,
   and a 6 m one never did. After the reset the scans refine the cloud drawn from the fix.
+
+#### Dual antenna heading
+
+The yaw of the same messages comes from the receiver's two antennas. Against the reference it is
+good while standing (median 0.31 deg, none beyond 5 deg) and usually while driving (median 0.8
+deg), but beyond 3 m/s 11 % of the headings are off by 5-90 deg, and the message reports a
+placeholder variance (1 rad^2) for all of them. It is fused as a second pose input of the yaw only
+(`gnss_heading=<std dev> gnss_heading_outlier=<distance>`; the node's `stddev_override` and
+`outlier_distance`). Seed 1 unless noted:
+
+| scenario | none | heading, Gaussian (0.02 rad) | heading, outlier floor at 3 (0.02 rad) | heading, floor (0.05 rad) |
+|---|---|---|---|---|
+| normal: RMSE [m] | 0.065 | 7.53 | 0.064 | |
+| no scans for 60 s from 30 s, heading only: RMSE / error at the end [m], seeds 1-3 | 0.185 / 1.22, 0.186 / 1.24, 0.181 / 1.25 | | 0.173 / 0.52 | 0.215 / 0.76, 0.163 / 0.77, 0.211 / 0.72 |
+| the same with the GNSS position (x1): RMSE [m], seeds 1-3 (position only: 0.233, 0.236, 0.240) | | | 3.34, 0.212, 5.02 | 0.209, 0.203, 0.337 |
+| no scans after 5 s (6 min) with the GNSS position: RMSE [m] (position only: 1.52) | | 47.4 | 4.33 | 3.34 (0.1 rad: 1.84) |
+| 10 deg yaw jump at 200 s: recovery [s] | 5.2 | 4.4 (RMSE 3.1 m) | 6.4 | |
+
+- The outlier floor is what makes the heading usable: as a Gaussian, one outlier collapses the
+  weights on the particles that happen to point its way.
+- With scans the heading changes nothing (they determine the yaw to 0.2 deg), and they recover a
+  10 deg yaw error by themselves within seconds.
+- Without scans for a minute it cuts the error at the end of the gap from 1.2 m to 0.5-0.8 m,
+  though not the RMSE over the run consistently. At its true accuracy
+  (0.02 rad), however, it selects the particles so strongly, five times a second, that the
+  components no input observes (height, roll, pitch) lose their spread and wander; when the scans
+  come back the cloud is confidently off in height, and 2 of 3 runs never recovered. Inflated to
+  0.05 rad it stays stable. Over 6 min without scans the height drift (unobserved) dominates and
+  the heading does not help.
 
 ## KITTI 07: map representations and particle counts
 

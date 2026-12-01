@@ -334,32 +334,42 @@ TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
 
-TEST_F(Amcl3dNodeTest, PoseInputResetsAFailedFilter)
+TEST_F(Amcl3dNodeTest, PoseInputsResetAFailedFilter)
 {
+  // the position and the heading of one GNSS, from one topic
   start(
-    {{"pose_input.enabled", true},
-     {"pose_input.components", std::vector<bool>{true, true, false, false, false, false}},
-     {"pose_input.covariance_scale", 4.0},
-     {"pose_input.reset.update_num", 3}});
-  auto pose_input_pub = io_->create_publisher<PoseMsg>("/amcl_3d/input/pose", 10);
-  // converged 20 m off
+    {{"pose_inputs.names", std::vector<std::string>{"gnss", "heading"}},
+     {"pose_inputs.gnss.topic", "/gnss"},
+     {"pose_inputs.gnss.components", std::vector<bool>{true, true, false, false, false, false}},
+     {"pose_inputs.gnss.covariance_scale", 4.0},
+     {"pose_inputs.gnss.reset.update_num", 3},
+     {"pose_inputs.heading.topic", "/gnss"},
+     {"pose_inputs.heading.components", std::vector<bool>{false, false, false, false, false, true}},
+     {"pose_inputs.heading.stddev_override", std::vector<double>{0, 0, 0, 0, 0, 0.02}},
+     {"pose_inputs.heading.outlier_distance", 5.0}});
+  auto pose_input_pub = io_->create_publisher<PoseMsg>("/gnss", 10);
+  // converged 20 m off, turned by 3 degrees
   PoseMsg wrong;
   wrong.header.frame_id = "map";
   wrong.header.stamp = io_->now();
-  wrong.pose.pose = toMsg(true_pose_);
-  wrong.pose.pose.position.x += 20.0;
+  Pose wrong_pose = true_pose_;
+  wrong_pose.position.x() += 20.0;
+  wrong_pose.orientation =
+    Eigen::Quaterniond(Eigen::AngleAxisd(0.05, Eigen::Vector3d::UnitZ())) * wrong_pose.orientation;
+  wrong.pose.pose = toMsg(wrong_pose);
   wrong.pose.covariance[0] = wrong.pose.covariance[7] = 0.01;
   wrong.pose.covariance[35] = 0.001;
   int expected_count = pose_count_ + 1;
   initial_pose_pub_->publish(wrong);
   ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
 
-  // GNSS-like: x and y with 0.5 m std dev (1 m after scaling); orientation, z unknown (zero)
+  // GNSS-like: x and y with 0.5 m std dev (1 m after scaling), the yaw with a placeholder
+  // variance (0.02 rad after the override); z, roll and pitch unknown (zero)
   PoseMsg fix;
   fix.header.frame_id = "map";
-  fix.pose.pose.position.x = true_pose_.position.x();
-  fix.pose.pose.position.y = true_pose_.position.y();
+  fix.pose.pose = toMsg(true_pose_);
   fix.pose.covariance[0] = fix.pose.covariance[7] = 0.25;
+  fix.pose.covariance[35] = 1.0;
   const rclcpp::Time start = io_->now();
   for (int i = 0; i < 3; ++i) {
     fix.header.stamp = start + rclcpp::Duration::from_seconds(0.1 * (i + 1));
@@ -369,6 +379,9 @@ TEST_F(Amcl3dNodeTest, PoseInputResetsAFailedFilter)
       << "no estimate for pose input " << i;  // each pose input publishes the estimate
   }
   EXPECT_LT(positionError(), 1.0);  // drawn from the fix
+  // corrected by the heading as far as the particles reach without motion noise (0.05 before),
+  // and kept by the reset of the position
+  EXPECT_LT(orientationError(), 0.035);
 
   // the scans refine it
   publishScans(30);
@@ -420,6 +433,25 @@ TEST_F(Amcl3dNodeTest, RejectsUnknownLikelihoodAtStartup)
     rclcpp::NodeOptions options;
     options.parameter_overrides({{"point_cloud_likelihood.type", type}});
     EXPECT_THROW(Amcl3dNode{options}, std::invalid_argument) << type;
+  }
+}
+
+TEST_F(Amcl3dNodeTest, RejectsInconsistentPoseInputsAtStartup)
+{
+  const std::vector<std::vector<rclcpp::Parameter>> invalid{
+    {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},
+    {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
+     {"pose_inputs.gnss.components", std::vector<bool>(6, false)}},
+    // beyond the outlier distance every particle is alike: no reset could ever trigger
+    {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
+     {"pose_inputs.gnss.outlier_distance", 3.0},
+     {"pose_inputs.gnss.reset.update_num", 5},
+     {"pose_inputs.gnss.reset.mahalanobis_distance", 4.0}},
+  };
+  for (const auto & parameters : invalid) {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides(parameters);
+    EXPECT_THROW(Amcl3dNode{options}, std::invalid_argument) << parameters.front().get_name();
   }
 }
 

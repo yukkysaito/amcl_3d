@@ -239,15 +239,19 @@ LocalizerStatus Localizer::updateWithPointCloud(const PointCloud & scan, const T
 }
 
 LocalizerStatus Localizer::updateWithPose(
-  const PoseWithCovariance & observation, const PoseComponents & observed, const Time & stamp)
+  SensorId sensor, const PoseWithCovariance & observation, const PoseObservationParams & params,
+  const Time & stamp)
 {
+  if (!(params.outlier_distance >= 0.0)) {
+    throw std::invalid_argument("Localizer: outlier_distance must not be negative");
+  }
   std::shared_ptr<const MeasurementModel> model;
   try {
-    model = std::make_shared<PoseMeasurementModel>(observation, observed);
+    model = std::make_shared<PoseMeasurementModel>(observation, params);
   } catch (const std::invalid_argument &) {
     return LocalizerStatus::kInvalidMeasurement;
   }
-  return update(kPoseSensor, std::move(model), stamp);
+  return update(sensor, std::move(model), stamp);
 }
 
 // ---- history

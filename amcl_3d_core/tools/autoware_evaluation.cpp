@@ -30,12 +30,16 @@
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
 // bias=0|1 bias_time_constant=<s> bias_roll_pitch=<rad/s> (angular velocity bias estimation;
 //   max_bias about the body x and y axes, 0: yaw only)
-// kidnap=<s> kidnap_offset=<m> (re-initialize that far to the left at that time, tightly, to
-//   test the recovery; reports when the error falls below 0.3 m again)
+// kidnap=<s> kidnap_offset=<m> kidnap_yaw=<rad> (re-initialize that far to the left and turned
+//   by that angle at that time, tightly, to test the recovery; reports when the error falls below
+//   0.3 m, and 1 degree with kidnap_yaw, again)
 // gnss=<components> gnss_covariance_scale=<k> gnss_reset=<n> gnss_reset_distance=<std dev>
 //   (fuse /sensing/gnss/pose_with_covariance, if extracted, by updateWithPose(): the components,
 //   comma separated from x,y,z,roll,pitch,yaw, e.g. gnss=x,y; its covariance times k; sensor
-//   resetting after n inconsistent fixes in a row, 0: never; like the node's pose_input)
+//   resetting after n inconsistent fixes in a row, 0: never; like the node's pose_inputs)
+// gnss_heading=<rad> gnss_heading_outlier=<std dev> (fuse the yaw of the same fixes as a second
+//   sensor, with that std dev instead of the reported placeholder and that outlier distance, 0:
+//   Gaussian; like a pose input of the yaw only)
 // gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
 //   test dead reckoning and the recovery when the scans come back)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
@@ -98,12 +102,15 @@ struct Config
   double bias_roll_pitch = LocalizerParams::AngularVelocityBias{}.max_bias.x();
   double kidnap = -1.0;
   double kidnap_offset = 3.0;
+  double kidnap_yaw = 0.0;
   double gap = -1.0;
   double gap_duration = 0.0;
   std::string gnss;  // components, empty: not used
   double gnss_covariance_scale = 1.0;
   size_t gnss_reset = 0;
   double gnss_reset_distance = 5.0;
+  double gnss_heading = 0.0;  // yaw std dev [rad], 0: not used
+  double gnss_heading_outlier = 0.0;
   bool expansion_reset = false;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
@@ -184,12 +191,15 @@ Config parseConfig(int argc, char ** argv)
   take("bias_roll_pitch", c.bias_roll_pitch);
   take("kidnap", c.kidnap);
   take("kidnap_offset", c.kidnap_offset);
+  take("kidnap_yaw", c.kidnap_yaw);
   take("gap", c.gap);
   take("gap_duration", c.gap_duration);
   take("gnss", c.gnss);
   take("gnss_covariance_scale", c.gnss_covariance_scale);
   take("gnss_reset", c.gnss_reset);
   take("gnss_reset_distance", c.gnss_reset_distance);
+  take("gnss_heading", c.gnss_heading);
+  take("gnss_heading_outlier", c.gnss_heading_outlier);
   take("expansion_reset", c.expansion_reset);
   take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
@@ -313,7 +323,8 @@ int main(int argc, char ** argv)
   const Config config = parseConfig(argc, argv);
   Dataset dataset = load(argv[1], toOdometry(config.odometry));
   const PoseComponents gnss_components = toPoseComponents(config.gnss);
-  if (!config.gnss.empty() && dataset.gnss.empty()) {
+  const bool use_gnss = !config.gnss.empty() || config.gnss_heading > 0.0;
+  if (use_gnss && dataset.gnss.empty()) {
     throw std::runtime_error("no GNSS (gnss_*.csv) in " + dataset.directory);
   }
   for (auto & [stamp, twist] : dataset.twists) {
@@ -349,6 +360,13 @@ int main(int argc, char ** argv)
   const PointCloud::Ptr map = loadMap(argv[2], dataset.origin, path, config.map_margin, &tile_num);
 
   Localizer localizer(localizerParams(config));
+  SensorParams heading_sensor_params = localizerParams(config).pose_sensor;
+  heading_sensor_params.name = "gnss_heading";
+  heading_sensor_params.sensor_reset = {};
+  const SensorId heading_sensor = localizer.addSensor(heading_sensor_params);
+  PoseObservationParams heading_params;
+  heading_params.observed = toPoseComponents("yaw");
+  heading_params.outlier_distance = config.gnss_heading_outlier;
   PointCloudLikelihoodParams likelihood_params;
   likelihood_params.setThreadNum(config.threads);
   likelihood_params.likelihood_field.map.resolution = config.resolution;
@@ -391,7 +409,7 @@ int main(int argc, char ** argv)
   auto gnss = std::upper_bound(
     dataset.gnss.begin(), dataset.gnss.end(), stamps.front(),
     [](int64_t stamp, const auto & entry) { return stamp < entry.first; });
-  size_t gnss_num = 0;
+  size_t gnss_num = 0, gnss_heading_num = 0;
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
@@ -402,18 +420,35 @@ int main(int argc, char ** argv)
       // a localization failure: confident, but off to the left
       PoseWithCovariance wrong = localizer.estimate();
       wrong.pose.position += wrong.pose.orientation * Eigen::Vector3d(0, config.kidnap_offset, 0);
+      wrong.pose.orientation =
+        Eigen::Quaterniond(Eigen::AngleAxisd(config.kidnap_yaw, Eigen::Vector3d::UnitZ())) *
+        wrong.pose.orientation;
       wrong.covariance.setZero();
       wrong.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
       expansion_reset_num += localizer.expansionResetCount();
       localizer.initialize(wrong, localizer.stamp());
       kidnapped = true;
     }
-    for (; !config.gnss.empty() && gnss != dataset.gnss.end() && gnss->first <= stamp; ++gnss) {
-      PoseWithCovariance fix = gnss->second;
-      fix.covariance *= config.gnss_covariance_scale;
-      if (
-        localizer.updateWithPose(fix, gnss_components, Time{gnss->first}) == LocalizerStatus::kOk) {
-        ++gnss_num;
+    for (; use_gnss && gnss != dataset.gnss.end() && gnss->first <= stamp; ++gnss) {
+      if (!config.gnss.empty()) {
+        PoseWithCovariance fix = gnss->second;
+        fix.covariance *= config.gnss_covariance_scale;
+        if (
+          localizer.updateWithPose(
+            Localizer::kPoseSensor, fix, {gnss_components}, Time{gnss->first}) ==
+          LocalizerStatus::kOk) {
+          ++gnss_num;
+        }
+      }
+      if (config.gnss_heading > 0.0) {
+        PoseWithCovariance heading = gnss->second;
+        heading.covariance.setZero();
+        heading.covariance(5, 5) = config.gnss_heading * config.gnss_heading;
+        if (
+          localizer.updateWithPose(heading_sensor, heading, heading_params, Time{gnss->first}) ==
+          LocalizerStatus::kOk) {
+          ++gnss_heading_num;
+        }
       }
     }
     const double since_start = static_cast<double>(stamp - stamps.front()) * 1e-9;
@@ -435,7 +470,9 @@ int main(int argc, char ** argv)
       gap_max_error = std::max(gap_max_error, error.head<2>().norm());
       gap_end_error = error.head<2>().norm();
     }
-    if (kidnapped && recovery_seconds < 0.0 && error.head<2>().norm() < 0.3) {
+    const bool recovered = error.head<2>().norm() < 0.3 &&
+                           (config.kidnap_yaw == 0.0 || std::abs(error(5)) < M_PI / 180.0);
+    if (kidnapped && recovery_seconds < 0.0 && recovered) {
       recovery_seconds = static_cast<double>(stamp - kidnap_stamp) * 1e-9;
     }
     if (since_start >= kWarmup) {
@@ -483,10 +520,10 @@ int main(int argc, char ** argv)
   if (config.expansion_reset) {
     std::printf("  expansion resets: %zu\n", expansion_reset_num);
   }
-  if (!config.gnss.empty()) {
+  if (use_gnss) {
     std::printf(
-      "  GNSS (%s): %zu fixes, %zu sensor resets\n", config.gnss.c_str(), gnss_num,
-      localizer.sensorResetCount());
+      "  GNSS (%s): %zu fixes, %zu headings, %zu sensor resets\n", config.gnss.c_str(), gnss_num,
+      gnss_heading_num, localizer.sensorResetCount());
   }
   if (gap_end_error >= 0.0) {
     std::printf(

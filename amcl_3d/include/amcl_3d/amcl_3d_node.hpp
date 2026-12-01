@@ -16,6 +16,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
+#include <vector>
 
 #include "amcl_3d/parameters.hpp"
 #include "amcl_3d_core/localizer.hpp"
@@ -31,8 +32,8 @@ namespace amcl_3d
 ///   ~/input/odom        (nav_msgs/Odometry)                        twist used for prediction
 ///   ~/input/imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
 ///   ~/input/points      (sensor_msgs/PointCloud2)                  LiDAR scan used for correction
-///   ~/input/pose        (geometry_msgs/PoseWithCovarianceStamped)  absolute pose of the base frame
-///                       used for correction (e.g. GNSS), if pose_input.enabled
+///   pose_inputs.<name>.topic (geometry_msgs/PoseWithCovarianceStamped) absolute poses of the
+///                       base frame used for correction (e.g. GNSS), one sensor per pose input
 /// Publications, estimate in the global frame:
 ///   ~/output/pose                 (geometry_msgs/PoseStamped)
 ///   ~/output/pose_with_covariance (geometry_msgs/PoseWithCovarianceStamped)
@@ -54,7 +55,9 @@ private:
   void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr & msg);
   void onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg);
   void onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg);
-  void onPose(const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg);
+  void onPose(
+    const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg,
+    const NodeParams::PoseInput & input, SensorId sensor);
   void onGlobalLocalization(
     const std_srvs::srv::Trigger::Request::SharedPtr request,
     std_srvs::srv::Trigger::Response::SharedPtr response);
@@ -91,7 +94,8 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr points_sub_;
-  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  std::vector<rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr>
+    pose_subs_;  // one per pose input
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr
     pose_with_covariance_pub_;

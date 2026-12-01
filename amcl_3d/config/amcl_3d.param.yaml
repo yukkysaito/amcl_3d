@@ -157,25 +157,47 @@
       likelihood_threshold: 0.001  # per-point likelihood of the best particle, e.g. exp(-d^2 / (2 sigma^2))
       stddev: [0.3, 0.3, 0.05, 0.01, 0.01, 0.1]  # x, y, z [m], roll, pitch, yaw [rad]
 
-    # Absolute pose of the base frame on ~/input/pose (geometry_msgs/PoseWithCovarianceStamped):
-    # GNSS projected to the map, motion capture, another localizer. Its covariance weighs it
-    # against the scans, so it should be honest; components it does not observe are left out.
-    # On the Autoware rosbag (docs/evaluation.md) a GNSS without RTK (x, y; 1.5-9 m errors) did not
-    # improve on the scans, but kept the error at 1.5 m instead of 34 m without them for 6 min.
-    pose_input:
-      enabled: false
-      # x, y, z, roll, pitch, yaw (in global_frame_id); e.g. GNSS: x, y, and yaw with two antennas
-      components: [true, true, true, true, true, true]
-      # Errors correlated over time (GNSS multipath, atmosphere) count again at every message:
-      # inflate the covariance to make up for it
-      covariance_scale: 1.0
-      # Sensor resetting: when update_num pose inputs in a row are farther than
-      # mahalanobis_distance from every particle (a failure the weights cannot correct: they are
-      # equally small), the particles are drawn from the pose input (its components; the others
-      # are kept). 0 disables.
-      reset:
-        update_num: 0
-        mahalanobis_distance: 5.0  # [std dev]
+    # Absolute poses of the base frame (geometry_msgs/PoseWithCovarianceStamped): GNSS projected to
+    # the map, motion capture, another localizer. Each name in pose_inputs.names is a sensor of
+    # its own, configured as pose_inputs.<name>; several may read the same topic, e.g. the position
+    # and the heading of one GNSS. The covariance weighs an input against the scans, so it should
+    # be honest; components it does not observe are left out. On the Autoware rosbag
+    # (docs/evaluation.md) a GNSS without RTK (x, y; 1.5-9 m errors) did not improve on the scans,
+    # but kept the error at 1.5 m instead of 34 m without them for 6 min. Example (names cannot be
+    # an empty list in YAML, hence commented out):
+    #
+    # pose_inputs:
+    #   names: [gnss_position, gnss_heading]
+    #   gnss_position:
+    #     topic: /sensing/gnss/pose_with_covariance
+    #     # x, y, z, roll, pitch, yaw (in global_frame_id)
+    #     components: [true, true, false, false, false, false]
+    #     # Errors correlated over time (GNSS multipath, atmosphere) count again at every message:
+    #     # inflate the covariance to make up for it
+    #     covariance_scale: 1.0
+    #     # > 0 replaces the std dev of that component (x, y, z [m], roll, pitch, yaw [rad]) for
+    #     # drivers that report placeholders; 0 keeps the message's
+    #     stddev_override: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    #     # Inputs farther than this from a particle count as outliers for it: the likelihood
+    #     # stops decreasing, so that an outlier leaves the weights nearly uniform [std dev].
+    #     # 0: Gaussian
+    #     outlier_distance: 0.0
+    #     # Sensor resetting: when update_num inputs in a row are farther than
+    #     # mahalanobis_distance (below outlier_distance) from every particle (a failure the
+    #     # weights cannot correct: they are equally small), the particles are drawn from the input
+    #     # (its components; the others are kept). 0 disables.
+    #     reset:
+    #       update_num: 5
+    #       mahalanobis_distance: 5.0  # [std dev]
+    #   gnss_heading:
+    #     topic: /sensing/gnss/pose_with_covariance
+    #     components: [false, false, false, false, false, true]
+    #     # the dual antenna heading: about 1 degree, but one in ten off by 5-90 degrees while
+    #     # driving, with a placeholder variance. Inflated: at 0.02 rad, five times a second, it
+    #     # depletes the spread of the components nothing observes without scans
+    #     # (docs/evaluation.md)
+    #     stddev_override: [0.0, 0.0, 0.0, 0.0, 0.0, 0.05]
+    #     outlier_distance: 3.0
 
     # ~/global_localization service (std_srvs/Trigger); use resampling.type: kld with it
     global_localization:

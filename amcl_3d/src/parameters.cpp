@@ -70,6 +70,70 @@ EstimateType toEstimateType(const std::string & name)
     "parameter 'estimate.type' must be 'best_cluster' or 'mean': " + name);
 }
 
+NodeParams::PoseInput declarePoseInput(rclcpp::Node & node, const std::string & name)
+{
+  if (name.empty()) {
+    throw std::invalid_argument("parameter 'pose_inputs.names' has an empty name");
+  }
+  const std::string prefix = "pose_inputs." + name + ".";
+  NodeParams::PoseInput input;
+  input.name = name;
+  input.topic = declare<std::string>(
+    node, prefix + "topic", "~/input/" + name, "geometry_msgs/PoseWithCovarianceStamped topic");
+  const auto components = declare<std::vector<bool>>(
+    node, prefix + "components", std::vector<bool>(6, true),
+    "Components used: x, y, z, roll, pitch, yaw");
+  if (components.size() != 6) {
+    throw std::invalid_argument("parameter '" + prefix + "components' must have 6 elements");
+  }
+  std::copy(components.begin(), components.end(), input.observation.observed.begin());
+  if (std::none_of(components.begin(), components.end(), [](bool used) { return used; })) {
+    throw std::invalid_argument("parameter '" + prefix + "components' uses none");
+  }
+  input.covariance_scale = declare<double>(
+    node, prefix + "covariance_scale", 1.0,
+    "Multiplies the message covariance (errors correlated over time)");
+  if (!(input.covariance_scale > 0.0)) {
+    throw std::invalid_argument("parameter '" + prefix + "covariance_scale' must be positive");
+  }
+  input.stddev_override = declareVector6(
+    node, prefix + "stddev_override", Vector6d::Zero(),
+    "Per component, > 0 replaces the std dev of the message, 0 keeps it [m, rad]");
+  if ((input.stddev_override.array() < 0.0).any()) {
+    throw std::invalid_argument("parameter '" + prefix + "stddev_override' must not be negative");
+  }
+  input.observation.outlier_distance = declare<double>(
+    node, prefix + "outlier_distance", 0.0,
+    "Farther inputs count as outliers: the likelihood stops decreasing [std dev] (0: Gaussian)");
+  if (!(input.observation.outlier_distance >= 0.0)) {
+    throw std::invalid_argument("parameter '" + prefix + "outlier_distance' must not be negative");
+  }
+
+  input.sensor = LocalizerParams{}.pose_sensor;
+  input.sensor.name = name;
+  auto & reset = input.sensor.sensor_reset;
+  reset.update_num = declareCount(
+    node, prefix + "reset.update_num", 0,
+    "Draw the particles from the input after this many inconsistent ones in a row (0: never)");
+  const double reset_distance = declare<double>(
+    node, prefix + "reset.mahalanobis_distance", 5.0,
+    "An input this far from every particle is inconsistent [std dev]");
+  if (!(reset_distance > 0.0)) {
+    throw std::invalid_argument(
+      "parameter '" + prefix + "reset.mahalanobis_distance' must be positive");
+  }
+  const double outlier_distance = input.observation.outlier_distance;
+  if (reset.update_num > 0 && outlier_distance > 0.0 && !(reset_distance < outlier_distance)) {
+    // beyond the outlier distance every particle has the same likelihood: nothing to detect
+    throw std::invalid_argument(
+      "parameter '" + prefix + "reset.mahalanobis_distance' must be below its outlier_distance");
+  }
+  // the per-observation likelihood of PoseMeasurementModel (Gaussian, the floor negligible below
+  // the outlier distance)
+  reset.likelihood_threshold = std::exp(-0.5 * reset_distance * reset_distance);
+  return input;
+}
+
 NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
 {
   NodeParams p;
@@ -155,20 +219,13 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   p.global_localization.sampler.base_height = declare<double>(
     node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
 
-  p.pose_input.enabled = declare<bool>(
-    node, "pose_input.enabled", false, "Fuse the absolute poses of ~/input/pose (e.g. GNSS)");
-  const auto components = declare<std::vector<bool>>(
-    node, "pose_input.components", std::vector<bool>(6, true),
-    "Components of the pose input used: x, y, z, roll, pitch, yaw");
-  if (components.size() != 6) {
-    throw std::invalid_argument("parameter 'pose_input.components' must have 6 elements");
-  }
-  std::copy(components.begin(), components.end(), p.pose_input.components.begin());
-  p.pose_input.covariance_scale = declare<double>(
-    node, "pose_input.covariance_scale", 1.0,
-    "Multiplies the covariance of the pose input (errors correlated over time)");
-  if (!(p.pose_input.covariance_scale > 0.0)) {
-    throw std::invalid_argument("parameter 'pose_input.covariance_scale' must be positive");
+  const auto pose_input_names = declare<std::vector<std::string>>(
+    node, "pose_inputs.names", {}, "Absolute pose inputs, each configured as pose_inputs.<name>");
+  for (const std::string & name : pose_input_names) {
+    if (std::count(pose_input_names.begin(), pose_input_names.end(), name) > 1) {
+      throw std::invalid_argument("parameter 'pose_inputs.names' has '" + name + "' twice");
+    }
+    p.pose_inputs.push_back(declarePoseInput(node, name));
   }
   return p;
 }
@@ -357,21 +414,6 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   expansion.stddev = declareVector6(
     node, "expansion_reset.stddev", defaults.expansion_reset.stddev,
     "Spread: x, y, z [m], roll, pitch, yaw [rad]");
-
-  // the pose input's (NodeParams::PoseInput)
-  auto & pose_reset = p.pose_sensor.sensor_reset;
-  pose_reset.update_num = declareCount(
-    node, "pose_input.reset.update_num", pose_reset.update_num,
-    "Draw the particles from the pose input after this many inconsistent ones in a row (0: never)");
-  const double reset_distance = declare<double>(
-    node, "pose_input.reset.mahalanobis_distance", 5.0,
-    "A pose input this far from every particle is inconsistent [std dev]");
-  if (!(reset_distance > 0.0)) {
-    throw std::invalid_argument(
-      "parameter 'pose_input.reset.mahalanobis_distance' must be positive");
-  }
-  // the per-observation likelihood of PoseMeasurementModel
-  pose_reset.likelihood_threshold = std::exp(-0.5 * reset_distance * reset_distance);
 
   auto & augmented = p.augmented_mcl;
   augmented.enabled = declare<bool>(
