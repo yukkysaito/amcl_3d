@@ -28,9 +28,12 @@
 //   linear_noise_scale= linear_noise_bias= angular_noise_scale= angular_noise_bias= (twist)
 // speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
-// bias=0|1 bias_time_constant=<s> (angular velocity bias estimation)
+// bias=0|1 bias_time_constant=<s> bias_roll_pitch=<rad/s> (angular velocity bias estimation;
+//   max_bias about the body x and y axes, 0: yaw only)
 // kidnap=<s> kidnap_offset=<m> (re-initialize that far to the left at that time, tightly, to
 //   test the recovery; reports when the error falls below 0.3 m again)
+// gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
+//   test dead reckoning and the recovery when the scans come back)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
@@ -87,8 +90,11 @@ struct Config
   double init_yaw_stddev = 0.1;
   bool bias = true;
   double bias_time_constant = LocalizerParams::AngularVelocityBias{}.time_constant;
+  double bias_roll_pitch = LocalizerParams::AngularVelocityBias{}.max_bias.x();
   double kidnap = -1.0;
   double kidnap_offset = 3.0;
+  double gap = -1.0;
+  double gap_duration = 0.0;
   bool expansion_reset = false;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
@@ -166,8 +172,11 @@ Config parseConfig(int argc, char ** argv)
   take("init_yaw_stddev", c.init_yaw_stddev);
   take("bias", c.bias);
   take("bias_time_constant", c.bias_time_constant);
+  take("bias_roll_pitch", c.bias_roll_pitch);
   take("kidnap", c.kidnap);
   take("kidnap_offset", c.kidnap_offset);
+  take("gap", c.gap);
+  take("gap_duration", c.gap_duration);
   take("expansion_reset", c.expansion_reset);
   take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
@@ -210,6 +219,7 @@ LocalizerParams localizerParams(const Config & config)
   }
   params.angular_velocity_bias.enabled = config.bias;
   params.angular_velocity_bias.time_constant = config.bias_time_constant;
+  params.angular_velocity_bias.max_bias.head<2>().setConstant(config.bias_roll_pitch);
   params.expansion_reset.enabled = config.expansion_reset;
   params.point_cloud_sensor.expansion_reset_threshold = config.expansion_threshold;
   params.motion_model.type = toMotionModelType(config.motion);
@@ -340,6 +350,7 @@ int main(int argc, char ** argv)
   bool kidnapped = false;
   double recovery_seconds = -1.0;  // after the kidnapping, until the error is below 0.3 m
   size_t expansion_reset_num = 0;
+  double gap_max_error = 0.0, gap_end_error = -1.0;  // horizontal [m]
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
@@ -356,9 +367,12 @@ int main(int argc, char ** argv)
       localizer.initialize(wrong, localizer.stamp());
       kidnapped = true;
     }
-    const PointCloud scan = loadScan(dataset, stamp);
+    const double since_start = static_cast<double>(stamp - stamps.front()) * 1e-9;
+    const bool in_gap = since_start >= config.gap && since_start < config.gap + config.gap_duration;
     const auto start = std::chrono::steady_clock::now();
-    const LocalizerStatus status = localizer.updateWithPointCloud(scan, Time{stamp});
+    const LocalizerStatus status =
+      in_gap ? localizer.predict(Time{stamp})
+             : localizer.updateWithPointCloud(loadScan(dataset, stamp), Time{stamp});
     const double ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (status != LocalizerStatus::kOk) {
@@ -368,12 +382,18 @@ int main(int argc, char ** argv)
     const Pose estimate = localizer.estimate().pose;
     const Pose truth = dataset.ground_truth.at(stamp);
     const Vector6d error = errorOf(estimate, truth);
+    if (in_gap) {
+      gap_max_error = std::max(gap_max_error, error.head<2>().norm());
+      gap_end_error = error.head<2>().norm();
+    }
     if (kidnapped && recovery_seconds < 0.0 && error.head<2>().norm() < 0.3) {
       recovery_seconds = static_cast<double>(stamp - kidnap_stamp) * 1e-9;
     }
-    if (static_cast<double>(stamp - stamps.front()) * 1e-9 >= kWarmup) {
+    if (since_start >= kWarmup) {
       errors.push_back(error);
-      update_ms.push_back(ms);
+      if (!in_gap) {
+        update_ms.push_back(ms);
+      }
       if (dataset.ndt.covers(stamp)) {
         ndt_errors.push_back(errorOf(dataset.ndt.at(stamp), truth));
       }
@@ -413,6 +433,11 @@ int main(int argc, char ** argv)
   expansion_reset_num += localizer.expansionResetCount();
   if (config.expansion_reset) {
     std::printf("  expansion resets: %zu\n", expansion_reset_num);
+  }
+  if (gap_end_error >= 0.0) {
+    std::printf(
+      "  without scans for %.0f s from %.0f s: error at the end %.3f m, max %.3f m\n",
+      config.gap_duration, config.gap, gap_end_error, gap_max_error);
   }
   if (kidnapped) {
     std::printf("  recovered from the kidnapping after %.1f s (-1: never)\n", recovery_seconds);

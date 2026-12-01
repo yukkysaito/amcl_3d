@@ -84,6 +84,9 @@ Localizer::Localizer(const LocalizerParams & params)
   if (!(params_.angular_velocity_bias.time_constant > 0.0)) {
     throw std::invalid_argument("Localizer: angular_velocity_bias.time_constant must be positive");
   }
+  if (!(params_.angular_velocity_bias.max_bias.array() >= 0.0).all()) {
+    throw std::invalid_argument("Localizer: angular_velocity_bias.max_bias must not be negative");
+  }
   addSensor(params_.point_cloud_sensor);
   addSensor(params_.pose_sensor);
 }
@@ -302,7 +305,8 @@ void Localizer::process(FilterState & state, const Entry & entry) const
   if (!entry.model) {
     return;
   }
-  const bool estimate_bias = params_.angular_velocity_bias.enabled;
+  const bool estimate_bias =
+    params_.angular_velocity_bias.enabled && sensors_[entry.sensor].estimates_angular_velocity_bias;
   const Eigen::Quaterniond predicted =
     estimate_bias ? state.filter.estimate().pose.orientation : Eigen::Quaterniond::Identity();
   if (correct(state, entry.sensor, *entry.model) && estimate_bias) {
@@ -327,7 +331,7 @@ void Localizer::estimateAngularVelocityBias(
   // rotation of the correction in the body frame, where the twist is
   const Eigen::Vector3d correction =
     logMap(predicted.conjugate() * state.filter.estimate().pose.orientation);
-  const double max_correction = params.max_bias * dt;
+  const Eigen::Vector3d max_correction = params.max_bias * dt;
   Eigen::Vector3d & bias = state.angular_velocity_bias;
   bias -= correction.cwiseMax(-max_correction).cwiseMin(max_correction) / params.time_constant;
   bias = bias.cwiseMax(-params.max_bias).cwiseMin(params.max_bias);

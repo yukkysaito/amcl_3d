@@ -314,9 +314,18 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   bias.time_constant = declare<double>(
     node, "angular_velocity_bias.time_constant", defaults.angular_velocity_bias.time_constant,
     "Time constant of the bias estimate [s]");
-  bias.max_bias = declare<double>(
-    node, "angular_velocity_bias.max_bias", defaults.angular_velocity_bias.max_bias,
-    "Largest bias estimated per axis [rad/s]");
+  {
+    const Eigen::Vector3d & max_bias = defaults.angular_velocity_bias.max_bias;
+    const auto value = declare<std::vector<double>>(
+      node, "angular_velocity_bias.max_bias",
+      std::vector<double>(max_bias.data(), max_bias.data() + 3),
+      "Largest bias estimated about the body x, y, z axes [rad/s] (0: not estimated)");
+    if (value.size() != 3) {
+      throw std::invalid_argument(
+        "parameter 'angular_velocity_bias.max_bias' must have 3 elements");
+    }
+    bias.max_bias = Eigen::Map<const Eigen::Vector3d>(value.data());
+  }
 
   auto & expansion = p.expansion_reset;
   expansion.enabled = declare<bool>(

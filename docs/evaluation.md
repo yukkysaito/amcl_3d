@@ -152,19 +152,31 @@ likelihood of the scan at the odometry-predicted pose over time) would be needed
 ### Angular velocity bias
 
 `angular_velocity_bias` estimates the bias of the twist's angular velocity from the rotations the
-scans apply (see `LocalizerParams::AngularVelocityBias`). A gyro bias added to the 3-axis IMU
-rates (`odometry=wheel_imu yaw_rate_bias=<b>`), angular noise bias 0.002, seed 1:
+scans apply (see `LocalizerParams::AngularVelocityBias`), by default about the yaw axis only. A
+gyro bias added to the 3-axis IMU rates (`odometry=wheel_imu yaw_rate_bias=<b>`), angular noise
+bias 0.002, seed 1:
 
-| added yaw rate bias [rad/s] | RMSE without the estimate [m] | with it [m] | estimated at the end [rad/s] |
-|---|---|---|---|
-| 0.005 | 0.072 | 0.070 | 0.0051 |
-| 0.01 | 0.123 | 0.069 | 0.0101 |
-| 0.02 | diverges (387) | 0.332 | 0.0200 |
+| added yaw rate bias [rad/s] | RMSE without the estimate [m] | yaw only (default) [m] | all axes [m] | estimated yaw rate bias at the end [rad/s] |
+|---|---|---|---|---|
+| 0.005 | 0.072 | 0.068 | 0.070 | 0.0051 |
+| 0.01 | 0.123 | 0.068 | 0.069 | 0.0101 |
+| 0.02 | diverges (387) | 0.151 | 0.332 | 0.0200 |
 
-(with angular noise bias 0.005: 0.078 vs 0.068 m at 0.02 rad/s.) Without an added bias it changes
-nothing (5 seeds: 0.0646 vs 0.0644 m with the defaults, 0.068 vs 0.069 m with `wheel_imu` and
-0.002, the same jitter and attitude errors). It finds a roll rate bias of -0.0015 rad/s in this
-IMU (and in `gyro_odometer`, which corrects only the yaw rate).
+(all axes with angular noise bias 0.005: 0.078 vs 0.068 m at 0.02 rad/s.) Without an added bias it
+changes little (5 seeds: 0.061-0.066 m with all axes, 0.063-0.068 m yaw only, the same attitude
+errors).
+
+- **Roll and pitch are not estimated** (`max_bias: [0.0, 0.0, 0.02]`): about the body x axis the
+  scans keep applying a correction that the estimate takes for a -0.0015 rad/s roll rate bias,
+  but dead reckoning with it drifts faster than without it. Without scans for 60 s from 30 s
+  (`gap=30 gap_duration=60`, 5 seeds), the attitude drifted by up to 6-10 deg instead of 3-5 deg,
+  and 2 of the 5 runs never recovered when the scans came back:
+
+  | estimate | RMSE [m] | horizontal error after 60 s without scans [m] |
+  |---|---|---|
+  | off | 0.172-0.181 | 1.13-1.25 |
+  | yaw only (default) | 0.173-0.189 | 1.14-1.25 |
+  | all axes | 0.289-0.305, diverged twice (67, 97) | 2.09-2.34 |
 
 - **Time constant**: 20 s. With 60 or 200 s the estimate wanders less (the roll rate bias settles
   at -0.0007 instead of -0.0015 rad/s, as if it were not constant) but converges too slowly: with

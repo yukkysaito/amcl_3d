@@ -87,7 +87,10 @@
     angular_velocity_bias:
       enabled: true
       time_constant: 20.0  # [s] longer is steadier but recovers more slowly from a bias change
-      max_bias: 0.02       # [rad/s] per axis; also limits each correction to max_bias * dt
+      # [rad/s] about the body x, y, z axes, 0: not estimated; also limits each correction to
+      # max_bias * dt. Roll and pitch are off: on a car, what the scans correct there is not a
+      # gyro bias, and the filter diverged after 60 s without scans (docs/evaluation.md).
+      max_bias: [0.0, 0.0, 0.02]
 
     # applied to each scan in the base frame before sampling
     scan_filter:
