@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
 
 namespace amcl_3d
 {
@@ -29,20 +30,27 @@ uint64_t voxelKey(const Eigen::Vector3d & point, double voxel_size)
 
 std::vector<Eigen::Vector3d> ScanFilter::apply(const PointCloud & scan) const
 {
-  const double min_squared_range = params_.min_range * params_.min_range;
-  const double max_squared_range = params_.max_range * params_.max_range;
   std::vector<Eigen::Vector3d> points;
   points.reserve(scan.size());
   for (const auto & p : scan) {
     const Eigen::Vector3d point(p.x, p.y, p.z);
-    const double squared_range = point.squaredNorm();
-    if (
-      point.allFinite() && min_squared_range <= squared_range &&
-      squared_range <= max_squared_range && params_.min_z <= point.z() &&
-      point.z() <= params_.max_z) {
+    if (keeps(point)) {
       points.push_back(point);
     }
   }
+  return downsample(std::move(points));
+}
+
+bool ScanFilter::keeps(const Eigen::Vector3d & point) const
+{
+  const double squared_range = point.squaredNorm();
+  return point.allFinite() && params_.min_range * params_.min_range <= squared_range &&
+         squared_range <= params_.max_range * params_.max_range && params_.min_z <= point.z() &&
+         point.z() <= params_.max_z && !params_.exclude_box.contains(point);
+}
+
+std::vector<Eigen::Vector3d> ScanFilter::downsample(std::vector<Eigen::Vector3d> points) const
+{
   if (params_.voxel_size <= 0.0) {
     return points;
   }

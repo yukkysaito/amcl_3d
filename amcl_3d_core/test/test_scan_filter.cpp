@@ -45,6 +45,20 @@ TEST(ScanFilter, CropsRangeAndHeight)
   ASSERT_EQ(points.size(), 2u);
 }
 
+TEST(ScanFilter, DropsThePointsInTheExcludeBox)
+{
+  ScanFilter::Params params;
+  params.exclude_box = Eigen::AlignedBox3d(Eigen::Vector3d(-1, -1, 0), Eigen::Vector3d(5, 1, 3));
+  const auto points = ScanFilter(params).apply(makeCloud({
+    {4, 0.5, 2},  // the vehicle body
+    {6, 0, 1},    // ahead of it
+    {2, 2, 1},    // beside it
+  }));
+  ASSERT_EQ(points.size(), 2u);
+  EXPECT_FALSE(ScanFilter(params).keeps(Eigen::Vector3d(0, 0, 1)));
+  EXPECT_TRUE(ScanFilter().keeps(Eigen::Vector3d(0, 0, 1)));  // empty by default
+}
+
 TEST(ScanFilter, VoxelGridKeepsOneCentroidPerVoxel)
 {
   ScanFilter::Params params;

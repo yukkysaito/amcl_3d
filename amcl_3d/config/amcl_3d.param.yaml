@@ -112,6 +112,10 @@
       min_z: -100.0     # [m]
       max_z: 100.0      # [m]
       voxel_size: 0.5   # [m] uniform density; 0 disables
+      # Points inside are dropped, e.g. the vehicle body, which raw scans of a large vehicle see
+      # beyond min_range (with scan_deskew: as fired, before deskewing). min x, y, z, max x, y, z
+      # in the base frame [m]; all zero: none
+      exclude_box: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
     # how well a scan fits the map at each particle (see docs/evaluation.md)
     point_cloud_likelihood:
