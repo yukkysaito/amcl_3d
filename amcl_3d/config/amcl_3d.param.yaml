@@ -23,6 +23,10 @@
     max_stamp_lead: 1.0
     time_jump_threshold: 5.0
     publish_tf: true
+    # Publish the pose (and map->odom) at each twist, the estimate extrapolated with the twists
+    # since the newest measurement, instead of at each measurement: an output at the odometry (or
+    # IMU) rate, always stamped in order. The particles are still published at each measurement.
+    publish_on_twist: false
     publish_particles: true
     # used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]
     default_initial_pose_stddev: [0.5, 0.5, 0.1, 0.02, 0.02, 0.2]

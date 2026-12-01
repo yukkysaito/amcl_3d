@@ -243,6 +243,22 @@ placeholder variance (1 rad^2) for all of them. It is fused as a second pose inp
   0.05 rad it stays stable. Over 6 min without scans the height drift (unobserved) dominates and
   the heading does not help.
 
+### Output at the odometry rate
+
+`publish_on_twist` publishes, at each twist, the estimate of the newest scan extrapolated with the
+twists since (`Localizer::extrapolate`): the twist rate (100-200 Hz here) instead of the scan rate
+(10 Hz). The evaluation reports it as "at twists", against the ground truth at the twist stamps
+(defaults, seed 1):
+
+| odometry | at scans RMSE [m] | at twists RMSE [m] | at twists max [m] |
+|---|---|---|---|
+| gyro_odometer (~100 Hz) | 0.065 | 0.065 | 0.201 |
+| wheel_imu (IMU, ~200 Hz) | 0.066 | 0.067 | 0.200 |
+
+Within 0.1 s the odometry barely drifts, so the extrapolation costs no accuracy. Between two scans
+the outputs follow the odometry; each scan's correction shows as one step, the same as at the scans
+(jitter 3-4 mm from one twist to the next, 12-13 mm from one scan to the next).
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with

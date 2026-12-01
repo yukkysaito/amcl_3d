@@ -156,6 +156,9 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     node, "time_jump_threshold", 5.0,
     "A scan this much older than the newest one restarts the filter at its estimate [s]");
   p.publish_tf = declare<bool>(node, "publish_tf", true, "Publish the map->odom transform");
+  p.publish_on_twist = declare<bool>(
+    node, "publish_on_twist", false,
+    "Publish the pose at each twist, extrapolated from the newest measurement");
   p.publish_particles =
     declare<bool>(node, "publish_particles", true, "Publish the particles on ~/debug/particles");
   p.default_initial_pose_stddev = declareVector6(

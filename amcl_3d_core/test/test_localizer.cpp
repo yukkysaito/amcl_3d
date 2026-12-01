@@ -11,6 +11,7 @@
 #include "amcl_3d_core/map/kdtree_map.hpp"
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
+#include "amcl_3d_core/motion_model/twist_motion_model.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/likelihood_field.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/ndt_likelihood.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
@@ -555,6 +556,33 @@ void startBiased(Localizer & localizer)
   Twist biased;
   biased.angular.z() = kGyroBias;
   ASSERT_EQ(localizer.addTwist(biased, seconds(0.0)), LocalizerStatus::kOk);
+}
+
+TEST(Localizer, ExtrapolatesTheEstimateWithoutTouchingTheParticles)
+{
+  Localizer localizer(noiselessParams());
+  localizer.initialize(PoseWithCovariance{}, seconds(0.0));
+  ASSERT_EQ(localizer.addTwist(forward(1.0), seconds(0.0)), LocalizerStatus::kOk);
+  ASSERT_EQ(localizer.predict(seconds(1.0)), LocalizerStatus::kOk);
+  Twist turning = forward(2.0);
+  turning.angular.z() = 0.5;
+  ASSERT_EQ(localizer.addTwist(turning, seconds(1.5)), LocalizerStatus::kOk);
+
+  // 0.5 s at 1 m/s, then 0.5 s turning
+  const PoseWithCovariance extrapolated = localizer.extrapolate(seconds(2.0));
+  const Pose expected = TwistMotionModel::integrate(
+    TwistMotionModel::integrate(localizer.estimate().pose, forward(1.0), 0.5), turning, 0.5);
+  EXPECT_LT((extrapolated.pose.position - expected.position).norm(), 1e-9);
+  EXPECT_LT(extrapolated.pose.orientation.angularDistance(expected.orientation), 1e-9);
+  EXPECT_EQ(extrapolated.covariance, localizer.estimate().covariance);
+  EXPECT_EQ(localizer.stamp(), seconds(1.0));
+  EXPECT_NEAR(localizer.estimate().pose.position.x(), 1.0, 1e-9);
+
+  // the same as predicting there
+  ASSERT_EQ(localizer.predict(seconds(2.0)), LocalizerStatus::kOk);
+  EXPECT_LT((localizer.estimate().pose.position - extrapolated.pose.position).norm(), 1e-9);
+  // not into the past
+  EXPECT_EQ(localizer.extrapolate(seconds(1.0)).pose.position, localizer.estimate().pose.position);
 }
 
 /// Keeps the vehicle at the origin.

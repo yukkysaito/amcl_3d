@@ -217,10 +217,16 @@ void Amcl3dNode::addTwist(const Twist & twist, const builtin_interfaces::msg::Ti
   if (isAhead(rclcpp::Time(stamp, get_clock()->get_clock_type()))) {
     return;
   }
-  const LocalizerStatus status = localizer_->addTwist(twist, fromMsg(stamp));
+  const Time time = fromMsg(stamp);
+  const LocalizerStatus status = localizer_->addTwist(twist, time);
   if (status != LocalizerStatus::kOk) {
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), kThrottleMs, "twist skipped: %s", toString(status));
+    return;
+  }
+  if (
+    params_.node.publish_on_twist && localizer_->isInitialized() && !(time < localizer_->stamp())) {
+    publishPose(rclcpp::Time(stamp, get_clock()->get_clock_type()), localizer_->extrapolate(time));
   }
 }
 
@@ -361,8 +367,26 @@ void Amcl3dNode::onPose(
 
 void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
 {
-  const PoseWithCovariance estimate = localizer_->estimate();
+  // with publish_on_twist, the next twist publishes the pose: a measurement is older than the
+  // twists, so publishing it here would go back in time
+  if (!params_.node.publish_on_twist) {
+    publishPose(stamp, localizer_->estimate());
+  }
+  if (params_.node.publish_particles && particles_pub_->get_subscription_count() > 0) {
+    geometry_msgs::msg::PoseArray particles_msg;
+    particles_msg.header.stamp = stamp;
+    particles_msg.header.frame_id = params_.node.global_frame_id;
+    const ParticleSet & particles = localizer_->particles();
+    particles_msg.poses.reserve(particles.size());
+    for (size_t i = 0; i < particles.size(); ++i) {
+      particles_msg.poses.push_back(toMsg(particles.pose(i)));
+    }
+    particles_pub_->publish(particles_msg);
+  }
+}
 
+void Amcl3dNode::publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate)
+{
   geometry_msgs::msg::PoseWithCovarianceStamped pose_msg;
   pose_msg.header.stamp = stamp;
   pose_msg.header.frame_id = params_.node.global_frame_id;
@@ -373,17 +397,6 @@ void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
   pose_stamped.header = pose_msg.header;
   pose_stamped.pose = pose_msg.pose.pose;
   pose_pub_->publish(pose_stamped);
-
-  if (params_.node.publish_particles && particles_pub_->get_subscription_count() > 0) {
-    geometry_msgs::msg::PoseArray particles_msg;
-    particles_msg.header = pose_msg.header;
-    const ParticleSet & particles = localizer_->particles();
-    particles_msg.poses.reserve(particles.size());
-    for (size_t i = 0; i < particles.size(); ++i) {
-      particles_msg.poses.push_back(toMsg(particles.pose(i)));
-    }
-    particles_pub_->publish(particles_msg);
-  }
 
   if (params_.node.publish_tf) {
     publishMapToOdom(stamp, estimate.pose);

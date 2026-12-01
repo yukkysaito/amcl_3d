@@ -59,10 +59,10 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 | `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
 | `~/input/points` (`point_cloud_topics`) | `sensor_msgs/PointCloud2` | LiDAR scans, any frame with a TF to the base frame; several LiDARs as several topics, each fused at its own stamps |
 | `pose_inputs.<name>.topic` | `geometry_msgs/PoseWithCovarianceStamped` | absolute poses of the base frame (e.g. GNSS), one per pose input |
-| `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame |
+| `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame, at each measurement (or each twist, see `publish_on_twist`) |
 | `~/output/pose_with_covariance` | `geometry_msgs/PoseWithCovarianceStamped` | estimate with the covariance of the particles |
-| `~/debug/particles` | `geometry_msgs/PoseArray` | |
-| `tf` (out) | | `map` -> `odom` |
+| `~/debug/particles` | `geometry_msgs/PoseArray` | at each measurement |
+| `tf` (out) | | `map` -> `odom`, with the pose |
 
 The launch file remaps the inputs (`input_*` arguments).
 
@@ -124,6 +124,10 @@ needs about 10 times less: load the preset
 - **Estimate**: mean and covariance (quaternion averaging) of the most likely cluster of particles
   (`estimate.type`), so that a multimodal cloud, e.g. during global localization, yields a pose on
   its strongest mode rather than between the modes; plus `map` -> `odom`
+- **Output at the odometry rate** (`publish_on_twist`): at each twist, the estimate of the newest
+  measurement extrapolated with the twists since, stamped in order; as accurate as the estimate at
+  the scans on the Autoware rosbag (0.065-0.067 m at 100-200 Hz,
+  [evaluation](docs/evaluation.md#output-at-the-odometry-rate))
 
 ## Design
 

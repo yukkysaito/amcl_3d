@@ -14,6 +14,8 @@
 //   the RMS of the change of the error from one scan to the next: the noise of the published pose
 //   on top of its slowly varying bias. The ground truth lags roll and pitch vibrations: see
 //   attitude_reference.py for those.
+// - "at twists" is the output of the node's publish_on_twist: at each twist, the estimate of the
+//   newest scan extrapolated with the twists since (Localizer::extrapolate).
 // - The filter is initialized off the ground truth by `init_offset` (forward) and
 //   `init_yaw_offset`, with a distribution of `init_stddev` / `init_yaw_stddev`.
 //
@@ -395,7 +397,7 @@ int main(int argc, char ** argv)
            "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood\n";
     csv.precision(10);
   }
-  std::vector<Vector6d> errors, ndt_errors;
+  std::vector<Vector6d> errors, ndt_errors, twist_errors;
   std::vector<double> update_ms;
   auto twist = std::lower_bound(
     dataset.twists.begin(), dataset.twists.end(), stamps.front() - 1'000'000'000,
@@ -415,6 +417,12 @@ int main(int argc, char ** argv)
     const int64_t stamp = stamps[k];
     for (; twist != dataset.twists.end() && twist->first <= stamp; ++twist) {
       localizer.addTwist(twist->second, Time{twist->first});
+      if (
+        static_cast<double>(twist->first - stamps.front()) * 1e-9 >= kWarmup &&
+        dataset.ground_truth.covers(twist->first)) {
+        twist_errors.push_back(errorOf(
+          localizer.extrapolate(Time{twist->first}).pose, dataset.ground_truth.at(twist->first)));
+      }
     }
     if (kidnap_stamp >= 0 && !kidnapped && stamp >= kidnap_stamp) {
       // a localization failure: confident, but off to the left
@@ -511,6 +519,7 @@ int main(int argc, char ** argv)
     likelihood->description().c_str());
   report("amcl_3d", errors);
   report("autoware ndt", ndt_errors);
+  report("at twists", twist_errors);
   if (config.bias) {
     const Eigen::Vector3d & bias = localizer.angularVelocityBias();
     std::printf(
