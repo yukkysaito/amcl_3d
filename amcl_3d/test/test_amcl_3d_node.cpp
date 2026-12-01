@@ -373,10 +373,10 @@ TEST_F(Amcl3dNodeTest, PoseInputsResetAFailedFilter)
   const rclcpp::Time start = io_->now();
   for (int i = 0; i < 3; ++i) {
     fix.header.stamp = start + rclcpp::Duration::from_seconds(0.1 * (i + 1));
-    expected_count = pose_count_ + 1;
+    expected_count = pose_count_ + 2;
     pose_input_pub->publish(fix);
     ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s))
-      << "no estimate for pose input " << i;  // each pose input publishes the estimate
+      << "no estimate for pose input " << i;  // each of both inputs publishes the estimate
   }
   EXPECT_LT(positionError(), 1.0);  // drawn from the fix
   // corrected by the heading as far as the particles reach without motion noise (0.05 before),
