@@ -31,7 +31,8 @@ namespace amcl_3d
 ///   ~/input/initialpose (geometry_msgs/PoseWithCovarianceStamped)  (re)initializes the particles
 ///   ~/input/odom        (nav_msgs/Odometry)                        twist used for prediction
 ///   ~/input/imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
-///   ~/input/points      (sensor_msgs/PointCloud2)                  LiDAR scan used for correction
+///   point_cloud_topics  (sensor_msgs/PointCloud2)                  LiDAR scans used for correction,
+///                       ~/input/points by default, one sensor per topic
 ///   pose_inputs.<name>.topic (geometry_msgs/PoseWithCovarianceStamped) absolute poses of the
 ///                       base frame used for correction (e.g. GNSS), one sensor per pose input
 /// Publications, estimate in the global frame:
@@ -54,7 +55,7 @@ private:
   void onInitialPose(const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg);
   void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr & msg);
   void onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg);
-  void onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg);
+  void onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg, SensorId sensor);
   void onPose(
     const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg,
     const NodeParams::PoseInput & input, SensorId sensor);
@@ -93,7 +94,8 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_pose_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr points_sub_;
+  std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr>
+    points_subs_;  // one per point cloud topic
   std::vector<rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr>
     pose_subs_;  // one per pose input
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;

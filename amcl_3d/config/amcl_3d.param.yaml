@@ -9,6 +9,10 @@
     map_pcd_file: ""
 
     use_imu: false  # take the angular velocity from the "imu" topic instead of the odometry
+    # LiDAR scans (sensor_msgs/PointCloud2), any frame with a TF to the base frame. Several LiDARs
+    # need no merging: each is fused at its own stamps and watched for recovery on its own, with
+    # the scan settings below.
+    point_cloud_topics: ["~/input/points"]
 
     # tf / output
     transform_tolerance: 0.1  # [s] future dating of map->odom

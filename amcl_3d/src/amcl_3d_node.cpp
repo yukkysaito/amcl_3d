@@ -65,9 +65,20 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
       "~/input/imu", rclcpp::SensorDataQoS().keep_last(100),
       std::bind(&Amcl3dNode::onImu, this, _1));
   }
-  points_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-    "~/input/points", rclcpp::SensorDataQoS().keep_last(1),
-    std::bind(&Amcl3dNode::onPointCloud, this, _1));
+  for (size_t i = 0; i < params_.node.point_cloud_topics.size(); ++i) {
+    const std::string & topic = params_.node.point_cloud_topics[i];
+    SensorId sensor = Localizer::kPointCloudSensor;
+    if (i > 0) {
+      SensorParams sensor_params = params_.localizer.point_cloud_sensor;
+      sensor_params.name = topic;
+      sensor = localizer_->addSensor(sensor_params);
+    }
+    points_subs_.push_back(create_subscription<sensor_msgs::msg::PointCloud2>(
+      topic, rclcpp::SensorDataQoS().keep_last(1),
+      [this, sensor](const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg) {
+        onPointCloud(msg, sensor);
+      }));
+  }
   for (const NodeParams::PoseInput & input : params_.node.pose_inputs) {
     const SensorId sensor = localizer_->addSensor(input.sensor);
     pose_subs_.push_back(create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
@@ -252,7 +263,8 @@ void Amcl3dNode::onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg)
   addTwist(twist, msg->header.stamp);
 }
 
-void Amcl3dNode::onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg)
+void Amcl3dNode::onPointCloud(
+  const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg, SensorId sensor)
 {
   if (!localizer_->isInitialized()) {
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), kThrottleMs, "waiting for the initial pose");
@@ -279,7 +291,7 @@ void Amcl3dNode::onPointCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPt
   pcl::transformPointCloud(*scan, *scan, base_from_sensor->matrix().cast<float>());
 
   const LocalizerStatus status =
-    localizer_->updateWithPointCloud(*scan, fromMsg(msg->header.stamp));
+    localizer_->updateWithPointCloud(sensor, *scan, fromMsg(msg->header.stamp));
   if (status != LocalizerStatus::kOk) {
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), kThrottleMs, "scan skipped: %s", toString(status));

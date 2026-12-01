@@ -149,6 +149,35 @@ protected:
   double time_ = 0.0;
 };
 
+TEST_F(RoomLocalizationTest, ConvergesWithTwoLidarsEachSeeingHalfTheRoom)
+{
+  Localizer localizer(params_);
+  localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+  SensorParams rear_params = params_.point_cloud_sensor;
+  rear_params.name = "rear";
+  const SensorId rear = localizer.addSensor(rear_params);
+  PointCloud front_scan, rear_scan;  // in the base frame
+  for (const auto & point : scan_->points) {
+    (point.x >= 0.0f ? front_scan : rear_scan).push_back(point);
+  }
+  ASSERT_GT(front_scan.size(), 100u);
+  ASSERT_GT(rear_scan.size(), 100u);
+  localizer.initialize(
+    initialGuess(0.3, (Vector6d() << 0.1, 0.1, 0.0, 0.0, 0.0, 0.02).finished()), seconds(0.0));
+  for (int i = 0; i < 15; ++i) {  // not synchronized: each at its own stamps
+    ASSERT_EQ(
+      localizer.updateWithPointCloud(front_scan, seconds(time_ += 0.06)), LocalizerStatus::kOk);
+    ASSERT_EQ(
+      localizer.updateWithPointCloud(rear, rear_scan, seconds(time_ += 0.04)),
+      LocalizerStatus::kOk);
+  }
+  EXPECT_LT(positionError(localizer), 0.1);
+  EXPECT_LT(std::abs(yawError(localizer)), 0.02);
+  EXPECT_THROW(
+    localizer.updateWithPointCloud(rear + 1, rear_scan, seconds(time_ += 0.1)),
+    std::invalid_argument);
+}
+
 TEST_F(RoomLocalizationTest, ConvergesWithKdTreeMap)
 {
   Localizer localizer(params_);

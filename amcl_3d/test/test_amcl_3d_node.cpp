@@ -334,6 +334,31 @@ TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
 
+TEST_F(Amcl3dNodeTest, LocalizesWithTwoLidarsEachSeeingHalfTheRoom)
+{
+  start({{"point_cloud_topics", std::vector<std::string>{"~/input/points", "/rear_points"}}});
+  auto rear_pub =
+    io_->create_publisher<sensor_msgs::msg::PointCloud2>("/rear_points", rclcpp::SensorDataQoS());
+  PointCloud front_scan, rear_scan;
+  for (const auto & point : scan_.points) {
+    (point.x >= 0.0f ? front_scan : rear_scan).push_back(point);
+  }
+  publishInitialPose();
+  const rclcpp::Time start = io_->now();
+  for (int i = 0; i < 20; ++i) {  // not synchronized: each at its own stamps
+    int expected_count = pose_count_ + 1;
+    points_pub_->publish(
+      toMsg(front_scan, "lidar", start + rclcpp::Duration::from_seconds(0.1 * i + 0.06)));
+    ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s)) << "front " << i;
+    expected_count = pose_count_ + 1;
+    rear_pub->publish(
+      toMsg(rear_scan, "lidar", start + rclcpp::Duration::from_seconds(0.1 * i + 0.1)));
+    ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s)) << "rear " << i;
+  }
+  EXPECT_LT(positionError(), 0.1);
+  EXPECT_LT(orientationError(), 1.0 * M_PI / 180.0);
+}
+
 TEST_F(Amcl3dNodeTest, PoseInputsResetAFailedFilter)
 {
   // the position and the heading of one GNSS, from one topic
@@ -436,9 +461,10 @@ TEST_F(Amcl3dNodeTest, RejectsUnknownLikelihoodAtStartup)
   }
 }
 
-TEST_F(Amcl3dNodeTest, RejectsInconsistentPoseInputsAtStartup)
+TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
 {
   const std::vector<std::vector<rclcpp::Parameter>> invalid{
+    {{"point_cloud_topics", std::vector<std::string>{"/points", "/points"}}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
      {"pose_inputs.gnss.components", std::vector<bool>(6, false)}},
