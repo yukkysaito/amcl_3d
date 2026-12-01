@@ -58,7 +58,7 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 | `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction |
 | `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
 | `~/input/points` | `sensor_msgs/PointCloud2` | LiDAR scan, any frame with a TF to the base frame |
-| `~/input/pose` | `geometry_msgs/PoseWithCovarianceStamped` | absolute pose of the base frame (e.g. GNSS), if `pose_input.enabled` |
+| `pose_inputs.<name>.topic` | `geometry_msgs/PoseWithCovarianceStamped` | absolute poses of the base frame (e.g. GNSS), one per pose input |
 | `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame |
 | `~/output/pose_with_covariance` | `geometry_msgs/PoseWithCovarianceStamped` | estimate with the covariance of the particles |
 | `~/debug/particles` | `geometry_msgs/PoseArray` | |
@@ -104,9 +104,11 @@ needs about 10 times less: load the preset
     its points are strongly correlated
   - particles are evaluated in parallel on `thread_num` CPU threads (OpenMP), or on a CUDA
     GPU (`device: cuda`, likelihood field), which affords 10-100x more particles
-- **Absolute pose input** (`pose_input`): GNSS, motion capture or another localizer, of all or some
-  of the pose components (e.g. x and y of a GNSS fix) with their covariance; keeps the horizontal
-  error at 1.5 m instead of 34 m over 6 min without scans on the Autoware rosbag
+- **Absolute pose inputs** (`pose_inputs`): GNSS, motion capture, another localizer, a compass,
+  ..., each a sensor of its own using some of the pose components (e.g. x and y of a GNSS fix, the
+  yaw of a dual antenna GNSS) with their covariance (or a fixed std dev for drivers that report
+  placeholders) and an optional outlier floor; keeps the horizontal error at 1.5 m instead of 34 m
+  over 6 min without scans on the Autoware rosbag
   ([evaluation](docs/evaluation.md#absolute-pose-input-gnss))
 - **Other sensors** plug in as a `MeasurementModel` fused by `Localizer::update()` (see Design)
 - **Scan preprocessing**: range / height crop, voxel grid, random subsampling
