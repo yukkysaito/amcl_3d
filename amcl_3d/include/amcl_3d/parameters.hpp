@@ -2,6 +2,7 @@
 
 #include <rclcpp/node.hpp>
 #include <string>
+#include <vector>
 
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
@@ -42,16 +43,25 @@ struct NodeParams
     GroundPoseSampler::Params sampler;
   } global_localization;
 
-  /// Absolute pose of the base frame (e.g. GNSS, motion capture, another localizer) on
-  /// ~/input/pose. Its sensor reset is LocalizerParams::pose_sensor.
+  /// Absolute poses of the base frame (e.g. GNSS position, GNSS heading, motion capture, another
+  /// localizer), each fused as a sensor of its own (Localizer::updateWithPose()).
   struct PoseInput
   {
-    bool enabled;
-    /// Components used, in the global frame: x, y, z, roll, pitch, yaw.
-    PoseComponents components;
+    std::string name;
+    /// geometry_msgs/PoseWithCovarianceStamped. Several inputs may share it, e.g. the position
+    /// and the heading of one GNSS with their own outlier handling.
+    std::string topic;
+    /// Components used (in the global frame) and outlier floor.
+    PoseObservationParams observation;
     /// Multiplies the message covariance.
     double covariance_scale;
-  } pose_input;
+    /// Per component (x, y, z, roll, pitch, yaw): > 0 replaces the std dev of the message, scaled
+    /// or not, and drops its correlations (for drivers that report placeholders); 0 keeps it.
+    Vector6d stddev_override;
+    /// Name and sensor resetting; never drives recovery.
+    SensorParams sensor;
+  };
+  std::vector<PoseInput> pose_inputs;
 };
 
 struct Amcl3dParams
