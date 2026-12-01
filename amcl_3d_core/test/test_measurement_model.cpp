@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include <Eigen/Eigenvalues>
+
 #include "amcl_3d_core/map/distance_field_map.hpp"
 #include "amcl_3d_core/map/gaussian_voxel_map.hpp"
 #include "amcl_3d_core/map/kdtree_map.hpp"
@@ -233,7 +235,7 @@ PoseWithCovariance horizontalFix()
   fix.covariance.diagonal() << 1.0, 4.0, 0.0, 0.0, 0.0, 0.0;  // not positive definite as a whole
   return fix;
 }
-constexpr PoseComponents kHorizontal{true, true, false, false, false, false};
+const PoseObservationParams kHorizontal{{true, true, false, false, false, false}};
 }  // namespace
 
 TEST(PoseMeasurementModel, IgnoresTheComponentsItDoesNotObserve)
@@ -288,12 +290,70 @@ TEST(PoseMeasurementModel, RejectsInvalidObservations)
 {
   EXPECT_THROW(PoseMeasurementModel{horizontalFix()}, std::invalid_argument);  // all components
   EXPECT_THROW(
-    (PoseMeasurementModel{horizontalFix(), PoseComponents{}}), std::invalid_argument);  // none
+    (PoseMeasurementModel{horizontalFix(), PoseObservationParams{PoseComponents{}}}),
+    std::invalid_argument);  // none
   PoseWithCovariance fix = horizontalFix();
   fix.covariance(2, 2) = std::numeric_limits<double>::quiet_NaN();  // not observed: ignored
   EXPECT_NO_THROW((PoseMeasurementModel{fix, kHorizontal}));
   fix.covariance(1, 1) = std::numeric_limits<double>::quiet_NaN();
   EXPECT_THROW((PoseMeasurementModel{fix, kHorizontal}), std::invalid_argument);
+  PoseObservationParams negative_floor = kHorizontal;
+  negative_floor.outlier_distance = -1.0;
+  EXPECT_THROW((PoseMeasurementModel{horizontalFix(), negative_floor}), std::invalid_argument);
+}
+
+TEST(PoseMeasurementModel, OutlierFloorBoundsTheLikelihoodOfFarParticles)
+{
+  PoseObservationParams params = kHorizontal;
+  params.outlier_distance = 3.0;
+  const PoseMeasurementModel robust(horizontalFix(), params);
+  const PoseMeasurementModel gaussian(horizontalFix(), kHorizontal);
+  ParticleSet particles(3);
+  Pose pose;
+  pose.position = Eigen::Vector3d(10.0, 20.0, 0.0);  // on the fix
+  particles.setPose(0, pose);
+  pose.position.x() = 10.5;  // 0.5 std dev: the floor hardly matters
+  particles.setPose(1, pose);
+  pose.position.x() = 1000.0;  // an outlier
+  particles.setPose(2, pose);
+
+  const Eigen::VectorXd values = robust.computeLogLikelihood(particles).values;
+  const double floor = std::exp(-0.5 * 3.0 * 3.0);
+  EXPECT_NEAR(values(0), 0.0, 1e-12);  // perfectly explained: 0, as for any MeasurementModel
+  EXPECT_NEAR(values(1), gaussian.computeLogLikelihood(particles).values(1), 2.0 * floor);
+  EXPECT_NEAR(values(2), std::log(floor / (1.0 + floor)), 1e-9);
+}
+
+TEST(PoseMeasurementModel, DerivativesOfTheRobustLikelihoodMatchFiniteDifferences)
+{
+  PoseObservationParams params;  // all components
+  params.outlier_distance = 2.0;
+  PoseWithCovariance fix;
+  fix.pose.position = Eigen::Vector3d(1.0, 2.0, 3.0);
+  fix.pose.orientation = test::yawQuaternion(0.5);
+  fix.covariance.diagonal() << 1.0, 1.0, 1.0, 0.04, 0.04, 0.04;
+  const PoseMeasurementModel model(fix, params);
+  ParticleSet particles(1);
+  Pose pose;  // about 2 std dev off, where the Gaussian and the floor weigh alike
+  pose.position = Eigen::Vector3d(2.2, 2.5, 2.4);
+  pose.orientation = expMap(Eigen::Vector3d(0.1, -0.1, 0.7));
+  particles.setPose(0, pose);
+
+  LogLikelihoodDerivatives derivatives;
+  ASSERT_TRUE(model.computeDerivatives(particles, derivatives));
+  EXPECT_NEAR(derivatives.values(0), model.computeLogLikelihood(particles).values(0), 1e-12);
+  constexpr double kStep = 1e-6;
+  for (int axis = 0; axis < 6; ++axis) {
+    ParticleSet moved(2);
+    moved.setPose(0, retract(pose, kStep * Vector6d::Unit(axis)));
+    moved.setPose(1, retract(pose, -kStep * Vector6d::Unit(axis)));
+    const Eigen::VectorXd values = model.computeLogLikelihood(moved).values;
+    // the rotation Jacobian is first order in the rotation error
+    EXPECT_NEAR(derivatives.gradients[0](axis), (values(0) - values(1)) / (2.0 * kStep), 0.05)
+      << "axis " << axis;
+  }
+  EXPECT_GE(
+    derivatives.hessians[0].selfadjointView<Eigen::Lower>().eigenvalues().minCoeff(), -1e-9);
 }
 
 }  // namespace amcl_3d

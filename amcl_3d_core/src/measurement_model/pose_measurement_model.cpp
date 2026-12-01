@@ -1,6 +1,9 @@
 #include "amcl_3d_core/measurement_model/pose_measurement_model.hpp"
 
 #include <Eigen/Cholesky>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -10,9 +13,16 @@
 namespace amcl_3d
 {
 PoseMeasurementModel::PoseMeasurementModel(
-  const PoseWithCovariance & observation, const PoseComponents & observed)
-: observed_pose_(observation.pose)
+  const PoseWithCovariance & observation, const PoseObservationParams & params)
+: observed_pose_(observation.pose),
+  log_outlier_floor_(
+    params.outlier_distance > 0.0 ? -0.5 * params.outlier_distance * params.outlier_distance
+                                  : -std::numeric_limits<double>::infinity())
 {
+  if (!(params.outlier_distance >= 0.0)) {
+    throw std::invalid_argument("PoseMeasurementModel: outlier_distance must not be negative");
+  }
+  const PoseComponents & observed = params.observed;
   if (
     !observation.pose.position.allFinite() || !observation.pose.orientation.coeffs().allFinite()) {
     throw std::invalid_argument("PoseMeasurementModel: the observation is not finite");
@@ -64,13 +74,33 @@ Pose PoseMeasurementModel::poseAt(const Vector6d & error) const
   return pose;
 }
 
+double PoseMeasurementModel::logLikelihoodOf(double squared_distance, double * gaussian_share) const
+{
+  const double log_gaussian = -0.5 * squared_distance;
+  if (!std::isfinite(log_outlier_floor_)) {
+    if (gaussian_share) {
+      *gaussian_share = 1.0;
+    }
+    return log_gaussian;
+  }
+  // log(exp(a) + exp(b)) - log(1 + exp(b)), stable for a far below b
+  const auto log_add_exp = [](double a, double b) {
+    const double high = std::max(a, b);
+    return high + std::log1p(std::exp(-std::abs(a - b)));
+  };
+  if (gaussian_share) {
+    *gaussian_share = 1.0 / (1.0 + std::exp(log_outlier_floor_ - log_gaussian));
+  }
+  return log_add_exp(log_gaussian, log_outlier_floor_) - log_add_exp(0.0, log_outlier_floor_);
+}
+
 LogLikelihood PoseMeasurementModel::computeLogLikelihood(const ParticleSet & particles) const
 {
   LogLikelihood result;
   result.values.resize(static_cast<Eigen::Index>(particles.size()));
   for (size_t i = 0; i < particles.size(); ++i) {
     const Vector6d error = errorOf(particles.pose(i));
-    result.values(static_cast<Eigen::Index>(i)) = -0.5 * error.dot(information_ * error);
+    result.values(static_cast<Eigen::Index>(i)) = logLikelihoodOf(error.dot(information_ * error));
   }
   return result;
 }
@@ -89,9 +119,11 @@ bool PoseMeasurementModel::computeDerivatives(
     const Eigen::Matrix3d rotation = pose.orientation.toRotationMatrix();
     jacobian.topLeftCorner<3, 3>() = rotation;
     jacobian.bottomRightCorner<3, 3>() = rotation;
-    derivatives.values(static_cast<Eigen::Index>(i)) = -0.5 * error.dot(information_ * error);
-    derivatives.gradients[i] = -jacobian.transpose() * (information_ * error);
-    derivatives.hessians[i] = jacobian.transpose() * information_ * jacobian;
+    double share = 1.0;
+    derivatives.values(static_cast<Eigen::Index>(i)) =
+      logLikelihoodOf(error.dot(information_ * error), &share);
+    derivatives.gradients[i] = -share * (jacobian.transpose() * (information_ * error));
+    derivatives.hessians[i] = share * (jacobian.transpose() * information_ * jacobian);
   }
   return true;
 }
