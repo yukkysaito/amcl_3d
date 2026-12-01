@@ -15,6 +15,8 @@ file of <rosbag_dir> is read by its own process. Writes into <dataset_dir>:
                          wx, wy, wz
   velocity_<chunk>.csv   /vehicle/status/velocity_status: stamp, longitudinal velocity, heading rate
   imu_<chunk>.csv        /sensing/imu/imu_data: stamp, wx, wy, wz, ax, ay, az
+  gnss_<chunk>.csv       /sensing/gnss/pose_with_covariance: stamp, x, y, z, qx, qy, qz, qw, then
+                         the 36 values of the covariance
 
 Stamps are header stamps in nanoseconds; <chunk> is the index of the mcap file.
 """
@@ -36,8 +38,9 @@ TOPICS = {
     '/localization/twist_estimator/twist_with_covariance': 'twist',
     '/vehicle/status/velocity_status': 'velocity',
     '/sensing/imu/imu_data': 'imu',
+    '/sensing/gnss/pose_with_covariance': 'gnss',
 }
-TABLES = ('gt', 'ndt', 'twist', 'velocity', 'imu')
+TABLES = ('gt', 'ndt', 'twist', 'velocity', 'imu', 'gnss')
 
 
 def stamp_ns(stamp):
@@ -55,6 +58,8 @@ def row_of(name, msg):
     if name == 'ndt':
         c = msg.pose.covariance
         return pose_row(stamp_ns(msg.header.stamp), msg.pose.pose) + (c[0], c[7], c[35])
+    if name == 'gnss':
+        return pose_row(stamp_ns(msg.header.stamp), msg.pose.pose) + tuple(msg.pose.covariance)
     if name == 'twist':
         v, w = msg.twist.twist.linear, msg.twist.twist.angular
         return (stamp_ns(msg.header.stamp), v.x, v.y, v.z, w.x, w.y, w.z)
