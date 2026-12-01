@@ -286,7 +286,54 @@ Dataset load(const std::string & directory, Odometry odometry)
     gnss.covariance = Eigen::Map<const amcl_3d::Matrix6d>(row.values.data() + 7);  // symmetric
     dataset.gnss.emplace_back(row.stamp, gnss);
   }
+  const std::string raw_directory = directory + "/raw_lidar";
+  if (DIR * raw = opendir(raw_directory.c_str())) {
+    closedir(raw);
+    for (const auto & lidar : listDirectory(raw_directory)) {
+      auto & stamps = dataset.raw_sweeps[lidar];
+      for (const auto & name : listDirectory(raw_directory + "/" + lidar)) {
+        stamps.push_back(std::stoll(name.substr(0, name.find('.'))));
+      }
+      std::sort(stamps.begin(), stamps.end());
+    }
+  }
   return dataset;
+}
+
+RawScan loadRawScan(
+  const Dataset & dataset, int64_t stamp, const Eigen::Vector3f & ego_min,
+  const Eigen::Vector3f & ego_max)
+{
+  RawScan scan;
+  for (const auto & [lidar, starts] : dataset.raw_sweeps) {
+    auto nearest = std::lower_bound(starts.begin(), starts.end(), stamp);
+    if (
+      nearest == starts.end() ||
+      (nearest != starts.begin() && stamp - *std::prev(nearest) < *nearest - stamp)) {
+      nearest = std::prev(nearest);
+    }
+    const std::string path =
+      dataset.directory + "/raw_lidar/" + lidar + "/" + std::to_string(*nearest) + ".bin";
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+      throw std::runtime_error("cannot read " + path);
+    }
+    std::vector<float> values(static_cast<size_t>(in.tellg()) / sizeof(float));
+    in.seekg(0);
+    in.read(
+      reinterpret_cast<char *>(values.data()),
+      static_cast<std::streamsize>(values.size() * sizeof(float)));
+    const auto offset = static_cast<float>(static_cast<double>(*nearest - stamp) * 1e-9);
+    for (size_t i = 0; i + 3 < values.size(); i += 4) {
+      const Eigen::Vector3f p(values[i], values[i + 1], values[i + 2]);
+      if ((p.array() >= ego_min.array()).all() && (p.array() <= ego_max.array()).all()) {
+        continue;
+      }
+      scan.points.push_back(pcl::PointXYZ(p.x(), p.y(), p.z()));
+      scan.times.push_back(offset + values[i + 3]);
+    }
+  }
+  return scan;
 }
 
 amcl_3d::PointCloud loadScan(const Dataset & dataset, int64_t stamp)

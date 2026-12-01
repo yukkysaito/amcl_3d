@@ -42,6 +42,9 @@
 //   Gaussian; like a pose input of the yaw only)
 // gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
 //   test dead reckoning and the recovery when the scans come back)
+// scans=autoware|raw deskew=0|1 (raw: the LiDAR sweeps decoded from the packets, raw_lidar/, as
+//   fired, merged per Autoware scan stamp, the vehicle body removed; deskewed to the stamp with
+//   the point times, or taken as seen at the stamp)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
@@ -72,6 +75,10 @@ using evaluation::summarize;
 namespace
 {
 constexpr double kWarmup = 5.0;  // [s] excluded from the statistics
+// The vehicle body in the base frame (J6 gen2 vehicle_info, 0.2 m margin), removed from raw scans.
+const Eigen::Vector3f kEgoMin(-1.73f, -1.43f, -1.0f);
+const Eigen::Vector3f kEgoMax(5.91f, 1.40f, 3.3f);
+constexpr int64_t kRawSweepLatencyNs = 200'000'000;
 
 struct Config
 {
@@ -111,6 +118,8 @@ struct Config
   double gnss_reset_distance = 5.0;
   double gnss_heading = 0.0;  // yaw std dev [rad], 0: not used
   double gnss_heading_outlier = 0.0;
+  std::string scans = "autoware";
+  bool deskew = true;
   bool expansion_reset = false;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
@@ -200,6 +209,8 @@ Config parseConfig(int argc, char ** argv)
   take("gnss_reset_distance", c.gnss_reset_distance);
   take("gnss_heading", c.gnss_heading);
   take("gnss_heading_outlier", c.gnss_heading_outlier);
+  take("scans", c.scans);
+  take("deskew", c.deskew);
   take("expansion_reset", c.expansion_reset);
   take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
@@ -323,6 +334,13 @@ int main(int argc, char ** argv)
   const Config config = parseConfig(argc, argv);
   Dataset dataset = load(argv[1], toOdometry(config.odometry));
   const PoseComponents gnss_components = toPoseComponents(config.gnss);
+  const bool raw_scans = config.scans == "raw";
+  if (config.scans != "autoware" && !raw_scans) {
+    throw std::invalid_argument("scans must be autoware or raw: " + config.scans);
+  }
+  if (raw_scans && dataset.raw_sweeps.empty()) {
+    throw std::runtime_error("no decoded LiDAR sweeps (raw_lidar/) in " + dataset.directory);
+  }
   const bool use_gnss = !config.gnss.empty() || config.gnss_heading > 0.0;
   if (use_gnss && dataset.gnss.empty()) {
     throw std::runtime_error("no GNSS (gnss_*.csv) in " + dataset.directory);
@@ -413,7 +431,9 @@ int main(int argc, char ** argv)
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
-    for (; twist != dataset.twists.end() && twist->first <= stamp; ++twist) {
+    // a raw scan arrives after its sweep: the odometry of the sweep is there by then
+    const int64_t twist_lookahead = raw_scans ? kRawSweepLatencyNs : 0;
+    for (; twist != dataset.twists.end() && twist->first <= stamp + twist_lookahead; ++twist) {
       localizer.addTwist(twist->second, Time{twist->first});
     }
     if (kidnap_stamp >= 0 && !kidnapped && stamp >= kidnap_stamp) {
@@ -453,10 +473,23 @@ int main(int argc, char ** argv)
     }
     const double since_start = static_cast<double>(stamp - stamps.front()) * 1e-9;
     const bool in_gap = since_start >= config.gap && since_start < config.gap + config.gap_duration;
+    // loaded before the clock starts: the update time excludes reading the files
+    RawScan scan;
+    if (!in_gap) {
+      if (raw_scans) {
+        scan = loadRawScan(dataset, stamp, kEgoMin, kEgoMax);
+        if (!config.deskew) {
+          scan.times.clear();
+        }
+      } else {
+        scan.points = loadScan(dataset, stamp);
+      }
+    }
     const auto start = std::chrono::steady_clock::now();
     const LocalizerStatus status =
       in_gap ? localizer.predict(Time{stamp})
-             : localizer.updateWithPointCloud(loadScan(dataset, stamp), Time{stamp});
+             : localizer.updateWithPointCloud(
+                 Localizer::kPointCloudSensor, scan.points, Time{stamp}, scan.times);
     const double ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (status != LocalizerStatus::kOk) {
@@ -503,9 +536,10 @@ int main(int argc, char ** argv)
   // ---- report ----
   std::printf(
     "odometry=%s update=%s kernel=%s motion=%s particles=%zu sample=%zu effective=%zu "
-    "seed=%lu\n",
+    "seed=%lu scans=%s%s\n",
     config.odometry.c_str(), config.update.c_str(), config.kernel.c_str(), config.motion.c_str(),
-    config.particles, config.sample, config.effective, static_cast<unsigned long>(config.seed));
+    config.particles, config.sample, config.effective, static_cast<unsigned long>(config.seed),
+    config.scans.c_str(), raw_scans ? (config.deskew ? " (deskewed)" : " (not deskewed)") : "");
   std::printf(
     "  map: %zu tiles, %zu points, %.1f s, %s\n", tile_num, map->size(), map_seconds,
     likelihood->description().c_str());
