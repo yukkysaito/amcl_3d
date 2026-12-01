@@ -96,11 +96,16 @@ struct LocalizerParams
   /// roll and pitch vibrations better and makes the yaw smoother (see docs/evaluation.md).
   /// Corrections are clipped to `max_bias` * dt per axis, so that convergence after initialization
   /// barely moves the estimate.
+  ///
+  /// Only the yaw rate by default: the roll and pitch corrections of a car's scans are not a gyro
+  /// bias (dead reckoning with their estimate drifted faster than without it, and the filter
+  /// diverged after 60 s without scans, see docs/evaluation.md).
   struct AngularVelocityBias
   {
     bool enabled = false;
     double time_constant = 20.0;  // [s]
-    double max_bias = 0.02;       // [rad/s]
+    /// Per body axis x, y, z [rad/s]; 0 does not estimate that axis.
+    Eigen::Vector3d max_bias = Eigen::Vector3d(0.0, 0.0, 0.02);
   } angular_velocity_bias;
 
   /// How estimate() summarizes the particles. The mean of a multimodal cloud lies between its
