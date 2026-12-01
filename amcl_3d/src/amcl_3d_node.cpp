@@ -6,6 +6,9 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <tf2_eigen/tf2_eigen.hpp>
 
+#include <algorithm>
+#include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -17,13 +20,74 @@ namespace
 {
 constexpr int kThrottleMs = 5000;
 
-PointCloud::Ptr toPointCloud(const sensor_msgs::msg::PointCloud2 & msg)
+/// The finite points of `msg`; `kept` (if given) receives the index of each in `msg`.
+PointCloud::Ptr toPointCloud(
+  const sensor_msgs::msg::PointCloud2 & msg, std::vector<int> * kept = nullptr)
 {
   PointCloud::Ptr cloud(new PointCloud);
   pcl::fromROSMsg(msg, *cloud);
-  std::vector<int> unused_indices;
-  pcl::removeNaNFromPointCloud(*cloud, *cloud, unused_indices);
+  std::vector<int> indices;
+  pcl::removeNaNFromPointCloud(*cloud, *cloud, indices);
+  if (kept) {
+    *kept = std::move(indices);
+  }
   return cloud;
+}
+
+/// Times [s] after the header stamp of the points `indices` of `msg` from the field
+/// `deskew.time_field`; nullopt if the field is missing or not numeric.
+std::optional<std::vector<float>> readPointTimes(
+  const sensor_msgs::msg::PointCloud2 & msg, const std::vector<int> & indices,
+  const NodeParams::ScanDeskew & deskew)
+{
+  using sensor_msgs::msg::PointField;
+  const auto field = std::find_if(msg.fields.begin(), msg.fields.end(), [&](const PointField & f) {
+    return f.name == deskew.time_field;
+  });
+  if (field == msg.fields.end()) {
+    return std::nullopt;
+  }
+  const auto read = [&](const uint8_t * data) -> std::optional<double> {
+    const auto as = [data](auto value) {
+      std::memcpy(&value, data, sizeof(value));
+      return static_cast<double>(value);
+    };
+    switch (field->datatype) {
+      case PointField::INT8:
+        return as(int8_t{});
+      case PointField::UINT8:
+        return as(uint8_t{});
+      case PointField::INT16:
+        return as(int16_t{});
+      case PointField::UINT16:
+        return as(uint16_t{});
+      case PointField::INT32:
+        return as(int32_t{});
+      case PointField::UINT32:
+        return as(uint32_t{});
+      case PointField::FLOAT32:
+        return as(float{});
+      case PointField::FLOAT64:
+        return as(double{});
+      default:
+        return std::nullopt;
+    }
+  };
+  const double header_stamp = rclcpp::Time(msg.header.stamp).seconds();
+  std::vector<float> times;
+  times.reserve(indices.size());
+  for (const int index : indices) {
+    const auto i = static_cast<size_t>(index);
+    const uint8_t * point =
+      msg.data.data() + (i / msg.width) * msg.row_step + (i % msg.width) * msg.point_step;
+    const std::optional<double> value = read(point + field->offset);
+    if (!value) {
+      return std::nullopt;
+    }
+    const double seconds = *value * deskew.time_scale;
+    times.push_back(static_cast<float>(deskew.time_absolute ? seconds - header_stamp : seconds));
+  }
+  return times;
 }
 }  // namespace
 
@@ -287,11 +351,23 @@ void Amcl3dNode::onPointCloud(
   if (!base_from_sensor) {
     return;
   }
-  PointCloud::Ptr scan = toPointCloud(*msg);
+  std::vector<int> kept;
+  PointCloud::Ptr scan = toPointCloud(*msg, &kept);
   pcl::transformPointCloud(*scan, *scan, base_from_sensor->matrix().cast<float>());
+  std::vector<float> point_times;
+  if (!params_.node.scan_deskew.time_field.empty()) {
+    auto times = readPointTimes(*msg, kept, params_.node.scan_deskew);
+    if (!times) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), kThrottleMs, "scan without a numeric field '%s': not deskewed",
+        params_.node.scan_deskew.time_field.c_str());
+    } else {
+      point_times = std::move(*times);
+    }
+  }
 
   const LocalizerStatus status =
-    localizer_->updateWithPointCloud(sensor, *scan, fromMsg(msg->header.stamp));
+    localizer_->updateWithPointCloud(sensor, *scan, fromMsg(msg->header.stamp), point_times);
   if (status != LocalizerStatus::kOk) {
     RCLCPP_WARN_THROTTLE(
       get_logger(), *get_clock(), kThrottleMs, "scan skipped: %s", toString(status));

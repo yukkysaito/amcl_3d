@@ -163,6 +163,17 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     "Std dev used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]");
   p.use_imu = declare<bool>(
     node, "use_imu", false, "Use the IMU angular velocity instead of the odometry one");
+  p.scan_deskew.time_field = declare<std::string>(
+    node, "scan_deskew.time_field", "",
+    "Per-point time field of the scans for motion compensation (empty: disabled)");
+  p.scan_deskew.time_scale =
+    declare<double>(node, "scan_deskew.time_scale", 1e-9, "Seconds per unit of the time field");
+  if (!(p.scan_deskew.time_scale > 0.0)) {
+    throw std::invalid_argument("parameter 'scan_deskew.time_scale' must be positive");
+  }
+  p.scan_deskew.time_absolute = declare<bool>(
+    node, "scan_deskew.time_absolute", false,
+    "The time field holds absolute times, not times after the header stamp");
 
   const PointCloudLikelihoodParams likelihood_defaults;
   auto & likelihood = p.point_cloud_likelihood;

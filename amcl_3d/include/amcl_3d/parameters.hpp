@@ -36,6 +36,16 @@ struct NodeParams
   /// LiDAR scans (sensor_msgs/PointCloud2), each a sensor of its own fused at its own stamps with
   /// LocalizerParams::point_cloud_sensor's settings; the first is that sensor.
   std::vector<std::string> point_cloud_topics;
+  /// Motion compensation of the scans from a per-point time field (Localizer::
+  /// updateWithPointCloud()). Drivers differ: e.g. nebula "time_stamp" (uint32 ns after the
+  /// header stamp), Ouster "t" (uint32 ns after it), Velodyne "time" (float32 s after it), some
+  /// "timestamp" (float64 s, absolute).
+  struct ScanDeskew
+  {
+    std::string time_field;  // empty: disabled
+    double time_scale;       // seconds per unit of the field
+    bool time_absolute;      // the field holds absolute times, not times after the header stamp
+  } scan_deskew;
 
   /// Scan likelihood and the map representation it is built on.
   PointCloudLikelihoodParams point_cloud_likelihood;
