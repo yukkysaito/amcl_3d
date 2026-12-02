@@ -22,6 +22,9 @@
 // Options (defaults: the node configuration with the vehicle preset, amcl_3d/config/
 // amcl_3d.param.yaml and vehicle.param.yaml):
 // odometry=gyro_odometer|wheel_imu|wheel
+// linear=odometry|estimate angular=odometry|estimate velocity_window=<s> (the twist from the
+//   estimates, a constant velocity model: odometry=wheel_imu linear=estimate is an IMU alone,
+//   linear=estimate angular=estimate no odometry at all)
 // update=tsmc|importance kernel=rwm|gn cess=<r> max_stages=<n> mcmc_steps=<n>
 // particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> resolution=<m> device=cpu|cuda
 // motion=twist|vehicle
@@ -67,6 +70,7 @@
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
+#include "amcl_3d_core/velocity_estimator.hpp"
 #include "autoware_dataset.hpp"
 #include "statistics.hpp"
 
@@ -108,6 +112,9 @@ struct Config
   double init_stddev = 0.7;
   double init_yaw_stddev = 0.1;
   bool bias = true;
+  std::string linear = "odometry";
+  std::string angular = "odometry";
+  double velocity_window = 0.3;
   double bias_time_constant = LocalizerParams::AngularVelocityBias{}.time_constant;
   double bias_roll_pitch = LocalizerParams::AngularVelocityBias{}.max_bias.x();
   double kidnap = -1.0;
@@ -199,6 +206,9 @@ Config parseConfig(int argc, char ** argv)
   take("init_stddev", c.init_stddev);
   take("init_yaw_stddev", c.init_yaw_stddev);
   take("bias", c.bias);
+  take("linear", c.linear);
+  take("angular", c.angular);
+  take("velocity_window", c.velocity_window);
   take("bias_time_constant", c.bias_time_constant);
   take("bias_roll_pitch", c.bias_roll_pitch);
   take("kidnap", c.kidnap);
@@ -222,6 +232,11 @@ Config parseConfig(int argc, char ** argv)
   take("duration", c.duration);
   take("map_margin", c.map_margin);
   take("output", c.output);
+  for (const std::string * source : {&c.linear, &c.angular}) {
+    if (*source != "odometry" && *source != "estimate") {
+      throw std::invalid_argument("linear and angular must be odometry or estimate: " + *source);
+    }
+  }
   if (!options.empty()) {
     throw std::invalid_argument("unknown option: " + options.begin()->first);
   }
@@ -351,6 +366,11 @@ int main(int argc, char ** argv)
   if (use_gnss && dataset.gnss.empty()) {
     throw std::runtime_error("no GNSS (gnss_*.csv) in " + dataset.directory);
   }
+  const bool linear_from_estimate = config.linear == "estimate";
+  const bool angular_from_estimate = config.angular == "estimate";
+  if (linear_from_estimate && angular_from_estimate) {
+    dataset.twists.clear();  // the estimates' twist is added at each scan
+  }
   for (auto & [stamp, twist] : dataset.twists) {
     twist.linear *= config.speed_scale;
     twist.angular.z() += config.yaw_rate_bias;
@@ -434,13 +454,22 @@ int main(int argc, char ** argv)
     dataset.gnss.begin(), dataset.gnss.end(), stamps.front(),
     [](int64_t stamp, const auto & entry) { return stamp < entry.first; });
   size_t gnss_num = 0, gnss_heading_num = 0;
+  VelocityEstimator velocity_estimator(config.velocity_window);
   const auto run_start = std::chrono::steady_clock::now();
   for (size_t k = 1; k < stamps.size(); ++k) {
     const int64_t stamp = stamps[k];
     // a raw scan arrives after its sweep: the odometry of the sweep is there by then
     const int64_t twist_lookahead = raw_scans ? kRawSweepLatencyNs : 0;
     for (; twist != dataset.twists.end() && twist->first <= stamp + twist_lookahead; ++twist) {
-      localizer.addTwist(twist->second, Time{twist->first});
+      Twist measured = twist->second;
+      const Twist estimated = velocity_estimator.twist();
+      if (linear_from_estimate) {
+        measured.linear = estimated.linear;
+      }
+      if (angular_from_estimate) {
+        measured.angular = estimated.angular;
+      }
+      localizer.addTwist(measured, Time{twist->first});
       if (
         static_cast<double>(twist->first - stamps.front()) * 1e-9 >= kWarmup &&
         dataset.ground_truth.covers(twist->first)) {
@@ -509,6 +538,12 @@ int main(int argc, char ** argv)
       continue;
     }
     const Pose estimate = localizer.estimate().pose;
+    if (linear_from_estimate || angular_from_estimate) {
+      velocity_estimator.add(Time{stamp}, estimate);
+      if (linear_from_estimate && angular_from_estimate) {
+        localizer.addTwist(velocity_estimator.twist(), Time{stamp});
+      }
+    }
     const Pose truth = dataset.ground_truth.at(stamp);
     const Vector6d error = errorOf(estimate, truth);
     if (in_gap) {

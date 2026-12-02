@@ -8,7 +8,16 @@
     # map: load a PCD file at startup, or leave empty to subscribe to the "map" topic
     map_pcd_file: ""
 
-    use_imu: false  # take the angular velocity from the "imu" topic instead of the odometry
+    # Where the twist of the prediction comes from:
+    #   linear:  odometry | estimate
+    #   angular: odometry | imu (the "imu" topic) | estimate
+    # estimate: a constant velocity model, the motion of the estimates over the last `window`
+    # seconds, for a platform without odometry (or without a gyro). The default motion noise
+    # below covers its error (not vehicle.param.yaml's); without scans it drifts within seconds.
+    velocity_source:
+      linear: odometry
+      angular: odometry
+      window: 0.3  # [s] longer averages out the estimate's jitter, shorter follows accelerations
     # LiDAR scans (sensor_msgs/PointCloud2), any frame with a TF to the base frame. Several LiDARs
     # need no merging: each is fused at its own stamps and watched for recovery on its own, with
     # the scan settings below.

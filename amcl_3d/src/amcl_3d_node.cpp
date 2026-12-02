@@ -95,6 +95,7 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
 : Node("amcl_3d", options),
   params_(declareParams(*this)),
   localizer_(std::make_unique<Localizer>(params_.localizer)),
+  velocity_estimator_(params_.node.velocity_source.window),
   tf_buffer_(get_clock()),
   tf_listener_(tf_buffer_),
   tf_broadcaster_(*this)
@@ -121,10 +122,14 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   }
   initial_pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
     "~/input/initialpose", rclcpp::QoS(1), std::bind(&Amcl3dNode::onInitialPose, this, _1));
-  odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-    "~/input/odom", rclcpp::SensorDataQoS().keep_last(100),
-    std::bind(&Amcl3dNode::onOdometry, this, _1));
-  if (params_.node.use_imu) {
+  using VelocitySource = NodeParams::VelocitySource;
+  const VelocitySource & velocity_source = params_.node.velocity_source;
+  if (velocity_source.usesOdometry()) {
+    odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+      "~/input/odom", rclcpp::SensorDataQoS().keep_last(100),
+      std::bind(&Amcl3dNode::onOdometry, this, _1));
+  }
+  if (velocity_source.angular == VelocitySource::Angular::kImu) {
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
       "~/input/imu", rclcpp::SensorDataQoS().keep_last(100),
       std::bind(&Amcl3dNode::onImu, this, _1));
@@ -221,6 +226,7 @@ void Amcl3dNode::onInitialPose(
   }
   try {
     localizer_->initialize(initial_pose, Time{stamp.nanoseconds()});
+    resetVelocity();
   } catch (const std::invalid_argument & e) {
     RCLCPP_ERROR(get_logger(), "initial pose rejected: %s", e.what());
     return;
@@ -248,6 +254,7 @@ void Amcl3dNode::onGlobalLocalization(
   localizer_->initialize(
     [this](RandomGenerator & rng) { return global_sampler_->sample(rng); },
     params_.node.global_localization.particle_num, Time{stamp.nanoseconds()});
+  resetVelocity();
   reported_expansion_resets_ = 0;
   reported_sensor_resets_ = 0;
   if (params_.localizer.resampling.type != ResamplerType::kKld) {
@@ -303,17 +310,28 @@ void Amcl3dNode::onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr & msg)
       "odometry child_frame_id '%s' differs from base_frame_id '%s'", msg->child_frame_id.c_str(),
       params_.node.base_frame_id.c_str());
   }
-  const Twist twist = fromMsg(msg->twist.twist);
-  if (params_.node.use_imu) {
+  using VelocitySource = NodeParams::VelocitySource;
+  const VelocitySource & source = params_.node.velocity_source;
+  Twist twist = fromMsg(msg->twist.twist);
+  if (source.angular == VelocitySource::Angular::kImu) {
     odom_linear_velocity_ = twist.linear;  // combined with the angular velocity in onImu()
     return;
+  }
+  const Twist estimated = velocity_estimator_.twist();
+  if (source.linear == VelocitySource::Linear::kEstimate) {
+    twist.linear = estimated.linear;
+  }
+  if (source.angular == VelocitySource::Angular::kEstimate) {
+    twist.angular = estimated.angular;
   }
   addTwist(twist, msg->header.stamp);
 }
 
 void Amcl3dNode::onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg)
 {
-  if (!odom_linear_velocity_) {
+  const bool linear_from_odometry =
+    params_.node.velocity_source.linear == NodeParams::VelocitySource::Linear::kOdometry;
+  if (linear_from_odometry && !odom_linear_velocity_) {
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), kThrottleMs, "waiting for odometry");
     return;
   }
@@ -326,7 +344,7 @@ void Amcl3dNode::onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg)
     base_from_imu_ = Eigen::Quaterniond(transform->rotation());
   }
   Twist twist;
-  twist.linear = *odom_linear_velocity_;
+  twist.linear = linear_from_odometry ? *odom_linear_velocity_ : velocity_estimator_.twist().linear;
   twist.angular =
     *base_from_imu_ *
     Eigen::Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
@@ -351,6 +369,7 @@ void Amcl3dNode::onPointCloud(
       get_logger(), "time jumped back by %.1f s, restarting at the estimate",
       localizer_->stamp().seconds() - stamp.seconds());
     localizer_->initialize(estimate, fromMsg(msg->header.stamp));
+    resetVelocity();
   }
   const auto base_from_sensor =
     lookupTransform(params_.node.base_frame_id, msg->header.frame_id, stamp);
@@ -388,6 +407,7 @@ void Amcl3dNode::onPointCloud(
   }
   // A delayed scan updates the past and replays the newer measurements: the estimate is the one at
   // the newest measurement.
+  onEstimated();
   publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
 }
 
@@ -437,9 +457,28 @@ void Amcl3dNode::onPose(
   // a delayed pose updates the past: the newest estimate was already published. At the newest
   // stamp, e.g. a second pose input of the same message, the estimate changed: publish it.
   if (newest) {
+    onEstimated();
     publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
   }
 }
+
+void Amcl3dNode::onEstimated()
+{
+  using VelocitySource = NodeParams::VelocitySource;
+  const VelocitySource & source = params_.node.velocity_source;
+  if (!source.usesEstimate()) {
+    return;
+  }
+  velocity_estimator_.add(localizer_->stamp(), localizer_->estimate().pose);
+  if (
+    source.linear == VelocitySource::Linear::kEstimate &&
+    source.angular == VelocitySource::Angular::kEstimate) {
+    // no odometry or IMU adds the twists: valid from this measurement on
+    localizer_->addTwist(velocity_estimator_.twist(), localizer_->stamp());
+  }
+}
+
+void Amcl3dNode::resetVelocity() { velocity_estimator_.reset(); }
 
 void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
 {

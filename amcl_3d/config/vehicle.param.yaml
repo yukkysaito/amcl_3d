@@ -11,9 +11,9 @@
       # estimate around. The angular bias term absorbs the error of a vehicle's own heading rate
       # (0.002 diverged with it: its error changes by ~0.01 rad/s within a minute, which
       # angular_velocity_bias cannot follow) at the cost of some jitter. With a 3-axis gyro
-      # (use_imu) and angular_velocity_bias enabled, 0.002 follows the body's roll and pitch
-      # vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw jitter
-      # 0.038 -> 0.021 deg, at the same position error.
+      # (velocity_source.angular: imu) and angular_velocity_bias enabled, 0.002 follows the
+      # body's roll and pitch vibrations better: their fast error 0.052 -> 0.033 deg (roll), yaw
+      # jitter 0.038 -> 0.021 deg, at the same position error.
       twist:
         linear_noise_scale: 0.01   # [1/sqrt(s)]
         linear_noise_bias: 0.01    # [m/s*sqrt(s)]

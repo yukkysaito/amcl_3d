@@ -21,6 +21,7 @@
 #include "amcl_3d/parameters.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
+#include "amcl_3d_core/velocity_estimator.hpp"
 
 namespace amcl_3d
 {
@@ -29,8 +30,8 @@ namespace amcl_3d
 /// Subscriptions:
 ///   ~/input/map         (sensor_msgs/PointCloud2, transient local) map points
 ///   ~/input/initialpose (geometry_msgs/PoseWithCovarianceStamped)  (re)initializes the particles
-///   ~/input/odom        (nav_msgs/Odometry)                        twist used for prediction
-///   ~/input/imu         (sensor_msgs/Imu)                          angular velocity, if use_imu
+///   ~/input/odom        (nav_msgs/Odometry)    twist used for prediction (see velocity_source)
+///   ~/input/imu         (sensor_msgs/Imu)      angular velocity, if velocity_source.angular: imu
 ///   point_cloud_topics  (sensor_msgs/PointCloud2)                  LiDAR scans used for correction,
 ///                       ~/input/points by default, one sensor per topic
 ///   pose_inputs.<name>.topic (geometry_msgs/PoseWithCovarianceStamped) absolute poses of the
@@ -71,6 +72,11 @@ private:
   bool isAhead(const rclcpp::Time & stamp);
   /// After a measurement: the pose (unless publish_on_twist) and the particles.
   void publishEstimate(const rclcpp::Time & stamp);
+  /// After a measurement at the newest stamp: feeds the velocity estimator and, if neither the
+  /// odometry nor the IMU drives the prediction, adds its twist.
+  void onEstimated();
+  /// After (re)initialization.
+  void resetVelocity();
   void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
   void publishMapToOdom(const rclcpp::Time & stamp, const Pose & base_in_map);
 
@@ -84,7 +90,8 @@ private:
   std::unique_ptr<GroundPoseSampler> global_sampler_;
 
   std::optional<Eigen::Vector3d> odom_linear_velocity_;  // latest, used with the IMU
-  std::optional<Eigen::Quaterniond> base_from_imu_;      // static, looked up once
+  VelocityEstimator velocity_estimator_;
+  std::optional<Eigen::Quaterniond> base_from_imu_;  // static, looked up once
   size_t reported_expansion_resets_ = 0;
   size_t reported_sensor_resets_ = 0;
 

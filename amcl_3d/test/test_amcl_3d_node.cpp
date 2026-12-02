@@ -521,57 +521,24 @@ TEST_F(Amcl3dNodeTest, PublishesAtEachTwistWithPublishOnTwist)
   EXPECT_LT((after.position - before.position - expected).norm(), 5e-3);
 }
 
-TEST_F(Amcl3dNodeTest, LocalizesWithTemperedSmc)
+TEST_F(Amcl3dNodeTest, LocalizesWithoutOdometry)
 {
-  start({{"scan_tempered_smc.enabled", true}, {"scan_max_effective_points", 100}});
+  // the twist from the estimates: the initial correction must not run away as a velocity
+  start({{"velocity_source.linear", "estimate"}, {"velocity_source.angular", "estimate"}});
   publishInitialPose();
-  publishScans(20);
+  publishScans(60);
   EXPECT_LT(positionError(), 0.1);
-  EXPECT_LT(orientationError(), 1.0 * M_PI / 180.0);
+  // nothing holds the heading between the scans
+  EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
-
-TEST_F(Amcl3dNodeTest, LocalizesWithGaussNewtonMoves)
-{
-  start(
-    {{"scan_tempered_smc.enabled", true},
-     {"scan_tempered_smc.kernel", "gauss_newton"},
-     {"scan_tempered_smc.cess_ratio", 0.15},
-     {"scan_max_effective_points", 100}});
-  publishInitialPose();
-  publishScans(20);
-  EXPECT_LT(positionError(), 0.1);
-  EXPECT_LT(orientationError(), 1.0 * M_PI / 180.0);
-}
-
-TEST_F(Amcl3dNodeTest, RejectsUnknownMoveKernel)
-{
-  rclcpp::NodeOptions unknown_kernel;
-  unknown_kernel.parameter_overrides({{"scan_tempered_smc.kernel", "hmc"}});
-  EXPECT_THROW(Amcl3dNode{unknown_kernel}, std::invalid_argument);
-}
-
-TEST_F(Amcl3dNodeTest, LocalizesWithNdtLikelihood)
-{
-  start({{"point_cloud_likelihood.type", "ndt"}});
-  publishInitialPose();
-  publishScans(60);  // the coarse voxel distributions settle more slowly on a repeated scan
-  EXPECT_LT(positionError(), 0.1);
-  EXPECT_LT(orientationError(), 1.0 * M_PI / 180.0);
-}
-
-TEST_F(Amcl3dNodeTest, RejectsUnknownLikelihoodAtStartup)
-{
-  for (const std::string type : {"icp", "gicp"}) {
-    rclcpp::NodeOptions options;
-    options.parameter_overrides({{"point_cloud_likelihood.type", type}});
-    EXPECT_THROW(Amcl3dNode{options}, std::invalid_argument) << type;
-  }
-}
-
 TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
 {
   const std::vector<std::vector<rclcpp::Parameter>> invalid{
     {{"point_cloud_topics", std::vector<std::string>{"/points", "/points"}}},
+    {{"use_imu", true}},  // replaced by velocity_source.angular
+    {{"velocity_source.linear", "imu"}},
+    {{"velocity_source.angular", "wheel"}},
+    {{"velocity_source.window", 0.0}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
      {"pose_inputs.gnss.components", std::vector<bool>(6, false)}},

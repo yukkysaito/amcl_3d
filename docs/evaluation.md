@@ -187,6 +187,33 @@ errors).
   by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
   top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
+### Without odometry
+
+`velocity_source` takes the twist of the prediction from the estimates instead (`linear` and / or
+`angular: estimate`): the motion of the estimate over the last `window` seconds
+(`VelocityEstimator`), a constant velocity model. `odometry=wheel_imu linear=estimate` is an IMU
+alone, `linear=estimate angular=estimate` no motion sensor at all (seed 1; seeds 2 and 3 within
+0.003 m):
+
+| twist | motion noise | RMSE [m] | p95 [m] | max [m] | update [ms] |
+|---|---|---|---|---|---|
+| odometry (wheel speed and gyro) | vehicle preset | 0.065 | 0.121 | 0.196 | 3.1 |
+| odometry (wheel speed and gyro) | default | 0.104 | 0.196 | 0.389 | 8.2 |
+| IMU, linear velocity from the estimates | vehicle preset, linear bias 0.1 | 0.096 | 0.171 | 0.328 | 6.2 |
+| IMU, linear velocity from the estimates | default | 0.113 | 0.206 | 0.385 | 8.4 |
+| all from the estimates | default | 0.115 | 0.210 | 0.429 | 8.4 |
+| all from the estimates | vehicle preset | diverged | | | |
+
+- The default motion noise (sized for odometry with a few % of error) covers the constant velocity
+  model: without any motion sensor the error is that of the default noise with the real odometry.
+  The vehicle preset trusts the twist far too much for it: the filter diverged (also with a linear
+  noise bias of 0.05).
+- `window`: 0.1 s (one scan) takes the estimate's jitter for velocity (0.24 m without motion
+  sensor, noise bias 0.1), 0.3 s is best (0.18 m), 0.5 s no better.
+- The angular velocity bias estimate makes no difference (0.115 with it, 0.117 m without).
+- Without scans, nothing corrects the velocity: 5 s without scans ended 9.7 m off (recovered when
+  the scans came back).
+
 ### Output at the odometry rate
 
 `publish_on_twist` publishes, at each twist, the estimate of the newest scan extrapolated with the
