@@ -6,6 +6,7 @@
 
 #include <Eigen/Geometry>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <future>
 #include <geometry_msgs/msg/pose_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "amcl_3d/map_tiles.hpp"
 #include "amcl_3d/parameters.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
@@ -29,7 +31,8 @@ namespace amcl_3d
 /// ROS 2 interface of the 3D Monte Carlo localization.
 ///
 /// Subscriptions:
-///   ~/input/map         (sensor_msgs/PointCloud2, transient local) map points
+///   ~/input/map         (sensor_msgs/PointCloud2, transient local) map points, unless
+///                       map_pcd_file or map_tiles.directory is set
 ///   ~/input/initialpose (geometry_msgs/PoseWithCovarianceStamped)  (re)initializes the particles
 ///   ~/input/odom        (nav_msgs/Odometry)    twist used for prediction (see velocity_source)
 ///   ~/input/imu         (sensor_msgs/Imu)      angular velocity, if velocity_source.angular: imu
@@ -67,9 +70,22 @@ private:
     const std_srvs::srv::Trigger::Request::SharedPtr request,
     std_srvs::srv::Trigger::Response::SharedPtr response);
 
-  /// Builds everything derived from the map: the measurement map and the global localization
-  /// sampler.
-  void setMap(const PointCloud::Ptr & map);
+  /// Everything derived from the map: the scan likelihood and the global localization sampler.
+  struct MapBuild
+  {
+    std::shared_ptr<const PointCloudLikelihood> likelihood;
+    std::unique_ptr<GroundPoseSampler> sampler;
+    size_t point_num = 0;
+  };
+  /// On any thread. Throws std::exception for an unusable map.
+  static MapBuild buildMap(const PointCloud::Ptr & map, const NodeParams & params);
+  void setMap(MapBuild build);
+  /// buildMap() and setMap(), logging an unusable map.
+  void setMapPoints(const PointCloud::Ptr & map);
+  /// map_tiles: swaps in a finished load, and starts loading the tiles around the estimate once
+  /// it is update_distance from the center of the loaded ones (or the filter was initialized
+  /// elsewhere). The previous map stays in use while the next one is built.
+  void updateMapTiles();
   void addTwist(const Twist & twist, const builtin_interfaces::msg::Time & stamp);
   /// Whether `stamp` is more than max_stamp_lead ahead of the node clock (warns if so).
   bool isAhead(const rclcpp::Time & stamp);
@@ -78,7 +94,8 @@ private:
   /// After a measurement at the newest stamp: feeds the velocity estimator and, if neither the
   /// odometry nor the IMU drives the prediction, adds its twist.
   void onEstimated();
-  /// After (re)initialization: forgets what referred to the previous particles.
+  /// After (re)initialization: forgets what referred to the previous particles (and, with
+  /// map_tiles, loads the tiles around the new estimate).
   void onInitialized();
   void publishDiagnostics();
   void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
@@ -92,6 +109,10 @@ private:
   Amcl3dParams params_;
   std::unique_ptr<Localizer> localizer_;
   std::unique_ptr<GroundPoseSampler> global_sampler_;
+  std::unique_ptr<MapTiles> map_tiles_;
+  std::optional<Eigen::Vector2d> map_center_;  // of the loaded tiles
+  std::future<MapBuild> map_load_;             // being built, around map_load_center_
+  Eigen::Vector2d map_load_center_ = Eigen::Vector2d::Zero();
 
   std::optional<Eigen::Vector3d> odom_linear_velocity_;  // latest, used with the IMU
   VelocityEstimator velocity_estimator_;
@@ -119,6 +140,7 @@ private:
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr global_localization_srv_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
+  rclcpp::TimerBase::SharedPtr map_tiles_timer_;
 };
 
 }  // namespace amcl_3d

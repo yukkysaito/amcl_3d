@@ -7,6 +7,19 @@
 
     # map: load a PCD file at startup, or leave empty to subscribe to the "map" topic
     map_pcd_file: ""
+    # ... or a map split into PCD tiles (in the global frame) of which only those within
+    # load_radius of the estimate are loaded, again in the background (the previous map in use
+    # meanwhile) whenever the estimate is update_distance from the last center: a large map need
+    # not fit in memory (the distance field takes ~0.3 MB per meter of route). load_radius should
+    # exceed update_distance by the LiDAR range. The tile bounds come from `metadata` ("<file>:
+    # [min x, min y]" per tile with x_resolution, y_resolution, e.g. Autoware's
+    # pointcloud_map_metadata.yaml), or are read from every tile at startup. Global localization
+    # then covers the loaded tiles only.
+    map_tiles:
+      directory: ""
+      metadata: ""
+      load_radius: 150.0     # [m]
+      update_distance: 50.0  # [m]
 
     # Where the twist of the prediction comes from:
     #   linear:  odometry | estimate

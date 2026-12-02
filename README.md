@@ -53,7 +53,7 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 
 | topic | type | |
 |---|---|---|
-| `~/input/map` | `sensor_msgs/PointCloud2` (transient local) | map points (or set `map_pcd_file`) |
+| `~/input/map` | `sensor_msgs/PointCloud2` (transient local) | map points (or set `map_pcd_file`, or `map_tiles.directory` for a map in PCD tiles loaded around the estimate) |
 | `~/input/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | (re)initializes the particles |
 | `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction (unless `velocity_source` takes neither part from it) |
 | `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `velocity_source.angular: imu` |
@@ -271,7 +271,8 @@ attitude_reference.py <dataset_dir> trajectory.csv
 ## Limitations
 
 - Memory of the distance field grows with the mapped area (~0.3 MB per meter of route at 0.2 m);
-  very large maps need `ndt` (~0.03 MB per meter) or tiling (not implemented).
+  very large maps need `ndt` (~0.03 MB per meter) or `map_tiles` (loaded around the estimate;
+  global localization then covers the loaded tiles only).
 - With KLD sampling the particle count shrinks to `min_particle_num`, which costs accuracy
   ([evaluation](docs/evaluation.md)); raise it if accuracy matters more than computation.
 - Global localization assumes a ground vehicle (single ground level) and can lock onto a wrong
@@ -283,7 +284,7 @@ attitude_reference.py <dataset_dir> trajectory.csv
 
 - Prediction, resampling and estimation on the GPU, to keep particles resident there (the CPU
   side dominates beyond ~50000 particles)
-- Map tiling for large areas; evaluation on more datasets (map changes, other sensors)
+- Evaluation on more datasets (other platforms and sensors)
 
 ## References
 

@@ -19,6 +19,14 @@ struct NodeParams
   std::string base_frame_id;
   /// Map loaded at startup. Empty: wait for the map topic.
   std::string map_pcd_file;
+  /// A map split into PCD tiles, loaded around the estimate (MapTiles); `directory` empty: off.
+  struct MapTiles
+  {
+    std::string directory;
+    std::string metadata;    // tile bounds file, empty: read from the tiles at startup
+    double load_radius;      // [m] tiles within this of the estimate are loaded
+    double update_distance;  // [m] reloaded once the estimate is this far from the last center
+  } map_tiles;
   /// Future dating of the published map->odom transform [s].
   double transform_tolerance;
   /// How long to wait for a transform [s].
