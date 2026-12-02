@@ -203,7 +203,7 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     throw std::invalid_argument("parameter 'diagnostics.period' must not be negative");
   }
   p.diagnostics.min_scan_likelihood = declare<double>(
-    node, "diagnostics.min_scan_likelihood", 0.001,
+    node, "diagnostics.min_scan_likelihood", 1e-4,
     "ERROR when the best per-point likelihood of poor_scan_num scans in a row is below this");
   p.diagnostics.poor_scan_num =
     declareCount(node, "diagnostics.poor_scan_num", 5, "Poor scans in a row that make an ERROR");

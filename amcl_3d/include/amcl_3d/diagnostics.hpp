@@ -19,8 +19,10 @@ public:
   {
     /// ERROR when the best particle's per-point likelihood of this many scans in a row is below
     /// min_scan_likelihood: the scans no longer fit the map where the particles are (lost, or
-    /// the map changed). The position std dev cannot tell this: a lost filter can be confident.
-    double min_scan_likelihood = 0.001;
+    /// most of the map changed). The likelihood is a geometric mean over the points: with the
+    /// default likelihood field (sigma 0.2 m, 1 m cutoff) 1e-4 means about 70 % of the points
+    /// far from the map. The position std dev cannot tell this: a lost filter can be confident.
+    double min_scan_likelihood = 1e-4;
     size_t poor_scan_num = 5;
     /// WARN when no scan updated the filter for this long: it only predicts.
     double max_scan_age = 1.0;

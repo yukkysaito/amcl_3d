@@ -48,14 +48,16 @@
     publish_particles: true
     # Health on /diagnostics (diagnostic_msgs/DiagnosticArray), one status with the values below
     # and the age of every input. ERROR: no map, not initialized, or the best particle's per-point
-    # scan likelihood below min_scan_likelihood for poor_scan_num scans in a row (lost, or the
-    # map changed; on the Autoware rosbag normal scans stayed above 0.0035 in 99 %, lost ones
-    # below 0.0001). WARN: no scan for max_scan_age, or a horizontal std dev above
-    # max_position_stddev. The std dev alone cannot detect a failure: a lost filter can be
-    # confident.
+    # scan likelihood below min_scan_likelihood for poor_scan_num scans in a row: lost, or most
+    # of the map changed (a geometric mean over the points; 1e-4 is about 70 % of the points far
+    # from the map with the default likelihood field). On the Autoware rosbag lost scans were
+    # below 1e-4, and with 70 % of the structures removed from the map no more than 3 in a row
+    # (still localized; 0.001 fired there at 50 %). WARN: no scan for max_scan_age, or a
+    # horizontal std dev above max_position_stddev. The std dev cannot detect a failure: a lost
+    # filter can be confident.
     diagnostics:
       period: 1.0                 # [s], 0: disabled
-      min_scan_likelihood: 0.001
+      min_scan_likelihood: 1.0e-4
       poor_scan_num: 5
       max_scan_age: 1.0           # [s]
       max_position_stddev: 1.0    # [m]
