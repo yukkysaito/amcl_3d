@@ -63,6 +63,7 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 | `~/output/pose_with_covariance` | `geometry_msgs/PoseWithCovarianceStamped` | estimate with the covariance of the particles |
 | `~/debug/particles` | `geometry_msgs/PoseArray` | at each measurement |
 | `tf` (out) | | `map` -> `odom`, with the pose |
+| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | health: ERROR when not initialized or the scans stop fitting the map, WARN when scans stop or the position is uncertain, with the values behind it (`diagnostics.*`) |
 
 The launch file remaps the inputs (`input_*` arguments).
 

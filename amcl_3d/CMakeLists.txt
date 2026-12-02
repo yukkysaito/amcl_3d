@@ -11,6 +11,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(amcl_3d_core REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
@@ -24,6 +25,7 @@ find_package(tf2_ros REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common filters io)
 
 set(DEPENDENCIES
+  diagnostic_msgs
   geometry_msgs
   nav_msgs
   pcl_conversions
@@ -39,6 +41,7 @@ set(DEPENDENCIES
 add_library(${PROJECT_NAME}_component SHARED
   src/amcl_3d_node.cpp
   src/conversions.cpp
+  src/diagnostics.cpp
   src/parameters.cpp
 )
 target_compile_options(${PROJECT_NAME}_component PRIVATE -Wall -Wextra -Wpedantic)
@@ -66,6 +69,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_${PROJECT_NAME} test/test_amcl_3d_node.cpp TIMEOUT 120)
   target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME}_component)
+  ament_add_gtest(test_diagnostics test/test_diagnostics.cpp)
+  target_link_libraries(test_diagnostics ${PROJECT_NAME}_component)
 endif()
 
 ament_package()

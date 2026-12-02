@@ -197,6 +197,25 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   if (!(p.velocity_source.window > 0.0)) {
     throw std::invalid_argument("parameter 'velocity_source.window' must be positive");
   }
+  p.diagnostics_period = declare<double>(
+    node, "diagnostics.period", 1.0, "Period of the health status on /diagnostics [s] (0: none)");
+  if (!(p.diagnostics_period >= 0.0)) {
+    throw std::invalid_argument("parameter 'diagnostics.period' must not be negative");
+  }
+  p.diagnostics.min_scan_likelihood = declare<double>(
+    node, "diagnostics.min_scan_likelihood", 1e-4,
+    "ERROR when the best per-point likelihood of poor_scan_num scans in a row is below this");
+  p.diagnostics.poor_scan_num =
+    declareCount(node, "diagnostics.poor_scan_num", 5, "Poor scans in a row that make an ERROR");
+  if (p.diagnostics.poor_scan_num == 0) {
+    throw std::invalid_argument("parameter 'diagnostics.poor_scan_num' must be positive");
+  }
+  p.diagnostics.max_scan_age = declare<double>(
+    node, "diagnostics.max_scan_age", 1.0,
+    "WARN when no scan updated the filter for this long [s]");
+  p.diagnostics.max_position_stddev = declare<double>(
+    node, "diagnostics.max_position_stddev", 1.0,
+    "WARN when the horizontal position std dev exceeds this [m]");
   p.scan_deskew.time_field = declare<std::string>(
     node, "scan_deskew.time_field", "",
     "Per-point time field of the scans for motion compensation (empty: disabled)");

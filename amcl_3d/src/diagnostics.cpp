@@ -1,0 +1,115 @@
+#include "amcl_3d/diagnostics.hpp"
+
+#include <Eigen/Eigenvalues>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+namespace amcl_3d
+{
+namespace
+{
+using diagnostic_msgs::msg::DiagnosticStatus;
+
+std::string format(double value, const char * format = "%.3f")
+{
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), format, value);
+  return buffer;
+}
+
+diagnostic_msgs::msg::KeyValue keyValue(const std::string & key, const std::string & value)
+{
+  diagnostic_msgs::msg::KeyValue kv;
+  kv.key = key;
+  kv.value = value;
+  return kv;
+}
+}  // namespace
+
+void LocalizationDiagnostics::onScan(double likelihood, double now)
+{
+  last_scan_time_ = now;
+  last_scan_likelihood_ = likelihood;
+  poor_scans_in_row_ = likelihood < params_.min_scan_likelihood ? poor_scans_in_row_ + 1 : 0;
+}
+
+void LocalizationDiagnostics::reset()
+{
+  last_scan_time_.reset();
+  last_scan_likelihood_ = 0.0;
+  poor_scans_in_row_ = 0;
+}
+
+DiagnosticStatus LocalizationDiagnostics::status(
+  const Localizer & localizer, bool has_map, double now) const
+{
+  DiagnosticStatus status;
+  status.name = "localization";
+  for (const auto & [name, time] : input_times_) {
+    status.values.push_back(keyValue(name + " age [s]", format(now - time)));
+  }
+  if (!has_map) {
+    status.level = DiagnosticStatus::ERROR;
+    status.message = "no map";
+    return status;
+  }
+  if (!localizer.isInitialized()) {
+    status.level = DiagnosticStatus::ERROR;
+    status.message = "not initialized (waiting for the initial pose)";
+    return status;
+  }
+
+  const PoseWithCovariance estimate = localizer.estimate();
+  const Eigen::Matrix2d horizontal = estimate.covariance.topLeftCorner<2, 2>();
+  const double position_stddev = std::sqrt(std::max(
+    0.0, Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>(horizontal).eigenvalues().maxCoeff()));
+  const double yaw_stddev = std::sqrt(std::max(0.0, estimate.covariance(5, 5)));
+  const double particle_num = static_cast<double>(localizer.particles().size());
+
+  std::vector<std::string> problems;
+  status.level = DiagnosticStatus::OK;
+  const auto raise = [&](unsigned char level, const std::string & problem) {
+    status.level = std::max(status.level, level);
+    problems.push_back(problem);
+  };
+  if (poor_scans_in_row_ >= params_.poor_scan_num) {
+    raise(DiagnosticStatus::ERROR, "scans do not fit the map");
+  }
+  if (!last_scan_time_) {
+    raise(DiagnosticStatus::WARN, "no scan since initialization");
+  } else if (now - *last_scan_time_ > params_.max_scan_age) {
+    raise(DiagnosticStatus::WARN, "no scan for " + format(now - *last_scan_time_, "%.1f") + " s");
+  }
+  if (position_stddev > params_.max_position_stddev) {
+    raise(DiagnosticStatus::WARN, "uncertain position");
+  }
+  for (size_t i = 0; i < problems.size(); ++i) {
+    status.message += (i > 0 ? "; " : "") + problems[i];
+  }
+  if (problems.empty()) {
+    status.message = "ok";
+  }
+
+  status.values.push_back(keyValue(
+    "scan likelihood (best particle, per point)",
+    last_scan_time_ ? format(last_scan_likelihood_, "%.5f") : "-"));
+  status.values.push_back(keyValue("poor scans in a row", std::to_string(poor_scans_in_row_)));
+  status.values.push_back(
+    keyValue("scan age [s]", last_scan_time_ ? format(now - *last_scan_time_) : "-"));
+  status.values.push_back(keyValue("position std dev [m]", format(position_stddev)));
+  status.values.push_back(keyValue("yaw std dev [deg]", format(yaw_stddev * 180.0 / M_PI)));
+  status.values.push_back(keyValue("particles", std::to_string(localizer.particles().size())));
+  status.values.push_back(keyValue(
+    "effective sample size ratio",
+    format(particle_num > 0.0 ? localizer.effectiveSampleSize() / particle_num : 0.0)));
+  status.values.push_back(
+    keyValue("expansion resets", std::to_string(localizer.expansionResetCount())));
+  status.values.push_back(keyValue("sensor resets", std::to_string(localizer.sensorResetCount())));
+  status.values.push_back(keyValue(
+    "angular velocity bias z [rad/s]", format(localizer.angularVelocityBias().z(), "%.5f")));
+  return status;
+}
+
+}  // namespace amcl_3d
