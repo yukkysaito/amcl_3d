@@ -164,8 +164,39 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   p.default_initial_pose_stddev = declareVector6(
     node, "default_initial_pose_stddev", (Vector6d() << 0.5, 0.5, 0.1, 0.02, 0.02, 0.2).finished(),
     "Std dev used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]");
-  p.use_imu = declare<bool>(
-    node, "use_imu", false, "Use the IMU angular velocity instead of the odometry one");
+  if (node.get_node_parameters_interface()->get_parameter_overrides().count("use_imu") > 0) {
+    throw std::invalid_argument(
+      "parameter 'use_imu' was replaced by 'velocity_source.angular' (use_imu: true -> imu)");
+  }
+  using VelocitySource = NodeParams::VelocitySource;
+  const std::string linear = declare<std::string>(
+    node, "velocity_source.linear", "odometry", "'odometry' or 'estimate' (constant velocity)");
+  if (linear == "odometry") {
+    p.velocity_source.linear = VelocitySource::Linear::kOdometry;
+  } else if (linear == "estimate") {
+    p.velocity_source.linear = VelocitySource::Linear::kEstimate;
+  } else {
+    throw std::invalid_argument(
+      "parameter 'velocity_source.linear' must be 'odometry' or 'estimate': " + linear);
+  }
+  const std::string angular = declare<std::string>(
+    node, "velocity_source.angular", "odometry",
+    "'odometry', 'imu' or 'estimate' (constant velocity)");
+  if (angular == "odometry") {
+    p.velocity_source.angular = VelocitySource::Angular::kOdometry;
+  } else if (angular == "imu") {
+    p.velocity_source.angular = VelocitySource::Angular::kImu;
+  } else if (angular == "estimate") {
+    p.velocity_source.angular = VelocitySource::Angular::kEstimate;
+  } else {
+    throw std::invalid_argument(
+      "parameter 'velocity_source.angular' must be 'odometry', 'imu' or 'estimate': " + angular);
+  }
+  p.velocity_source.window = declare<double>(
+    node, "velocity_source.window", 0.3, "Velocities from the estimates of this long [s]");
+  if (!(p.velocity_source.window > 0.0)) {
+    throw std::invalid_argument("parameter 'velocity_source.window' must be positive");
+  }
   p.scan_deskew.time_field = declare<std::string>(
     node, "scan_deskew.time_field", "",
     "Per-point time field of the scans for motion compensation (empty: disabled)");

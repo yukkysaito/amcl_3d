@@ -34,8 +34,31 @@ struct NodeParams
   bool publish_particles;
   /// Used when the initial pose message has no covariance: x, y, z, roll, pitch, yaw.
   Vector6d default_initial_pose_stddev;
-  /// Take the angular velocity from the IMU instead of the odometry.
-  bool use_imu;
+  /// Where the twist of the prediction comes from. `estimate`: the localizer's own estimates
+  /// (VelocityEstimator, a constant velocity model), for a platform without odometry or a gyro.
+  struct VelocitySource
+  {
+    enum class Linear
+    {
+      kOdometry,
+      kEstimate
+    } linear;
+    enum class Angular
+    {
+      kOdometry,
+      kImu,
+      kEstimate
+    } angular;
+    double window;  // [s] of the estimates the velocity is taken over
+    bool usesOdometry() const
+    {
+      return linear == Linear::kOdometry || angular == Angular::kOdometry;
+    }
+    bool usesEstimate() const
+    {
+      return linear == Linear::kEstimate || angular == Angular::kEstimate;
+    }
+  } velocity_source;
   /// LiDAR scans (sensor_msgs/PointCloud2), each a sensor of its own fused at its own stamps with
   /// LocalizerParams::point_cloud_sensor's settings; the first is that sensor.
   std::vector<std::string> point_cloud_topics;

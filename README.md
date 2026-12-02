@@ -55,8 +55,8 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 |---|---|---|
 | `~/input/map` | `sensor_msgs/PointCloud2` (transient local) | map points (or set `map_pcd_file`) |
 | `~/input/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | (re)initializes the particles |
-| `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction |
-| `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `use_imu` |
+| `~/input/odom` | `nav_msgs/Odometry` | twist in the base frame, used for prediction (unless `velocity_source` takes neither part from it) |
+| `~/input/imu` | `sensor_msgs/Imu` | angular velocity, if `velocity_source.angular: imu` |
 | `~/input/points` (`point_cloud_topics`) | `sensor_msgs/PointCloud2` | LiDAR scans, any frame with a TF to the base frame; several LiDARs as several topics, each fused at its own stamps |
 | `pose_inputs.<name>.topic` | `geometry_msgs/PoseWithCovarianceStamped` | absolute poses of the base frame (e.g. GNSS), one per pose input |
 | `~/output/pose` | `geometry_msgs/PoseStamped` | estimate in the global frame, at each measurement (or each twist, see `publish_on_twist`) |
@@ -84,7 +84,10 @@ needs about 10 times less: load the preset
 - **Several LiDARs** (`point_cloud_topics`): no merging node needed; each scan is fused at its
   own stamp, tempered and watched for recovery on its own, against the shared map
 - **Prediction**: odometry twists (optionally with IMU angular velocity) are buffered and integrated
-  on SE(3) up to each measurement stamp; white velocity noise independent of the odometry rate,
+  on SE(3) up to each measurement stamp. Without odometry (or without a gyro), `velocity_source`
+  takes the linear and / or angular velocity from the estimates (a constant velocity model): 0.096 m
+  with an IMU alone and 0.115 m with no motion sensor on the Autoware rosbag, against 0.065 m with
+  the odometry ([evaluation](docs/evaluation.md#without-odometry)); white velocity noise independent of the odometry rate,
   with
   - `twist`: generic 6-DoF motion with isotropic noise, or
   - `vehicle`: car-like motion (forward speed and yaw rate, base frame at the rear axle) with
