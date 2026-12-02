@@ -279,12 +279,18 @@ placeholder variance (1 rad^2) for all of them. It is fused as a second pose inp
 - With scans the heading changes nothing (they determine the yaw to 0.2 deg), and they recover a
   10 deg yaw error by themselves within seconds.
 - Without scans for a minute it cuts the error at the end of the gap from 1.2 m to 0.5-0.8 m,
-  though not the RMSE over the run consistently. At its true accuracy
-  (0.02 rad), however, it selects the particles so strongly, five times a second, that the
-  components no input observes (height, roll, pitch) lose their spread and wander; when the scans
-  come back the cloud is confidently off in height, and 2 of 3 runs never recovered. Inflated to
-  0.05 rad it stays stable. Over 6 min without scans the height drift (unobserved) dominates and
-  the heading does not help.
+  though not the RMSE over the run consistently. At its typical error (0.02 rad), however, the
+  run with the GNSS position broke after the scans came back in 5 of 8 seeds (position only: 0 of
+  8, no GNSS: 0 of 8): at the end of the gap the cloud was 5-10 m below with 0.7-1.6 m spread
+  (position only: 3-5 m below with 2.1-2.5 m), out of reach of the scans. This is not the
+  resampling depleting the spread (the ESS stayed near 75 % and the heading added 23 resamples in
+  the minute): the heading's error is a bias that drifts slowly (median +0.5 to +0.8 deg over each
+  30 s of the gap, -0.4 deg elsewhere), and five times a second it counts as new information.
+  The filter becomes sure of a yaw that is off, and through the particles' chance correlations
+  the pull reaches the pitch and the height, which nothing else observes then. With the reference
+  yaw as the heading at the same 0.02 rad, 0 of 8 broke; with 2000 particles, 1 of 4; at 0.05
+  rad, which covers the bias, 0 of 8. The std dev should therefore cover the bias, not the noise.
+  Over 6 min without scans the height drift (unobserved) dominates and the heading does not help.
 
 ### Raw LiDAR scans and motion compensation
 
