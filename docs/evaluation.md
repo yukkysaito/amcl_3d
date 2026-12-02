@@ -230,6 +230,61 @@ Within 0.1 s the odometry barely drifts, so the extrapolation costs no accuracy.
 the outputs follow the odometry; each scan's correction shows as one step, the same as at the scans
 (jitter 3-4 mm from one twist to the next, 12-13 mm from one scan to the next).
 
+### Covariance consistency
+
+The covariance output (of the particles, `PoseWithCovariance`) against the actual error, as the
+normalized estimation error squared per degree of freedom (1: consistent, above: overconfident),
+with the horizontal error inside the 95 % ellipse (95 % if consistent); from the evaluation's
+`output` CSV, after 10 s, seed 1:
+
+| configuration | horizontal NEES / dof (median) | inside 95 % | height | yaw |
+|---|---|---|---|---|
+| vehicle preset | 1.36 (0.60) | 89 % | 3.5 | 2.7 |
+| vehicle preset, 200 particles | 1.84 (0.77) | 85 % | 3.3 | 2.8 |
+| default motion noise | 0.33 (0.22) | 100 % | 0.58 | 1.35 |
+| default, no odometry | 0.46 (0.28) | 99 % | 0.58 | 1.39 |
+
+- With the vehicle preset the horizontal covariance is about right, slightly short in the tails.
+  Height and yaw look 1.7-1.9 times overconfident in std dev, but the reference (Autoware's NDT
+  and EKF) has errors of that size there itself (NDT jitter 11 mm, 0.03 deg); the numbers are an
+  upper bound.
+- The default motion noise makes the covariance conservative (std dev about 1.7 times the error):
+  its spread is the motion noise's, not the error's.
+- Without scans the spread grows with the prediction: 5 s at 10 m/s went from 0.1 to 0.4 m std
+  dev (vehicle preset) for an error of 0.1-0.2 m.
+- So downstream filters can take it as is with the vehicle preset; with the default noise it
+  weighs the localization low. A lost filter, however, can be confident (0.3 m std dev, 5-60 m
+  off after the GNSS heading failures below): the covariance is no failure detector (see
+  `diagnostics`).
+
+### External visual-inertial odometry
+
+The bag also has 11 cameras (2880x1860, 10 Hz, mostly 120 deg) and the 200 Hz IMU. OpenVINS
+(v2.7, GPL-3, as a separate process: only its twist enters, as odometry) was run offline on them
+with the TF extrinsics and the drivers' (nominal) intrinsics, online calibration of the
+intrinsics off:
+
+| cameras | VIO forward speed error, mean [m/s] | amcl_3d RMSE [m] | 5 s without scans, end error at ~1 m/s / at 10 m/s [m] |
+|---|---|---|---|
+| (wheel odometry) | | 0.104 | 0.10 / 0.55 |
+| (none: from the estimates) | | 0.115 | 0.84 / 1.86 |
+| front 88 deg, mono | 2.39 | 0.194 | 0.31 / 7.47 |
+| front 88 deg + 62 deg, stereo | 1.16 | 0.150 | 0.18 / 3.21 |
+| front 120 deg, mono (equidistant) | 2.09 | 0.209 | 0.69 / 10.6 |
+| front + left and right front 120 deg | 1.13-1.42 | 0.133-0.137 | 0.04-0.17 / 6.8-8.7 |
+
+(default motion noise in amcl_3d)
+
+- Up to ~3 m/s the VIO speed is within 0.1 m/s, and with the side cameras it bridged 5 s
+  without scans better than the wheels (0.04 m). At ~10 m/s every configuration overestimated the
+  speed by 10-30 %, which the scans must correct: worse than no motion sensor at all.
+- Checked and not the cause: the two front cameras' focal length ratio (1.76 matched, 1.755 from
+  the camera info), their synchronization, the IMU's lever arm (the data is rotated to base_link
+  but measured 5.2 m ahead of it: ignoring that made OpenVINS diverge) and a 2.3 deg mounting
+  pitch. Left: rolling shutter, which OpenVINS does not model, and 10 Hz at 10 m/s.
+- For this car the wheel odometry is far better. VIO is for platforms without it, slow, with
+  calibrated global shutter cameras at 20 Hz or more.
+
 ### Absolute pose input (GNSS)
 
 The vehicle's GNSS (`/sensing/gnss/pose_with_covariance`, 5 Hz, extracted as `gnss_*.csv`) fused
