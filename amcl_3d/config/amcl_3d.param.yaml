@@ -223,9 +223,10 @@
     #     topic: /sensing/gnss/pose_with_covariance
     #     components: [false, false, false, false, false, true]
     #     # the dual antenna heading: about 1 degree, but one in ten off by 5-90 degrees while
-    #     # driving, with a placeholder variance. Inflated: at 0.02 rad, five times a second, it
-    #     # depletes the spread of the components nothing observes without scans
-    #     # (docs/evaluation.md)
+    #     # driving, with a placeholder variance. Its error is a slowly drifting bias (~0.5-1
+    #     # degree), which counts again at every message: the std dev covers the bias, not the
+    #     # noise. At 0.02 rad the filter trusted a wrong yaw and, without scans, drifted in
+    #     # height and pitch beyond recovery (docs/evaluation.md)
     #     stddev_override: [0.0, 0.0, 0.0, 0.0, 0.0, 0.05]
     #     outlier_distance: 3.0
 
