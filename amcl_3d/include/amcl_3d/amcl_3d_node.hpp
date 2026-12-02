@@ -5,6 +5,7 @@
 #include <tf2_ros/transform_listener.hpp>
 
 #include <Eigen/Geometry>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <geometry_msgs/msg/pose_array.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -41,6 +42,8 @@ namespace amcl_3d
 ///   ~/output/pose_with_covariance (geometry_msgs/PoseWithCovarianceStamped)
 ///   ~/debug/particles             (geometry_msgs/PoseArray)
 ///   tf                            global_frame -> odom_frame
+///   /diagnostics                  (diagnostic_msgs/DiagnosticArray) health, see
+///                                 LocalizationDiagnostics
 /// Services:
 ///   ~/global_localization (std_srvs/Trigger)              spreads particles over the whole map
 ///
@@ -75,8 +78,9 @@ private:
   /// After a measurement at the newest stamp: feeds the velocity estimator and, if neither the
   /// odometry nor the IMU drives the prediction, adds its twist.
   void onEstimated();
-  /// After (re)initialization.
-  void resetVelocity();
+  /// After (re)initialization: forgets what referred to the previous particles.
+  void onInitialized();
+  void publishDiagnostics();
   void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
   void publishMapToOdom(const rclcpp::Time & stamp, const Pose & base_in_map);
 
@@ -94,6 +98,7 @@ private:
   std::optional<Eigen::Quaterniond> base_from_imu_;  // static, looked up once
   size_t reported_expansion_resets_ = 0;
   size_t reported_sensor_resets_ = 0;
+  LocalizationDiagnostics diagnostics_;
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
@@ -112,6 +117,8 @@ private:
     pose_with_covariance_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr particles_pub_;
   rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr global_localization_srv_;
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
+  rclcpp::TimerBase::SharedPtr diagnostics_timer_;
 };
 
 }  // namespace amcl_3d

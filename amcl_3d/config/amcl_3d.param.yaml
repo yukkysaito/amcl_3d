@@ -46,6 +46,19 @@
     # IMU) rate, always stamped in order. The particles are still published at each measurement.
     publish_on_twist: false
     publish_particles: true
+    # Health on /diagnostics (diagnostic_msgs/DiagnosticArray), one status with the values below
+    # and the age of every input. ERROR: no map, not initialized, or the best particle's per-point
+    # scan likelihood below min_scan_likelihood for poor_scan_num scans in a row (lost, or the
+    # map changed; on the Autoware rosbag normal scans stayed above 0.0035 in 99 %, lost ones
+    # below 0.0001). WARN: no scan for max_scan_age, or a horizontal std dev above
+    # max_position_stddev. The std dev alone cannot detect a failure: a lost filter can be
+    # confident.
+    diagnostics:
+      period: 1.0                 # [s], 0: disabled
+      min_scan_likelihood: 0.001
+      poor_scan_num: 5
+      max_scan_age: 1.0           # [s]
+      max_position_stddev: 1.0    # [m]
     # used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]
     default_initial_pose_stddev: [0.5, 0.5, 0.1, 0.02, 0.02, 0.2]
 

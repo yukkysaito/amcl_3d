@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "amcl_3d/diagnostics.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
@@ -101,6 +102,10 @@ struct NodeParams
     SensorParams sensor;
   };
   std::vector<PoseInput> pose_inputs;
+
+  /// Health on /diagnostics every `diagnostics_period` [s] (0: disabled).
+  double diagnostics_period;
+  LocalizationDiagnostics::Params diagnostics;
 };
 
 struct Amcl3dParams

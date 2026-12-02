@@ -96,6 +96,7 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   params_(declareParams(*this)),
   localizer_(std::make_unique<Localizer>(params_.localizer)),
   velocity_estimator_(params_.node.velocity_source.window),
+  diagnostics_(params_.node.diagnostics),
   tf_buffer_(get_clock()),
   tf_listener_(tf_buffer_),
   tf_broadcaster_(*this)
@@ -144,7 +145,8 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
     }
     points_subs_.push_back(create_subscription<sensor_msgs::msg::PointCloud2>(
       topic, rclcpp::SensorDataQoS().keep_last(1),
-      [this, sensor](const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg) {
+      [this, sensor, topic](const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg) {
+        diagnostics_.onInput(topic, now().seconds());
         onPointCloud(msg, sensor);
       }));
   }
@@ -154,11 +156,19 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
       input.topic, rclcpp::SensorDataQoS().keep_last(10),
       [this, &input,
        sensor](const geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr & msg) {
+        diagnostics_.onInput(input.name, now().seconds());
         onPose(msg, input, sensor);
       }));
   }
   global_localization_srv_ = create_service<std_srvs::srv::Trigger>(
     "~/global_localization", std::bind(&Amcl3dNode::onGlobalLocalization, this, _1, _2));
+  if (params_.node.diagnostics_period > 0.0) {
+    diagnostics_pub_ =
+      create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
+    diagnostics_timer_ = rclcpp::create_timer(
+      this, get_clock(), rclcpp::Duration::from_seconds(params_.node.diagnostics_period),
+      [this]() { publishDiagnostics(); });
+  }
 }
 
 std::optional<Eigen::Isometry3d> Amcl3dNode::lookupTransform(
@@ -226,13 +236,11 @@ void Amcl3dNode::onInitialPose(
   }
   try {
     localizer_->initialize(initial_pose, Time{stamp.nanoseconds()});
-    resetVelocity();
   } catch (const std::invalid_argument & e) {
     RCLCPP_ERROR(get_logger(), "initial pose rejected: %s", e.what());
     return;
   }
-  reported_expansion_resets_ = 0;
-  reported_sensor_resets_ = 0;
+  onInitialized();
 
   const Pose & pose = initial_pose.pose;
   RCLCPP_INFO(
@@ -254,9 +262,7 @@ void Amcl3dNode::onGlobalLocalization(
   localizer_->initialize(
     [this](RandomGenerator & rng) { return global_sampler_->sample(rng); },
     params_.node.global_localization.particle_num, Time{stamp.nanoseconds()});
-  resetVelocity();
-  reported_expansion_resets_ = 0;
-  reported_sensor_resets_ = 0;
+  onInitialized();
   if (params_.localizer.resampling.type != ResamplerType::kKld) {
     RCLCPP_WARN(
       get_logger(),
@@ -303,6 +309,7 @@ void Amcl3dNode::addTwist(const Twist & twist, const builtin_interfaces::msg::Ti
 
 void Amcl3dNode::onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr & msg)
 {
+  diagnostics_.onInput("odometry", now().seconds());
   // nav_msgs/Odometry twist is expressed in child_frame_id, which should be the base frame.
   if (!msg->child_frame_id.empty() && msg->child_frame_id != params_.node.base_frame_id) {
     RCLCPP_WARN_THROTTLE(
@@ -329,6 +336,7 @@ void Amcl3dNode::onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr & msg)
 
 void Amcl3dNode::onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg)
 {
+  diagnostics_.onInput("imu", now().seconds());
   const bool linear_from_odometry =
     params_.node.velocity_source.linear == NodeParams::VelocitySource::Linear::kOdometry;
   if (linear_from_odometry && !odom_linear_velocity_) {
@@ -369,7 +377,7 @@ void Amcl3dNode::onPointCloud(
       get_logger(), "time jumped back by %.1f s, restarting at the estimate",
       localizer_->stamp().seconds() - stamp.seconds());
     localizer_->initialize(estimate, fromMsg(msg->header.stamp));
-    resetVelocity();
+    onInitialized();
   }
   const auto base_from_sensor =
     lookupTransform(params_.node.base_frame_id, msg->header.frame_id, stamp);
@@ -398,6 +406,7 @@ void Amcl3dNode::onPointCloud(
       get_logger(), *get_clock(), kThrottleMs, "scan skipped: %s", toString(status));
     return;
   }
+  diagnostics_.onScan(localizer_->lastLikelihood().max, now().seconds());
   if (localizer_->expansionResetCount() > reported_expansion_resets_) {
     reported_expansion_resets_ = localizer_->expansionResetCount();
     RCLCPP_WARN_THROTTLE(
@@ -478,7 +487,25 @@ void Amcl3dNode::onEstimated()
   }
 }
 
-void Amcl3dNode::resetVelocity() { velocity_estimator_.reset(); }
+void Amcl3dNode::onInitialized()
+{
+  velocity_estimator_.reset();
+  diagnostics_.reset();
+  reported_expansion_resets_ = 0;
+  reported_sensor_resets_ = 0;
+}
+
+void Amcl3dNode::publishDiagnostics()
+{
+  diagnostic_msgs::msg::DiagnosticStatus status =
+    diagnostics_.status(*localizer_, global_sampler_ != nullptr, now().seconds());
+  status.name = std::string(get_name()) + ": " + status.name;
+  status.hardware_id = get_fully_qualified_name();
+  diagnostic_msgs::msg::DiagnosticArray array;
+  array.header.stamp = now();
+  array.status.push_back(std::move(status));
+  diagnostics_pub_->publish(array);
+}
 
 void Amcl3dNode::publishEstimate(const rclcpp::Time & stamp)
 {

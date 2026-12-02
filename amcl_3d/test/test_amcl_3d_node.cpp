@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <pcl/common/transforms.h>
 #include <pcl_conversions/pcl_conversions.h>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <tf2_ros/buffer.hpp>
@@ -531,6 +532,41 @@ TEST_F(Amcl3dNodeTest, LocalizesWithoutOdometry)
   // nothing holds the heading between the scans
   EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
 }
+TEST_F(Amcl3dNodeTest, ReportsHealthOnDiagnostics)
+{
+  start({{"diagnostics.period", 0.1}});
+  using diagnostic_msgs::msg::DiagnosticArray;
+  using diagnostic_msgs::msg::DiagnosticStatus;
+  DiagnosticArray::SharedPtr last;
+  const auto sub = io_->create_subscription<DiagnosticArray>(
+    "/diagnostics", 10, [&last](DiagnosticArray::SharedPtr msg) { last = msg; });
+  const auto level_becomes = [&](unsigned char level) {
+    last.reset();
+    return spinUntil([&] { return last && last->status.at(0).level == level; }, 2s);
+  };
+  EXPECT_TRUE(level_becomes(DiagnosticStatus::ERROR));  // not initialized
+  publishInitialPose();
+  publishScans(10);
+  ASSERT_TRUE(level_becomes(DiagnosticStatus::OK)) << last->status.at(0).message;
+  EXPECT_EQ(last->status.at(0).name, "amcl_3d: localization");
+
+  // scans of nothing in the map (lifted 50 m): lost
+  PointCloud lifted = scan_;
+  for (auto & point : lifted) {
+    point.z += 50.0f;
+  }
+  // after the last scan: an older one would be fused into the past as a delayed scan
+  const rclcpp::Time start(last_pose_->header.stamp);
+  for (int i = 0; i < 6; ++i) {
+    const int expected_count = pose_count_ + 1;
+    points_pub_->publish(
+      toMsg(lifted, "lidar", start + rclcpp::Duration::from_seconds(0.1 * (i + 1))));
+    ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
+  }
+  ASSERT_TRUE(level_becomes(DiagnosticStatus::ERROR));
+  EXPECT_NE(last->status.at(0).message.find("do not fit"), std::string::npos);
+}
+
 TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
 {
   const std::vector<std::vector<rclcpp::Parameter>> invalid{
@@ -539,6 +575,7 @@ TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
     {{"velocity_source.linear", "imu"}},
     {{"velocity_source.angular", "wheel"}},
     {{"velocity_source.window", 0.0}},
+    {{"diagnostics.poor_scan_num", 0}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
      {"pose_inputs.gnss.components", std::vector<bool>(6, false)}},
