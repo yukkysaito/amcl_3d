@@ -53,7 +53,7 @@
 // expansion_reset=0|1 expansion_threshold=<likelihood>
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
-//   likelihood of the best particle)
+//   likelihood of the best particle, covariance: xx, xy, yy, zz, roll, pitch, yaw)
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -436,7 +436,7 @@ int main(int argc, char ** argv)
   if (!config.output.empty()) {
     csv.open(config.output);
     csv << "stamp,gt_x,gt_y,gt_z,gt_qx,gt_qy,gt_qz,gt_qw,est_x,est_y,est_z,est_qx,est_qy,est_qz,"
-           "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood\n";
+           "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood,cxx,cxy,cyy,czz,crr,cpp,cyaw\n";
     csv.precision(10);
   }
   std::vector<Vector6d> errors, ndt_errors, twist_errors;
@@ -574,7 +574,10 @@ int main(int argc, char ** argv)
       for (int k = 0; k < 6; ++k) {
         csv << ',' << error(k);
       }
-      csv << ',' << ms << ',' << localizer.lastLikelihood().max << '\n';
+      csv << ',' << ms << ',' << localizer.lastLikelihood().max;
+      const Matrix6d cov = localizer.estimate().covariance;
+      csv << ',' << cov(0, 0) << ',' << cov(0, 1) << ',' << cov(1, 1) << ',' << cov(2, 2) << ','
+          << cov(3, 3) << ',' << cov(4, 4) << ',' << cov(5, 5) << '\n';
     }
   }
   const double run_seconds =
