@@ -51,6 +51,9 @@
 //   fired, merged per Autoware scan stamp, the vehicle body in the scan filter's exclude box;
 //   deskewed to the stamp with the point times, or taken as seen at the stamp)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
+// map_drop=<fraction> (map changes: in that fraction of 10 m cells, drop the map points more than
+//   0.5 m above the cell's lowest, as if the structures there were built after the map)
+// scan_clutter=<n> (n car-sized boxes of points in each scan, 5-30 m around, not in the map)
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
 //   likelihood of the best particle, covariance: xx, xy, yy, zz, roll, pitch, yaw)
@@ -62,9 +65,11 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "amcl_3d_core/localizer.hpp"
@@ -137,6 +142,8 @@ struct Config
   double start = 0.0;
   double duration = 0.0;  // 0: to the end
   double map_margin = 120.0;
+  double map_drop = 0.0;
+  size_t scan_clutter = 0;
   std::string output;
 
   Config()
@@ -231,6 +238,8 @@ Config parseConfig(int argc, char ** argv)
   take("start", c.start);
   take("duration", c.duration);
   take("map_margin", c.map_margin);
+  take("map_drop", c.map_drop);
+  take("scan_clutter", c.scan_clutter);
   take("output", c.output);
   for (const std::string * source : {&c.linear, &c.angular}) {
     if (*source != "odometry" && *source != "estimate") {
@@ -344,6 +353,65 @@ void report(const char * name, const std::vector<Vector6d> & errors)
     rmse(jitter[5]));
 }
 
+/// Drops, in `fraction` of the 10 m cells, the points more than 0.5 m above the cell's lowest.
+size_t dropMapStructures(PointCloud & map, double fraction, uint64_t seed)
+{
+  constexpr double kCell = 10.0;
+  const auto key = [](const pcl::PointXYZ & p) {
+    return (static_cast<int64_t>(std::floor(p.x / kCell)) << 32) ^
+           (static_cast<int64_t>(std::floor(p.y / kCell)) & 0xffffffff);
+  };
+  std::unordered_map<int64_t, float> lowest;
+  for (const auto & p : map) {
+    const auto [it, inserted] = lowest.emplace(key(p), p.z);
+    if (!inserted) {
+      it->second = std::min(it->second, p.z);
+    }
+  }
+  std::unordered_map<int64_t, bool> dropped;
+  for (const auto & cell : lowest) {
+    std::mt19937_64 rng(seed ^ static_cast<uint64_t>(cell.first));  // per cell: order-independent
+    dropped[cell.first] = std::bernoulli_distribution(fraction)(rng);
+  }
+  PointCloud kept;
+  for (const auto & p : map) {
+    if (!(dropped[key(p)] && p.z > lowest[key(p)] + 0.5f)) {
+      kept.push_back(p);
+    }
+  }
+  const size_t removed = map.size() - kept.size();
+  map.swap(kept);
+  return removed;
+}
+
+/// Adds `num` car-sized boxes (4.5 x 1.8 x 1.5 m surfaces, 0.1 m spacing) 5-30 m around, in the base
+/// frame (on the ground).
+void addClutter(RawScan & scan, size_t num, std::mt19937_64 & rng)
+{
+  std::uniform_real_distribution<double> distance(5.0, 30.0), angle(-M_PI, M_PI);
+  const bool timed = !scan.times.empty();
+  for (size_t k = 0; k < num; ++k) {
+    const double r = distance(rng), a = angle(rng), heading = angle(rng);
+    const Eigen::Vector2d center(r * std::cos(a), r * std::sin(a));
+    const Eigen::Rotation2Dd rotation(heading);
+    for (double z = 0.2; z <= 1.7; z += 0.1) {
+      for (double u = -2.25; u <= 2.25; u += 0.1) {
+        for (const double v : {-0.9, 0.9}) {
+          for (const Eigen::Vector2d & q :
+               {Eigen::Vector2d(u, v), Eigen::Vector2d(v * 2.5, u * 0.4)}) {
+            const Eigen::Vector2d p = center + rotation * q;
+            scan.points.push_back(pcl::PointXYZ(
+              static_cast<float>(p.x()), static_cast<float>(p.y()), static_cast<float>(z)));
+            if (timed) {
+              scan.times.push_back(0.0f);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -402,6 +470,11 @@ int main(int argc, char ** argv)
   }
   size_t tile_num = 0;
   const PointCloud::Ptr map = loadMap(argv[2], dataset.origin, path, config.map_margin, &tile_num);
+  size_t dropped_map_points = 0;
+  if (config.map_drop > 0.0) {
+    dropped_map_points = dropMapStructures(*map, config.map_drop, config.seed);
+  }
+  std::mt19937_64 clutter_rng(config.seed);
 
   Localizer localizer(localizerParams(config));
   SensorParams heading_sensor_params = localizerParams(config).pose_sensor;
@@ -525,6 +598,7 @@ int main(int argc, char ** argv)
       } else {
         scan.points = loadScan(dataset, stamp);
       }
+      addClutter(scan, config.scan_clutter, clutter_rng);
     }
     const auto start = std::chrono::steady_clock::now();
     const LocalizerStatus status =
@@ -593,6 +667,11 @@ int main(int argc, char ** argv)
   std::printf(
     "  map: %zu tiles, %zu points, %.1f s, %s\n", tile_num, map->size(), map_seconds,
     likelihood->description().c_str());
+  if (config.map_drop > 0.0 || config.scan_clutter > 0) {
+    std::printf(
+      "  map changes: %zu points dropped (%.0f %% of the 10 m cells), %zu boxes in each scan\n",
+      dropped_map_points, config.map_drop * 100.0, config.scan_clutter);
+  }
   report("amcl_3d", errors);
   report("autoware ndt", ndt_errors);
   report("at twists", twist_errors);

@@ -284,6 +284,35 @@ intrinsics off:
   pitch. Left: rolling shutter, which OpenVINS does not model, and 10 Hz at 10 m/s.
 - For this car the wheel odometry is far better. VIO is for platforms without it, slow, with
   calibrated global shutter cameras at 20 Hz or more.
+### Map changes and objects not in the map
+
+Simulated on the same run (vehicle preset, seed 1): `map_drop=<fraction>` removes from the map the
+structures (points more than 0.5 m above the cell's lowest) of that fraction of the 10 m cells, as
+if they had been built after the map; `scan_clutter=<n>` adds n car-sized boxes of points (4.5 x
+1.8 x 1.5 m, 5-30 m around) to every scan, as unmapped objects (without the occlusion they would
+cause):
+
+| change | RMSE [m] | p95 [m] | max [m] | per-point likelihood, median (1 %) |
+|---|---|---|---|---|
+| none | 0.065 | 0.121 | 0.196 | 0.044 (0.0039) |
+| 10 % of the cells | 0.064 | 0.117 | 0.222 | 0.027 (0.0026) |
+| 30 % | 0.071 | 0.120 | 0.205 | 0.0094 (0.0009) |
+| 50 % | 0.075 | 0.135 | 0.232 | 0.0028 (0.0004) |
+| 70 % | 0.094 | 0.166 | 0.371 | 0.0007 (0.0001) |
+| 5 boxes per scan | 0.074 | 0.147 | 0.265 | 0.018 (0.0021) |
+| 10 boxes | 0.087 | 0.154 | 0.266 | 0.013 (0.0017) |
+| 20 boxes | 0.121 | 0.225 | 0.362 | 0.011 (0.0013) |
+| 30 % + 10 boxes | 0.108 | 0.220 | 0.301 | 0.0050 (0.0006) |
+| 50 % + 20 boxes | 0.146 | 0.291 | 0.624 | 0.0032 (0.0003) |
+
+- The clipped likelihood field ignores points without a map counterpart: with 70 % of the
+  structures gone the error grows by 3 cm. The ground and what remains keep the pose.
+- Unmapped objects cost more: their points have map points nearby (the ground, other
+  structures), so they pull. 20 cars around doubles the error, without losing the vehicle.
+- The likelihood drops with the changes while the pose is still right, so a failure detector on
+  it must sit well below: `diagnostics.min_scan_likelihood` 1e-4 (5 scans in a row) never fired
+  here (at most 3 in a row at 70 %), but flagged 98-99 % of the scans of the lost GNSS heading
+  runs below; 0.001 fired at 50 %.
 
 ### Absolute pose input (GNSS)
 
