@@ -68,4 +68,19 @@ struct Twist
   Eigen::Vector3d angular = Eigen::Vector3d::Zero();
 };
 
+/// Errors of the twists estimated online (Localizer: LocalizerParams::angular_velocity_bias and
+/// linear_velocity_scale), removed before every use of a twist.
+struct TwistCalibration
+{
+  Eigen::Vector3d angular_velocity_bias = Eigen::Vector3d::Zero();  // [rad/s], body frame
+  double linear_velocity_scale = 1.0;  // true linear velocity / the twist's
+
+  Twist apply(Twist twist) const
+  {
+    twist.linear *= linear_velocity_scale;
+    twist.angular -= angular_velocity_bias;
+    return twist;
+  }
+};
+
 }  // namespace amcl_3d

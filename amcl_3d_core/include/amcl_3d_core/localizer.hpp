@@ -88,7 +88,7 @@ struct LocalizerParams
   } expansion_reset;
 
   /// Online estimation of the bias of the twist's angular velocity (e.g. a gyro or a vehicle's yaw
-  /// rate). Every correction (of the sensors with SensorParams::estimates_angular_velocity_bias:
+  /// rate). Every correction (of the sensors with SensorParams::calibrates_twist:
   /// the scans) rotates the particles back by what the biased angular velocity turned them too
   /// far, c ~ -(bias - estimate) * dt; the estimate integrates these corrections,
   /// estimate -= c / time_constant, so that the residual bias decays with `time_constant`, and
@@ -108,6 +108,30 @@ struct LocalizerParams
     /// Per body axis x, y, z [rad/s]; 0 does not estimate that axis.
     Eigen::Vector3d max_bias = Eigen::Vector3d(0.0, 0.0, 0.02);
   } angular_velocity_bias;
+
+  /// Online estimation of a scale factor of the twist's linear velocity (e.g. a wheel radius off
+  /// by tire pressure or wear, or a visual odometry overestimating the speed). Every correction
+  /// (of the sensors with SensorParams::calibrates_twist: the scans) moves the particles back by
+  /// what the scaled velocity moved them too far along the predicted displacement d,
+  /// c.d / |d|^2 ~ (true scale - estimate) / estimate; the estimate grows by that relative error
+  /// times dt / time_constant, weighted by the share of the variance of the position along d that
+  /// the correction removed, and predictions multiply the twist's linear velocity by it. Where the
+  /// scans do not constrain the position along the motion (a tunnel), that share is ~0 (the
+  /// corrections there are resampling noise) and the estimate stays: the prediction then carries
+  /// the position with the calibrated speed. The weight makes the convergence slower than
+  /// `time_constant` (see docs/evaluation.md).
+  /// The relative error of a correction is clipped to `max_error`, and so is the estimate's
+  /// deviation from 1, so that a large correction (convergence, leaving a tunnel) barely moves it;
+  /// below `min_speed` the displacement is too short against the corrections' noise and the
+  /// estimate is not updated. Only meaningful for an external linear velocity (odometry), not one
+  /// derived from the estimates.
+  struct LinearVelocityScale
+  {
+    bool enabled = false;
+    double time_constant = 5.0;  // [s]
+    double max_error = 0.15;
+    double min_speed = 1.0;  // [m/s]
+  } linear_velocity_scale;
 
   /// How estimate() summarizes the particles. The mean of a multimodal cloud lies between its
   /// modes, where no particle is; the best cluster stays on the most likely mode.
@@ -250,7 +274,13 @@ public:
   const UpdateStatistics & lastUpdateStatistics() const { return current().last_update; }
   /// Estimated bias of the twists' angular velocity (body frame), see
   /// LocalizerParams::angular_velocity_bias. Zero when disabled.
-  const Eigen::Vector3d & angularVelocityBias() const { return current().angular_velocity_bias; }
+  const Eigen::Vector3d & angularVelocityBias() const
+  {
+    return current().twist_calibration.angular_velocity_bias;
+  }
+  /// Estimated scale factor of the twists' linear velocity, see
+  /// LocalizerParams::linear_velocity_scale. 1 when disabled.
+  double linearVelocityScale() const { return current().twist_calibration.linear_velocity_scale; }
   /// Number of expansion resets since initialization, for diagnostics.
   size_t expansionResetCount() const { return current().expansion_reset_count; }
   /// Number of sensor resets (SensorParams::SensorReset) since initialization, for diagnostics.
@@ -281,7 +311,7 @@ private:
     size_t expansion_reset_count = 0;
     size_t sensor_reset_count = 0;
     UpdateStatistics last_update;
-    Eigen::Vector3d angular_velocity_bias = Eigen::Vector3d::Zero();
+    TwistCalibration twist_calibration;
   };
 
   struct Entry
@@ -307,6 +337,11 @@ private:
   /// prediction.
   void estimateAngularVelocityBias(
     FilterState & state, const Eigen::Quaterniond & predicted, double dt) const;
+  /// Updates the scale estimate with the translation a correction applied to the `predicted`
+  /// pose, after the `displacement` (base frame) predicted over `dt` seconds.
+  void estimateLinearVelocityScale(
+    FilterState & state, const PoseWithCovariance & predicted, const Eigen::Vector3d & displacement,
+    double dt) const;
   bool needsResampling(const ParticleFilter & filter) const;
   std::vector<Eigen::Vector3d> samplePoints(
     const std::vector<Eigen::Vector3d> & points, const Time & stamp) const;

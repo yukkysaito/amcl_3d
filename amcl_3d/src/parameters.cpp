@@ -507,6 +507,21 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
     bias.max_bias = Eigen::Map<const Eigen::Vector3d>(value.data());
   }
 
+  auto & scale = p.linear_velocity_scale;
+  const auto & scale_defaults = defaults.linear_velocity_scale;
+  scale.enabled = declare<bool>(
+    node, "linear_velocity_scale.enabled", scale_defaults.enabled,
+    "Estimate a scale factor of the odometry's linear velocity from the scan corrections");
+  scale.time_constant = declare<double>(
+    node, "linear_velocity_scale.time_constant", scale_defaults.time_constant,
+    "Time constant of the scale estimate [s]");
+  scale.max_error = declare<double>(
+    node, "linear_velocity_scale.max_error", scale_defaults.max_error,
+    "Largest deviation of the scale from 1, and of the relative error of one correction");
+  scale.min_speed = declare<double>(
+    node, "linear_velocity_scale.min_speed", scale_defaults.min_speed,
+    "Speed below which the scale is not updated [m/s]");
+
   auto & expansion = p.expansion_reset;
   expansion.enabled = declare<bool>(
     node, "expansion_reset.enabled", defaults.expansion_reset.enabled,
@@ -547,6 +562,13 @@ Amcl3dParams declareParams(rclcpp::Node & node)
     "CPU threads of the filter (0: all hardware threads, often slower)");
   Amcl3dParams params{
     declareLocalizerParams(node, thread_num), declareNodeParams(node, thread_num)};
+  if (
+    params.localizer.linear_velocity_scale.enabled &&
+    params.node.velocity_source.linear == NodeParams::VelocitySource::Linear::kEstimate) {
+    throw std::invalid_argument(
+      "parameter 'linear_velocity_scale.enabled' needs 'velocity_source.linear: odometry' (the "
+      "velocity derived from the estimates has no scale error to estimate)");
+  }
   if (!(params.node.time_jump_threshold > params.localizer.max_measurement_delay)) {
     throw std::invalid_argument(
       "parameter 'time_jump_threshold' must be larger than 'max_measurement_delay'");

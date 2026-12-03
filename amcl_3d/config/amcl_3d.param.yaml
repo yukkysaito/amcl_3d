@@ -146,6 +146,17 @@
       # gyro bias, and the filter diverged after 60 s without scans (docs/evaluation.md).
       max_bias: [0.0, 0.0, 0.02]
 
+    # Online estimation of a scale factor of the odometry's linear velocity (tire radius, wear,
+    # a visual odometry's scale): the scans' corrections along the motion, weighted by how much
+    # they constrain it, so that the estimate holds where they do not (a tunnel), where the
+    # position along the motion then comes from the calibrated odometry. Needs
+    # velocity_source.linear: odometry.
+    linear_velocity_scale:
+      enabled: false
+      time_constant: 5.0   # [s] 20 converged too slowly (the weighting slows it down)
+      max_error: 0.15      # largest deviation from 1, and relative error of one correction
+      min_speed: 1.0       # [m/s] not updated below
+
     # applied to each scan in the base frame before sampling
     scan_filter:
       min_range: 1.0    # [m] from the base frame origin (removes the vehicle body)

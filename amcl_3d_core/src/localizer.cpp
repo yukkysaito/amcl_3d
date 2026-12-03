@@ -74,9 +74,8 @@ PoseWithCovariance Localizer::extrapolate(const Time & stamp) const
 {
   PoseWithCovariance pose = estimate();
   const FilterState & state = current();
-  twists_.integrate(state.stamp, stamp, [&](Twist twist, double dt) {
-    twist.angular -= state.angular_velocity_bias;
-    pose.pose = TwistMotionModel::integrate(pose.pose, twist, dt);
+  twists_.integrate(state.stamp, stamp, [&](const Twist & twist, double dt) {
+    pose.pose = TwistMotionModel::integrate(pose.pose, state.twist_calibration.apply(twist), dt);
   });
   return pose;
 }
@@ -99,6 +98,16 @@ Localizer::Localizer(const LocalizerParams & params)
   }
   if (!(params_.angular_velocity_bias.max_bias.array() >= 0.0).all()) {
     throw std::invalid_argument("Localizer: angular_velocity_bias.max_bias must not be negative");
+  }
+  const auto & scale = params_.linear_velocity_scale;
+  if (!(scale.time_constant > 0.0)) {
+    throw std::invalid_argument("Localizer: linear_velocity_scale.time_constant must be positive");
+  }
+  if (!(scale.max_error >= 0.0 && scale.max_error < 1.0)) {
+    throw std::invalid_argument("Localizer: linear_velocity_scale.max_error must be in [0, 1)");
+  }
+  if (!(scale.min_speed >= 0.0)) {
+    throw std::invalid_argument("Localizer: linear_velocity_scale.min_speed must not be negative");
   }
   addSensor(params_.point_cloud_sensor);
   addSensor(params_.pose_sensor);
@@ -163,9 +172,9 @@ void Localizer::initialize(const PoseSampler & sampler, size_t particle_num, con
 
 void Localizer::initialize(ParticleFilter filter, const Time & stamp)
 {
-  // the bias belongs to the odometry, not to the pose: keep it
-  const Eigen::Vector3d bias = current().angular_velocity_bias;
-  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, 0, {}, bias};
+  // the calibration belongs to the odometry, not to the pose: keep it
+  const TwistCalibration calibration = current().twist_calibration;
+  base_ = FilterState{std::move(filter), stamp, {}, {}, 0, 0, {}, calibration};
   history_.clear();
   initialized_ = true;
   twists_.pruneBefore(stamp);
@@ -261,7 +270,7 @@ LocalizerStatus Localizer::updateWithPointCloud(
       }
     }
     const PointCloud deskewed =
-      deskewScan(kept, kept_times, stamp, twists_, current().angular_velocity_bias);
+      deskewScan(kept, kept_times, stamp, twists_, current().twist_calibration);
     points.reserve(deskewed.size());
     for (const auto & p : deskewed) {
       points.emplace_back(p.x, p.y, p.z);
@@ -353,25 +362,36 @@ void Localizer::prune()
 void Localizer::process(FilterState & state, const Entry & entry) const
 {
   const double dt = entry.stamp - state.stamp;
+  const bool calibrates = entry.model && sensors_[entry.sensor].calibrates_twist;
+  const bool estimate_bias = calibrates && params_.angular_velocity_bias.enabled;
+  const bool estimate_scale = calibrates && params_.linear_velocity_scale.enabled;
+  Eigen::Vector3d displacement = Eigen::Vector3d::Zero();  // predicted, base frame
+  if (estimate_scale) {
+    twists_.integrate(state.stamp, entry.stamp, [&](const Twist & twist, double step) {
+      displacement += state.twist_calibration.apply(twist).linear * step;
+    });
+  }
   predict(state, entry.stamp);
   if (!entry.model) {
     return;
   }
-  const bool estimate_bias =
-    params_.angular_velocity_bias.enabled && sensors_[entry.sensor].estimates_angular_velocity_bias;
-  const Eigen::Quaterniond predicted =
-    estimate_bias ? state.filter.estimate().pose.orientation : Eigen::Quaterniond::Identity();
-  if (correct(state, entry.sensor, *entry.model) && estimate_bias) {
-    estimateAngularVelocityBias(state, predicted, dt);
+  const PoseWithCovariance predicted =
+    estimate_bias || estimate_scale ? state.filter.estimate() : PoseWithCovariance{};
+  if (correct(state, entry.sensor, *entry.model)) {
+    if (estimate_bias) {
+      estimateAngularVelocityBias(state, predicted.pose.orientation, dt);
+    }
+    if (estimate_scale) {
+      estimateLinearVelocityScale(state, predicted, displacement, dt);
+    }
   }
   state.filter.startTransitionPrior();
 }
 
 void Localizer::predict(FilterState & state, const Time & stamp) const
 {
-  twists_.integrate(state.stamp, stamp, [&](Twist twist, double dt) {
-    twist.angular -= state.angular_velocity_bias;
-    state.filter.predict(*motion_model_, twist, dt);
+  twists_.integrate(state.stamp, stamp, [&](const Twist & twist, double dt) {
+    state.filter.predict(*motion_model_, state.twist_calibration.apply(twist), dt);
   });
   state.stamp = stamp;
 }
@@ -384,9 +404,35 @@ void Localizer::estimateAngularVelocityBias(
   const Eigen::Vector3d correction =
     logMap(predicted.conjugate() * state.filter.estimate().pose.orientation);
   const Eigen::Vector3d max_correction = params.max_bias * dt;
-  Eigen::Vector3d & bias = state.angular_velocity_bias;
+  Eigen::Vector3d & bias = state.twist_calibration.angular_velocity_bias;
   bias -= correction.cwiseMax(-max_correction).cwiseMin(max_correction) / params.time_constant;
   bias = bias.cwiseMax(-params.max_bias).cwiseMin(params.max_bias);
+}
+
+void Localizer::estimateLinearVelocityScale(
+  FilterState & state, const PoseWithCovariance & predicted, const Eigen::Vector3d & displacement,
+  double dt) const
+{
+  const auto & params = params_.linear_velocity_scale;
+  const double distance = displacement.norm();
+  if (!(distance > 0.0 && distance >= params.min_speed * dt)) {
+    return;
+  }
+  const PoseWithCovariance corrected = state.filter.estimate();
+  // translation of the correction in the base frame of the prediction, where the twist is
+  const Eigen::Vector3d correction =
+    predicted.pose.orientation.conjugate() * (corrected.pose.position - predicted.pose.position);
+  const double error = std::clamp(
+    correction.dot(displacement) / (distance * distance), -params.max_error, params.max_error);
+  // the share of the variance along the motion the correction removed: ~0 where the measurement
+  // does not constrain it, whose corrections are resampling noise there
+  const Eigen::Vector3d along = predicted.pose.orientation * (displacement / distance);
+  const double before = along.dot(predicted.covariance.topLeftCorner<3, 3>() * along);
+  const double after = along.dot(corrected.covariance.topLeftCorner<3, 3>() * along);
+  const double observed = before > 0.0 ? std::clamp(1.0 - after / before, 0.0, 1.0) : 0.0;
+  double & scale = state.twist_calibration.linear_velocity_scale;
+  scale *= 1.0 + observed * error * dt / params.time_constant;
+  scale = std::clamp(scale, 1.0 - params.max_error, 1.0 + params.max_error);
 }
 
 bool Localizer::correct(FilterState & state, SensorId sensor, const MeasurementModel & model) const

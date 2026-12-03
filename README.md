@@ -97,7 +97,11 @@ needs about 10 times less: load the preset
 
   The bias of the angular velocity (e.g. a gyro's) is estimated from the rotations the scans
   apply and subtracted (`angular_velocity_bias`): a 0.01 rad/s gyro bias no longer costs accuracy
-  ([evaluation](docs/evaluation.md#angular-velocity-bias))
+  ([evaluation](docs/evaluation.md#angular-velocity-bias)); optionally a scale factor of the
+  linear velocity (`linear_velocity_scale`, e.g. tire radius) from their corrections along the
+  motion, which holds where the scans do not constrain it (tunnels): with the odometry speed 10 %
+  off, 0.8-1.4 m instead of lost after 20 s without scans
+  ([evaluation](docs/evaluation.md#linear-velocity-scale))
 - **Correction** by a scan likelihood (`point_cloud_likelihood.type`), robust to points not in
   the map by clipping:
   - `likelihood_field` (default): distance from each point to the nearest map point, on

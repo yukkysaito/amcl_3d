@@ -32,6 +32,7 @@
 //   lateral_noise_scale= vertical_noise_scale= attitude_noise_scale= (vehicle)
 //   linear_noise_scale= linear_noise_bias= angular_noise_scale= angular_noise_bias= (twist)
 // speed_scale=<factor> yaw_rate_bias=<rad/s> (corrupt the odometry)
+// scale=0|1 scale_time_constant=<s> (linear velocity scale estimation)
 // init_offset=<m> init_yaw_offset=<rad> init_stddev=<m> init_yaw_stddev=<rad>
 // bias=0|1 bias_time_constant=<s> bias_roll_pitch=<rad/s> (angular velocity bias estimation;
 //   max_bias about the body x and y axes, 0: yaw only)
@@ -136,6 +137,8 @@ struct Config
   std::string scans = "autoware";
   bool deskew = true;
   bool expansion_reset = false;
+  bool scale = false;
+  double scale_time_constant = 5.0;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
   uint64_t seed = 1;
@@ -232,6 +235,8 @@ Config parseConfig(int argc, char ** argv)
   take("scans", c.scans);
   take("deskew", c.deskew);
   take("expansion_reset", c.expansion_reset);
+  take("scale", c.scale);
+  take("scale_time_constant", c.scale_time_constant);
   take("expansion_threshold", c.expansion_threshold);
   take("threads", c.threads);
   take("seed", c.seed);
@@ -302,6 +307,8 @@ LocalizerParams localizerParams(const Config & config)
   params.angular_velocity_bias.time_constant = config.bias_time_constant;
   params.angular_velocity_bias.max_bias.head<2>().setConstant(config.bias_roll_pitch);
   params.expansion_reset.enabled = config.expansion_reset;
+  params.linear_velocity_scale.enabled = config.scale;
+  params.linear_velocity_scale.time_constant = config.scale_time_constant;
   params.point_cloud_sensor.expansion_reset_threshold = config.expansion_threshold;
   params.pose_sensor.sensor_reset.update_num = config.gnss_reset;
   params.pose_sensor.sensor_reset.likelihood_threshold =
@@ -679,6 +686,9 @@ int main(int argc, char ** argv)
     const Eigen::Vector3d & bias = localizer.angularVelocityBias();
     std::printf(
       "  angular velocity bias at the end [rad/s]: %.5f %.5f %.5f\n", bias.x(), bias.y(), bias.z());
+  }
+  if (config.scale) {
+    std::printf("  linear velocity scale at the end: %.4f\n", localizer.linearVelocityScale());
   }
   expansion_reset_num += localizer.expansionResetCount();
   if (config.expansion_reset) {

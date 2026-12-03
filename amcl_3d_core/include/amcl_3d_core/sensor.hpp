@@ -50,12 +50,12 @@ struct SensorParams
     size_t thread_num = 4;  // proposals and acceptance (CPU threads, 0: all)
   } tempered_smc;
 
-  /// Whether the corrections of this sensor update the angular velocity bias estimate
-  /// (LocalizerParams::angular_velocity_bias). Only for sensors whose corrections reflect the
-  /// orientation error, like scan matching: a sensor that observes the position only (GNSS) moves
-  /// the mean orientation of the particles by selecting among them, which the estimate would take
-  /// for a bias and feed back into every prediction.
-  bool estimates_angular_velocity_bias = false;
+  /// Whether the corrections of this sensor update the twist calibration estimates
+  /// (LocalizerParams::angular_velocity_bias and linear_velocity_scale). Only for sensors whose
+  /// corrections reflect the pose error, like scan matching: a sensor that observes the position
+  /// only (GNSS) moves the mean orientation of the particles by selecting among them, which the
+  /// estimate would take for a bias and feed back into every prediction.
+  bool calibrates_twist = false;
 
   /// Sensor resetting (Lenser and Veloso, 2000): after `update_num` updates in a row in which even
   /// the best particle explains the measurement poorly (per-observation likelihood below
