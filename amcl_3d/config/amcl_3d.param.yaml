@@ -66,14 +66,19 @@
     # from the map with the default likelihood field). On the Autoware rosbag lost scans were
     # below 1e-4, and with 70 % of the structures removed from the map no more than 3 in a row
     # (still localized; 0.001 fired there at 50 %). WARN: no scan for max_scan_age, or a
-    # horizontal std dev above max_position_stddev. The std dev cannot detect a failure: a lost
-    # filter can be confident.
+    # horizontal std dev above max_position_stddev (the std dev cannot detect a failure: a lost
+    # filter can be confident), or "scan degenerate": the newest scans constrain the least
+    # constrained direction of the position less than min_scan_constraint_ratio of the most
+    # constrained one, from the normals of their surfaces (no map), e.g. along a tunnel, where
+    # the position along the axis comes from the odometry (0.1 in streets, 0.02-0.03 at the
+    # lowest, 0.003 in a tunnel on the Autoware rosbags; ~2 ms per status for 1500 points).
     diagnostics:
       period: 1.0                 # [s], 0: disabled
       min_scan_likelihood: 1.0e-4
       poor_scan_num: 5
       max_scan_age: 1.0           # [s]
       max_position_stddev: 1.0    # [m]
+      min_scan_constraint_ratio: 0.01  # 0: not computed
     # used when the initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]
     default_initial_pose_stddev: [0.5, 0.5, 0.1, 0.02, 0.02, 0.2]
 

@@ -54,9 +54,12 @@
 // map_drop=<fraction> (map changes: in that fraction of 10 m cells, drop the map points more than
 //   0.5 m above the cell's lowest, as if the structures there were built after the map)
 // scan_clutter=<n> (n car-sized boxes of points in each scan, 5-30 m around, not in the map)
+// constraints=0|1 (scan constraints for diagnostics, as the node computes them: in output=)
 // threads=<n> seed=<n> start=<s> duration=<s> map_margin=<m>
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
-//   likelihood of the best particle, covariance: xx, xy, yy, zz, roll, pitch, yaw)
+//   likelihood of the best particle, covariance: xx, xy, yy, zz, roll, pitch, yaw, and the
+//   scan constraints: ratio and least constrained direction in the map frame, see
+//   weakestPositionDirection())
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -144,6 +147,7 @@ struct Config
   double map_margin = 120.0;
   double map_drop = 0.0;
   size_t scan_clutter = 0;
+  bool constraints = true;
   std::string output;
 
   Config()
@@ -240,6 +244,7 @@ Config parseConfig(int argc, char ** argv)
   take("map_margin", c.map_margin);
   take("map_drop", c.map_drop);
   take("scan_clutter", c.scan_clutter);
+  take("constraints", c.constraints);
   take("output", c.output);
   for (const std::string * source : {&c.linear, &c.angular}) {
     if (*source != "odometry" && *source != "estimate") {
@@ -284,6 +289,7 @@ LocalizerParams localizerParams(const Config & config)
   params.scan_filter.min_range = 1.0;
   params.scan_filter.max_range = 100.0;
   params.scan_filter.voxel_size = config.voxel;
+  params.scan_constraints.enabled = config.constraints;
   if (config.scans == "raw") {
     params.scan_filter.exclude_box = kVehicleBody;
   }
@@ -509,7 +515,8 @@ int main(int argc, char ** argv)
   if (!config.output.empty()) {
     csv.open(config.output);
     csv << "stamp,gt_x,gt_y,gt_z,gt_qx,gt_qy,gt_qz,gt_qw,est_x,est_y,est_z,est_qx,est_qy,est_qz,"
-           "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood,cxx,cxy,cyy,czz,crr,cpp,cyaw\n";
+           "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood,cxx,cxy,cyy,czz,crr,cpp,cyaw,"
+           "constraint_ratio,weak_x,weak_y,weak_z\n";
     csv.precision(10);
   }
   std::vector<Vector6d> errors, ndt_errors, twist_errors;
@@ -651,7 +658,13 @@ int main(int argc, char ** argv)
       csv << ',' << ms << ',' << localizer.lastLikelihood().max;
       const Matrix6d cov = localizer.estimate().covariance;
       csv << ',' << cov(0, 0) << ',' << cov(0, 1) << ',' << cov(1, 1) << ',' << cov(2, 2) << ','
-          << cov(3, 3) << ',' << cov(4, 4) << ',' << cov(5, 5) << '\n';
+          << cov(3, 3) << ',' << cov(4, 4) << ',' << cov(5, 5);
+      const auto constraints = localizer.lastScanConstraints(Localizer::kPointCloudSensor);
+      const WeakestDirection weak =
+        constraints ? weakestPositionDirection(*constraints) : WeakestDirection{};
+      const Eigen::Vector3d weak_direction = estimate.orientation * weak.direction;
+      csv << ',' << (constraints ? weak.ratio : -1.0) << ',' << weak_direction.x() << ','
+          << weak_direction.y() << ',' << weak_direction.z() << '\n';
     }
   }
   const double run_seconds =

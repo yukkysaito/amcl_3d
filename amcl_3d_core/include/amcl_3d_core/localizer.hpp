@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "amcl_3d_core/particle_filter.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood.hpp"
 #include "amcl_3d_core/resampler/kld_resampler.hpp"
+#include "amcl_3d_core/scan_constraints.hpp"
 #include "amcl_3d_core/scan_filter.hpp"
 #include "amcl_3d_core/sensor.hpp"
 #include "amcl_3d_core/twist_history.hpp"
@@ -38,6 +40,13 @@ struct LocalizerParams
   size_t initial_particle_num = 500;
   /// Applied to every scan before sampling.
   ScanFilter::Params scan_filter;
+  /// Whether updateWithPointCloud() keeps the filtered points of the newest scan of each sensor,
+  /// for lastScanConstraints() (diagnostics).
+  struct ScanConstraints
+  {
+    bool enabled = false;
+    ScanConstraintParams params;
+  } scan_constraints;
   /// Filtered scan points randomly selected per update. 0 uses all points.
   size_t scan_sample_num = 200;
   MotionModelParams motion_model;
@@ -251,6 +260,11 @@ public:
   /// Estimated bias of the twists' angular velocity (body frame), see
   /// LocalizerParams::angular_velocity_bias. Zero when disabled.
   const Eigen::Vector3d & angularVelocityBias() const { return current().angular_velocity_bias; }
+  /// Constraints of the geometry of the newest scan of `sensor` fused (scanConstraints() of its
+  /// filtered points, LocalizerParams::scan_constraints), e.g. weakestPositionDirection() of it
+  /// shows a tunnel. Computed on each call (~2 ms for 1500 points): meant for diagnostics at a low
+  /// rate. nullopt if disabled or before a scan of that sensor.
+  std::optional<Matrix6d> lastScanConstraints(SensorId sensor) const;
   /// Number of expansion resets since initialization, for diagnostics.
   size_t expansionResetCount() const { return current().expansion_reset_count; }
   /// Number of sensor resets (SensorParams::SensorReset) since initialization, for diagnostics.
@@ -328,6 +342,8 @@ private:
   std::deque<Entry> history_;
   TwistHistory twists_;
   size_t replayed_count_ = 0;
+  /// Per sensor: the filtered points of its newest scan, if LocalizerParams::scan_constraints.
+  std::vector<std::vector<Eigen::Vector3d>> last_scans_;
 };
 
 }  // namespace amcl_3d

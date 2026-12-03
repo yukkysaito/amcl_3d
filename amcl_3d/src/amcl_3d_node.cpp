@@ -152,6 +152,7 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
       sensor_params.name = topic;
       sensor = localizer_->addSensor(sensor_params);
     }
+    scan_sensors_.push_back(sensor);
     points_subs_.push_back(create_subscription<sensor_msgs::msg::PointCloud2>(
       topic, rclcpp::SensorDataQoS().keep_last(1),
       [this, sensor, topic](const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg) {
@@ -560,7 +561,7 @@ void Amcl3dNode::onInitialized()
 void Amcl3dNode::publishDiagnostics()
 {
   diagnostic_msgs::msg::DiagnosticStatus status =
-    diagnostics_.status(*localizer_, global_sampler_ != nullptr, now().seconds());
+    diagnostics_.status(*localizer_, global_sampler_ != nullptr, now().seconds(), scan_sensors_);
   status.name = std::string(get_name()) + ": " + status.name;
   status.hardware_id = get_fully_qualified_name();
   diagnostic_msgs::msg::DiagnosticArray array;

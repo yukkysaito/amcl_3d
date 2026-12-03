@@ -314,6 +314,32 @@ cause):
   here (at most 3 in a row at 70 %), but flagged 98-99 % of the scans of the lost GNSS heading
   runs below; 0.001 fired at 50 %.
 
+### Tunnels: scans that leave a direction unconstrained
+
+A second rosbag of the same vehicle (Odaiba, 21 min, 12437 scans) crosses a 1.6 km road tunnel
+(352-494 s). `scanConstraints()` sums the point-to-plane information of the surfaces in
+each scan (normals from 10 neighbors, no map); `weakestPositionDirection()` gives the least
+constrained direction of the position and its eigenvalue over the largest one (the ratio):
+
+| drive | scans | ratio: 1 % / 5 % / median | scans below 0.01 |
+|---|---|---|---|
+| 2026-11-17 (streets) | 3604 | 0.028 / 0.043 / 0.103 | 0 |
+| Odaiba, outside the tunnel | 10770 | | 45, in 1-4 s stretches (elevated roads between walls) |
+| Odaiba, in the tunnel | 1420 | median 0.0033 | 95 % |
+
+In the tunnel the least constrained direction is the vehicle's x axis: walls, ceiling and road
+all have normals across it. `diagnostics.min_scan_constraint_ratio` (0.01) reports it as "scan
+degenerate", with the direction. The ratio costs ~2 ms for these 1500-point scans, so the node
+computes it per diagnostics status, not per scan.
+
+The localization accuracy in the tunnel is not measured: the available map (x2_dev 2432, version
+2026-10-21) does not cover it (the drive enters the map at 475 s). Started at 478 s, 18 s before
+the exit, with the 0.5 m forward offset of the protocol, the filter kept the lateral error at
+0.03 m but the forward error grew to 2.5 m inside the tunnel, with a forward std dev of 0.1 m:
+the particles do not spread along the axis as they should when the scans do not constrain it (the
+reference there is Autoware's EKF, which runs its NDT in the same tunnel). The forward error
+went back below 0.3 m 30 s after the exit.
+
 ### Absolute pose input (GNSS)
 
 The vehicle's GNSS (`/sensing/gnss/pose_with_covariance`, 5 Hz, extracted as `gnss_*.csv`) fused
