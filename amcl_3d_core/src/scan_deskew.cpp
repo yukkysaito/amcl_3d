@@ -10,7 +10,7 @@ namespace amcl_3d
 {
 PointCloud deskewScan(
   const PointCloud & scan, const std::vector<float> & times, const Time & stamp,
-  const TwistHistory & twists, const Eigen::Vector3d & angular_velocity_bias, double resolution)
+  const TwistHistory & twists, const TwistCalibration & calibration, double resolution)
 {
   if (times.size() != scan.size()) {
     throw std::invalid_argument("deskewScan: one time per point is required");
@@ -36,9 +36,8 @@ PointCloud deskewScan(
     if (k > 0) {
       twists.integrate(
         to_time(first + static_cast<double>(k - 1) * resolution),
-        to_time(first + static_cast<double>(k) * resolution), [&](Twist twist, double dt) {
-          twist.angular -= angular_velocity_bias;
-          pose = TwistMotionModel::integrate(pose, twist, dt);
+        to_time(first + static_cast<double>(k) * resolution), [&](const Twist & twist, double dt) {
+          pose = TwistMotionModel::integrate(pose, calibration.apply(twist), dt);
         });
     }
     Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();

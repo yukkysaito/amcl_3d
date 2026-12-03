@@ -187,6 +187,32 @@ errors).
   by ~0.01 rad/s within a minute (+0.003 at 120 s, -0.009 at 240-270 s, a 5 % scale error on
   top), so `odometry=wheel` still diverges at 0.002 (18 m instead of 109 m) and needs 0.005.
 
+### Linear velocity scale
+
+`linear_velocity_scale` estimates a scale factor of the twist's linear velocity from the scans'
+corrections along the motion, weighted by how much of the variance along it they removed (see
+`LocalizerParams::LinearVelocityScale`), so that the position along the motion holds where the
+scans do not constrain it (a tunnel, or no scans at all). The odometry speed multiplied by
+`speed_scale=<s>`, then no scans for 20 s at 10 m/s from 240 s (`gap=240 gap_duration=20`), after
+80 s of driving:
+
+| speed error | horizontal error after the gap, off [m] | time constant 20 s | 5 s (default) | estimate at the end (5 s; ideal) |
+|---|---|---|---|---|
+| none | 0.76 | 1.11 | 0.83 | 1.0004 (1) |
+| +3 % | 6.78 | 3.04 | 1.34 | 0.9717 (0.971) |
+| -5 % | 11.6 (RMSE 18.9: lost) | 4.14 | 0.86 | 1.0530 (1.053) |
+| +10 % | 41.3 (lost) | 12.3 (lost) | 0.84 | 0.9101 (0.909) |
+
+- Seeds 2 and 3 with time constant 5 s: +3 %: 0.91 and 1.22 m (6.7 and 6.9 m off); +10 %:
+  1.21 and 1.44 m (lost off), the estimate 0.909-0.910.
+- With the true speed it costs nothing: RMSE 0.063-0.065 m over seeds 1-3 (0.063-0.066 m off),
+  the estimate 0.9996-1.0006. On the Odaiba rosbag from 478 s, 0.617 m (0.624 m off), 1.0008.
+- 20 s converged too slowly: the weight (the share of the variance removed, well below 1 with a
+  tight cloud) slows the effective rate. Without the weight, along an unobserved axis the
+  estimate followed the resampling noise of the mean (0.90 -> 0.95 in 10 s in the unit test).
+- It is off by default: it needs an external linear velocity (`velocity_source.linear:
+  odometry`), whose scale error it estimates.
+
 ### Without odometry
 
 `velocity_source` takes the twist of the prediction from the estimates instead (`linear` and / or

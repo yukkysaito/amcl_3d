@@ -617,6 +617,8 @@ TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
     {{"velocity_source.angular", "wheel"}},
     {{"velocity_source.window", 0.0}},
     {{"diagnostics.poor_scan_num", 0}},
+    {{"linear_velocity_scale.enabled", true}, {"velocity_source.linear", "estimate"}},
+    {{"linear_velocity_scale.max_error", 1.0}},
     {{"map_tiles.directory", "/tmp"}, {"map_pcd_file", "/tmp/map.pcd"}},
     {{"map_tiles.load_radius", 50.0}, {"map_tiles.update_distance", 50.0}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},

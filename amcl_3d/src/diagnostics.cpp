@@ -109,6 +109,8 @@ DiagnosticStatus LocalizationDiagnostics::status(
   status.values.push_back(keyValue("sensor resets", std::to_string(localizer.sensorResetCount())));
   status.values.push_back(keyValue(
     "angular velocity bias z [rad/s]", format(localizer.angularVelocityBias().z(), "%.5f")));
+  status.values.push_back(
+    keyValue("linear velocity scale", format(localizer.linearVelocityScale(), "%.4f")));
   return status;
 }
 

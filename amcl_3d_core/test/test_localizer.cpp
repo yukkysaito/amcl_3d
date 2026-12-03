@@ -682,6 +682,78 @@ TEST(Localizer, AngularVelocityBiasIsZeroWhenDisabled)
 
 namespace
 {
+/// Odometry reporting 10 m/s along x while the vehicle drives at 9 m/s (a scale of 0.9), observed
+/// every 0.1 s by a sensor that calibrates the twist (like scans): `observe(t)` says which
+/// components of the true pose the observation at t constrains.
+struct ScaleFixture
+{
+  static constexpr double kTrueSpeed = 9.0;
+
+  explicit ScaleFixture(bool enabled = true)
+  {
+    LocalizerParams params;
+    params.random_seed = 3;
+    params.initial_particle_num = 200;
+    params.motion_model.twist.linear_noise_bias = 0.2;
+    params.linear_velocity_scale.enabled = enabled;
+    params.linear_velocity_scale.time_constant = 5.0;
+    localizer = std::make_unique<Localizer>(params);
+    sensor = localizer->addSensor(SensorParams{"scan-like", 0, false, 0.0, {}, true, {}});
+    PoseWithCovariance initial;
+    initial.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
+    localizer->initialize(initial, seconds(0.0));
+    EXPECT_EQ(localizer->addTwist(forward(10.0), seconds(0.0)), LocalizerStatus::kOk);
+  }
+
+  /// Observations of `components` of the true pose from t0 to t1 [s].
+  void observe(double t0, double t1, const PoseComponents & components)
+  {
+    for (double t = t0 + 0.1; t <= t1 + 1e-9; t += 0.1) {
+      PoseWithCovariance truth;
+      truth.pose.position.x() = kTrueSpeed * t;
+      truth.covariance.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
+      ASSERT_EQ(localizer->addTwist(forward(10.0), seconds(t - 0.05)), LocalizerStatus::kOk);
+      PoseObservationParams observation_params;
+      observation_params.observed = components;
+      ASSERT_EQ(
+        localizer->update(
+          sensor, std::make_shared<PoseMeasurementModel>(truth, observation_params), seconds(t)),
+        LocalizerStatus::kOk);
+    }
+  }
+
+  std::unique_ptr<Localizer> localizer;
+  SensorId sensor = 0;
+};
+constexpr PoseComponents kAll{true, true, true, true, true, true};
+constexpr PoseComponents kAllButX{false, true, true, true, true, true};  // a tunnel along x
+}  // namespace
+
+TEST(Localizer, EstimatesTheLinearVelocityScale)
+{
+  ScaleFixture f;
+  f.observe(0.0, 30.0, kAll);
+  EXPECT_NEAR(f.localizer->linearVelocityScale(), 0.9, 0.01);
+  // then x unobserved for 10 s, as in a tunnel: the estimate stays (the corrections along x are
+  // resampling noise there), and the prediction with it keeps the position along x (within the
+  // spread of the motion noise)
+  f.observe(30.0, 40.0, kAllButX);
+  EXPECT_NEAR(f.localizer->linearVelocityScale(), 0.9, 0.015);
+  EXPECT_NEAR(f.localizer->estimate().pose.position.x(), ScaleFixture::kTrueSpeed * 40.0, 3.0);
+}
+
+TEST(Localizer, LinearVelocityScaleIsOneWhenDisabled)
+{
+  ScaleFixture f(false);
+  f.observe(0.0, 10.0, kAll);
+  EXPECT_EQ(f.localizer->linearVelocityScale(), 1.0);
+  // without it 10 s along a tunnel drift by the speed error
+  f.observe(10.0, 20.0, kAllButX);
+  EXPECT_GT(f.localizer->estimate().pose.position.x() - ScaleFixture::kTrueSpeed * 20.0, 5.0);
+}
+
+namespace
+{
 /// Particles converged tightly 30 m off a GNSS-like fix of x and y (1 m std dev) that can reset
 /// them after 3 poor updates in a row.
 struct SensorResetFixture
