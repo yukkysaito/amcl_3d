@@ -244,6 +244,30 @@ TEST_F(RoomLocalizationTest, ConvergesWithDistanceFieldMap)
   EXPECT_LT(yawError(localizer), 1.0 * M_PI / 180.0);
 }
 
+TEST_F(RoomLocalizationTest, ReportsTheConstraintsOfTheScans)
+{
+  params_.scan_filter.voxel_size = 0.3;
+  {
+    Localizer localizer(params_);  // disabled by default
+    localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+    localizer.initialize(initialGuess(0.0, Vector6d::Constant(0.01)), seconds(0.0));
+    runUpdates(localizer, 1);
+    EXPECT_FALSE(localizer.lastScanConstraints(Localizer::kPointCloudSensor).has_value());
+  }
+  params_.scan_constraints.enabled = true;
+  params_.scan_constraints.params.max_neighbor_distance = 1.0;
+  Localizer localizer(params_);
+  localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+  localizer.initialize(initialGuess(0.0, Vector6d::Constant(0.01)), seconds(0.0));
+  EXPECT_FALSE(localizer.lastScanConstraints(Localizer::kPointCloudSensor).has_value());
+  runUpdates(localizer, 1);
+  const std::optional<Matrix6d> constraints =
+    localizer.lastScanConstraints(Localizer::kPointCloudSensor);
+  ASSERT_TRUE(constraints.has_value());
+  EXPECT_GT(weakestPositionDirection(*constraints).ratio, 0.1);  // a closed room
+  EXPECT_FALSE(localizer.lastScanConstraints(Localizer::kPoseSensor).has_value());
+}
+
 TEST_F(RoomLocalizationTest, ConvergesWithNdtLikelihood)
 {
   params_.scan_filter.voxel_size = 0.3;

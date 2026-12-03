@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "amcl_3d_core/localizer.hpp"
 
@@ -28,6 +29,12 @@ public:
     double max_scan_age = 1.0;
     /// WARN when the std dev of the position (largest horizontal axis) exceeds this.
     double max_position_stddev = 1.0;
+    /// WARN "scan degenerate" when the newest scans (of all the LiDARs together) constrain the
+    /// least constrained direction of the position less than this fraction of the most
+    /// constrained one (weakestPositionDirection() of Localizer::lastScanConstraints()): there the
+    /// position comes from the prediction, e.g. along a tunnel. On the Autoware rosbags the ratio
+    /// was 0.1 in streets (0.02-0.03 at the lowest) and 0.003 in a tunnel. 0: not checked.
+    double min_scan_constraint_ratio = 0.01;
   };
 
   explicit LocalizationDiagnostics(const Params & params) : params_(params) {}
@@ -39,8 +46,10 @@ public:
   /// The filter was (re)initialized: the scan history no longer applies.
   void reset();
 
+  /// `scan_sensors`: the sensors of the LiDARs, whose scan constraints are summed.
   diagnostic_msgs::msg::DiagnosticStatus status(
-    const Localizer & localizer, bool has_map, double now) const;
+    const Localizer & localizer, bool has_map, double now,
+    const std::vector<SensorId> & scan_sensors = {Localizer::kPointCloudSensor}) const;
 
 private:
   Params params_;

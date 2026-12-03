@@ -167,6 +167,7 @@ void Localizer::initialize(ParticleFilter filter, const Time & stamp)
   const Eigen::Vector3d bias = current().angular_velocity_bias;
   base_ = FilterState{std::move(filter), stamp, {}, {}, 0, 0, {}, bias};
   history_.clear();
+  last_scans_.clear();
   initialized_ = true;
   twists_.pruneBefore(stamp);
 }
@@ -277,9 +278,24 @@ LocalizerStatus Localizer::updateWithPointCloud(
   if (stamp < base_.stamp) {
     return LocalizerStatus::kStaleStamp;  // before building the model, which may be costly
   }
-  return update(
+  const LocalizerStatus status = update(
     sensor, point_cloud_likelihood_->createMeasurementModel(points, samplePoints(points, stamp)),
     stamp);
+  if (status == LocalizerStatus::kOk && params_.scan_constraints.enabled) {
+    if (last_scans_.size() <= sensor) {
+      last_scans_.resize(sensor + 1);
+    }
+    last_scans_[sensor] = std::move(points);
+  }
+  return status;
+}
+
+std::optional<Matrix6d> Localizer::lastScanConstraints(SensorId sensor) const
+{
+  if (sensor >= last_scans_.size() || last_scans_[sensor].empty()) {
+    return std::nullopt;
+  }
+  return scanConstraints(last_scans_[sensor], params_.scan_constraints.params);
 }
 
 LocalizerStatus Localizer::updateWithPose(

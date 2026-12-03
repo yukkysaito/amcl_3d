@@ -43,7 +43,8 @@ void LocalizationDiagnostics::reset()
 }
 
 DiagnosticStatus LocalizationDiagnostics::status(
-  const Localizer & localizer, bool has_map, double now) const
+  const Localizer & localizer, bool has_map, double now,
+  const std::vector<SensorId> & scan_sensors) const
 {
   DiagnosticStatus status;
   status.name = "localization";
@@ -85,6 +86,21 @@ DiagnosticStatus LocalizationDiagnostics::status(
   if (position_stddev > params_.max_position_stddev) {
     raise(DiagnosticStatus::WARN, "uncertain position");
   }
+  std::optional<WeakestDirection> weakest;
+  if (params_.min_scan_constraint_ratio > 0.0) {
+    std::optional<Matrix6d> constraints;
+    for (const SensorId sensor : scan_sensors) {
+      if (const auto c = localizer.lastScanConstraints(sensor)) {
+        constraints = constraints.value_or(Matrix6d::Zero()) + *c;
+      }
+    }
+    if (constraints) {
+      weakest = weakestPositionDirection(*constraints);
+      if (weakest->ratio < params_.min_scan_constraint_ratio) {
+        raise(DiagnosticStatus::WARN, "scan degenerate");
+      }
+    }
+  }
   for (size_t i = 0; i < problems.size(); ++i) {
     status.message += (i > 0 ? "; " : "") + problems[i];
   }
@@ -104,6 +120,14 @@ DiagnosticStatus LocalizationDiagnostics::status(
   status.values.push_back(keyValue(
     "effective sample size ratio",
     format(particle_num > 0.0 ? localizer.effectiveSampleSize() / particle_num : 0.0)));
+  if (weakest) {
+    const Eigen::Vector3d direction = estimate.pose.orientation * weakest->direction;
+    status.values.push_back(keyValue("scan constraint ratio", format(weakest->ratio, "%.4f")));
+    status.values.push_back(keyValue(
+      "least constrained direction (global frame)", format(direction.x(), "%.2f") + " " +
+                                                      format(direction.y(), "%.2f") + " " +
+                                                      format(direction.z(), "%.2f")));
+  }
   status.values.push_back(
     keyValue("expansion resets", std::to_string(localizer.expansionResetCount())));
   status.values.push_back(keyValue("sensor resets", std::to_string(localizer.sensorResetCount())));

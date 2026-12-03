@@ -120,6 +120,7 @@ private:
   size_t reported_expansion_resets_ = 0;
   size_t reported_sensor_resets_ = 0;
   LocalizationDiagnostics diagnostics_;
+  std::vector<SensorId> scan_sensors_;  // one per point cloud topic
 
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;

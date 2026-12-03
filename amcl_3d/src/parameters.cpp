@@ -236,6 +236,14 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   p.diagnostics.max_position_stddev = declare<double>(
     node, "diagnostics.max_position_stddev", 1.0,
     "WARN when the horizontal position std dev exceeds this [m]");
+  p.diagnostics.min_scan_constraint_ratio = declare<double>(
+    node, "diagnostics.min_scan_constraint_ratio", 0.01,
+    "WARN when the scans constrain the least constrained direction of the position less than "
+    "this fraction of the most constrained one, e.g. in a tunnel (0: not computed)");
+  if (!(p.diagnostics.min_scan_constraint_ratio >= 0.0)) {
+    throw std::invalid_argument(
+      "parameter 'diagnostics.min_scan_constraint_ratio' must not be negative");
+  }
   p.scan_deskew.time_field = declare<std::string>(
     node, "scan_deskew.time_field", "",
     "Per-point time field of the scans for motion compensation (empty: disabled)");
@@ -547,6 +555,9 @@ Amcl3dParams declareParams(rclcpp::Node & node)
     "CPU threads of the filter (0: all hardware threads, often slower)");
   Amcl3dParams params{
     declareLocalizerParams(node, thread_num), declareNodeParams(node, thread_num)};
+  // the diagnostics ask the localizer for the scan constraints
+  params.localizer.scan_constraints.enabled =
+    params.node.diagnostics_period > 0.0 && params.node.diagnostics.min_scan_constraint_ratio > 0.0;
   if (!(params.node.time_jump_threshold > params.localizer.max_measurement_delay)) {
     throw std::invalid_argument(
       "parameter 'time_jump_threshold' must be larger than 'max_measurement_delay'");
