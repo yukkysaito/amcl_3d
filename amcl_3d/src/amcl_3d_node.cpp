@@ -7,6 +7,7 @@
 #include <tf2_eigen/tf2_eigen.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -110,7 +111,15 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   particles_pub_ =
     create_publisher<geometry_msgs::msg::PoseArray>("~/debug/particles", rclcpp::QoS(1));
 
-  if (params_.node.map_pcd_file.empty()) {
+  const NodeParams::MapTiles & tiles = params_.node.map_tiles;
+  if (!tiles.directory.empty()) {
+    map_tiles_ = std::make_unique<MapTiles>(tiles.directory, tiles.metadata);
+    RCLCPP_INFO(
+      get_logger(), "%zu map tiles in %s, loaded within %.0f m of the estimate",
+      map_tiles_->tiles().size(), tiles.directory.c_str(), tiles.load_radius);
+    map_tiles_timer_ =
+      create_wall_timer(std::chrono::milliseconds(200), [this]() { updateMapTiles(); });
+  } else if (params_.node.map_pcd_file.empty()) {
     map_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
       "~/input/map", rclcpp::QoS(1).transient_local().reliable(),
       std::bind(&Amcl3dNode::onMap, this, _1));
@@ -119,7 +128,7 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
     if (pcl::io::loadPCDFile(params_.node.map_pcd_file, *map) != 0) {
       throw std::runtime_error("failed to load the map: " + params_.node.map_pcd_file);
     }
-    setMap(map);
+    setMapPoints(map);
   }
   initial_pose_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
     "~/input/initialpose", rclcpp::QoS(1), std::bind(&Amcl3dNode::onInitialPose, this, _1));
@@ -187,18 +196,68 @@ std::optional<Eigen::Isometry3d> Amcl3dNode::lookupTransform(
   }
 }
 
-void Amcl3dNode::setMap(const PointCloud::Ptr & map)
+Amcl3dNode::MapBuild Amcl3dNode::buildMap(const PointCloud::Ptr & map, const NodeParams & params)
+{
+  MapBuild build;
+  build.point_num = map->size();
+  build.likelihood = createPointCloudLikelihood(map, params.point_cloud_likelihood);
+  build.sampler = std::make_unique<GroundPoseSampler>(*map, params.global_localization.sampler);
+  return build;
+}
+
+void Amcl3dNode::setMap(MapBuild build)
+{
+  RCLCPP_INFO(get_logger(), "%s", build.likelihood->description().c_str());
+  localizer_->setPointCloudLikelihood(build.likelihood);
+  global_sampler_ = std::move(build.sampler);
+  RCLCPP_INFO(get_logger(), "map set: %zu points", build.point_num);
+}
+
+void Amcl3dNode::setMapPoints(const PointCloud::Ptr & map)
 {
   try {
-    const auto likelihood = createPointCloudLikelihood(map, params_.node.point_cloud_likelihood);
-    RCLCPP_INFO(get_logger(), "%s", likelihood->description().c_str());
-    localizer_->setPointCloudLikelihood(likelihood);
-    global_sampler_ =
-      std::make_unique<GroundPoseSampler>(*map, params_.node.global_localization.sampler);
-    RCLCPP_INFO(get_logger(), "map received: %zu points", map->size());
+    setMap(buildMap(map, params_.node));
   } catch (const std::invalid_argument & e) {
     RCLCPP_ERROR(get_logger(), "invalid map: %s", e.what());
   }
+}
+
+void Amcl3dNode::updateMapTiles()
+{
+  if (map_load_.valid()) {
+    if (map_load_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      return;
+    }
+    map_center_ = map_load_center_;  // also on failure: retried once the estimate moves on
+    try {
+      setMap(map_load_.get());
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(get_logger(), "map tiles not loaded: %s", e.what());
+    }
+  }
+  if (!localizer_->isInitialized()) {
+    return;
+  }
+  const NodeParams::MapTiles & params = params_.node.map_tiles;
+  const Eigen::Vector2d position = localizer_->estimate().pose.position.head<2>();
+  if (map_center_ && (position - *map_center_).norm() < params.update_distance) {
+    return;
+  }
+  std::vector<MapTiles::Tile> tiles = map_tiles_->near(position, params.load_radius);
+  if (tiles.empty()) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), kThrottleMs, "no map tiles within %.0f m of (%.1f, %.1f)",
+      params.load_radius, position.x(), position.y());
+    return;
+  }
+  RCLCPP_INFO(
+    get_logger(), "loading %zu map tiles around (%.1f, %.1f)", tiles.size(), position.x(),
+    position.y());
+  map_load_center_ = position;
+  map_load_ =
+    std::async(std::launch::async, [tiles = std::move(tiles), node_params = params_.node]() {
+      return buildMap(MapTiles::load(tiles), node_params);
+    });
 }
 
 void Amcl3dNode::onMap(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg)
@@ -211,7 +270,7 @@ void Amcl3dNode::onMap(const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg
   }
   PointCloud::Ptr map = toPointCloud(*msg);
   pcl::transformPointCloud(*map, *map, global_from_map->matrix().cast<float>());
-  setMap(map);
+  setMapPoints(map);
 }
 
 void Amcl3dNode::onInitialPose(
@@ -493,6 +552,9 @@ void Amcl3dNode::onInitialized()
   diagnostics_.reset();
   reported_expansion_resets_ = 0;
   reported_sensor_resets_ = 0;
+  if (map_tiles_) {
+    updateMapTiles();  // initialized elsewhere: load there now
+  }
 }
 
 void Amcl3dNode::publishDiagnostics()

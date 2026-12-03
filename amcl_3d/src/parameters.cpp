@@ -143,6 +143,26 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   p.base_frame_id = declare<std::string>(node, "base_frame_id", "base_link", "Vehicle frame");
   p.map_pcd_file = declare<std::string>(
     node, "map_pcd_file", "", "PCD map loaded at startup (empty: subscribe to the map topic)");
+  p.map_tiles.directory = declare<std::string>(
+    node, "map_tiles.directory", "",
+    "Directory of PCD map tiles loaded around the estimate (empty: map_pcd_file or the topic)");
+  p.map_tiles.metadata = declare<std::string>(
+    node, "map_tiles.metadata", "",
+    "File of the tile bounds ('<file>: [min x, min y]', x_resolution, y_resolution); empty: "
+    "read every tile once at startup");
+  p.map_tiles.load_radius = declare<double>(
+    node, "map_tiles.load_radius", 150.0, "Tiles within this of the estimate are loaded [m]");
+  p.map_tiles.update_distance = declare<double>(
+    node, "map_tiles.update_distance", 50.0,
+    "The tiles are reloaded once the estimate is this far from the last center [m]");
+  if (!p.map_tiles.directory.empty() && !p.map_pcd_file.empty()) {
+    throw std::invalid_argument("set either 'map_pcd_file' or 'map_tiles.directory', not both");
+  }
+  if (!(p.map_tiles.update_distance > 0.0 &&
+        p.map_tiles.update_distance < p.map_tiles.load_radius)) {
+    throw std::invalid_argument(
+      "parameter 'map_tiles.update_distance' must be positive and below 'map_tiles.load_radius'");
+  }
   p.transform_tolerance = declare<double>(
     node, "transform_tolerance", 0.1, "Future dating of the map->odom transform [s]");
   p.tf_timeout = declare<double>(node, "tf_timeout", 0.1, "Timeout of transform lookups [s]");

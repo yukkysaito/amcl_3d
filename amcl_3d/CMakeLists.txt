@@ -42,6 +42,7 @@ add_library(${PROJECT_NAME}_component SHARED
   src/amcl_3d_node.cpp
   src/conversions.cpp
   src/diagnostics.cpp
+  src/map_tiles.cpp
   src/parameters.cpp
 )
 target_compile_options(${PROJECT_NAME}_component PRIVATE -Wall -Wextra -Wpedantic)
@@ -71,6 +72,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME}_component)
   ament_add_gtest(test_diagnostics test/test_diagnostics.cpp)
   target_link_libraries(test_diagnostics ${PROJECT_NAME}_component)
+  ament_add_gtest(test_map_tiles test/test_map_tiles.cpp)
+  target_link_libraries(test_map_tiles ${PROJECT_NAME}_component)
 endif()
 
 ament_package()

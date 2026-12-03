@@ -1,6 +1,7 @@
 // End-to-end tests of the ROS 2 interface with a synthetic map and scans.
 #include <gtest/gtest.h>
 #include <pcl/common/transforms.h>
+#include <pcl/io/pcd_io.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -13,6 +14,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -567,6 +570,44 @@ TEST_F(Amcl3dNodeTest, ReportsHealthOnDiagnostics)
   EXPECT_NE(last->status.at(0).message.find("do not fit"), std::string::npos);
 }
 
+TEST_F(Amcl3dNodeTest, LoadsMapTilesAroundTheEstimate)
+{
+  // the room in two tiles, and a far one that must not be loaded (unreadable)
+  namespace fs = std::filesystem;
+  const fs::path directory = fs::temp_directory_path() / "amcl_3d_node_map_tiles";
+  fs::remove_all(directory);
+  fs::create_directories(directory);
+  PointCloud west, east;
+  for (const auto & point : *map_) {
+    (point.x < 4.0f ? west : east).push_back(point);
+  }
+  pcl::io::savePCDFileBinary((directory / "west.pcd").string(), west);
+  pcl::io::savePCDFileBinary((directory / "east.pcd").string(), east);
+  std::ofstream((directory / "far.pcd").string()) << "not a pcd";
+  std::ofstream((directory / "metadata.yaml").string())
+    << "x_resolution: 4\ny_resolution: 6\n"
+    << "west.pcd: [0, -0.5]\neast.pcd: [4, -0.5]\nfar.pcd: [1000, 1000]\n";
+
+  start(
+    {{"map_tiles.directory", directory.string()},
+     {"map_tiles.metadata", (directory / "metadata.yaml").string()},
+     {"map_tiles.load_radius", 30.0},
+     {"map_tiles.update_distance", 10.0},
+     {"diagnostics.period", 0.1}});
+  using diagnostic_msgs::msg::DiagnosticArray;
+  bool has_map = false;
+  const auto sub = io_->create_subscription<DiagnosticArray>(
+    "/diagnostics", 10, [&has_map](DiagnosticArray::SharedPtr msg) {
+      has_map = msg->status.at(0).message != "no map";
+    });
+  publishInitialPose();  // loads the tiles around it
+  ASSERT_TRUE(spinUntil([&] { return has_map; }, 5s));
+  publishScans(30);
+  EXPECT_LT(positionError(), 0.1);
+  EXPECT_LT(orientationError(), 1.0 * M_PI / 180.0);
+  fs::remove_all(directory);
+}
+
 TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
 {
   const std::vector<std::vector<rclcpp::Parameter>> invalid{
@@ -576,6 +617,8 @@ TEST_F(Amcl3dNodeTest, RejectsInconsistentInputsAtStartup)
     {{"velocity_source.angular", "wheel"}},
     {{"velocity_source.window", 0.0}},
     {{"diagnostics.poor_scan_num", 0}},
+    {{"map_tiles.directory", "/tmp"}, {"map_pcd_file", "/tmp/map.pcd"}},
+    {{"map_tiles.load_radius", 50.0}, {"map_tiles.update_distance", 50.0}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss", "gnss"}}},
     {{"pose_inputs.names", std::vector<std::string>{"gnss"}},
      {"pose_inputs.gnss.components", std::vector<bool>(6, false)}},
