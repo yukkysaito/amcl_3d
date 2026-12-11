@@ -332,13 +332,25 @@ all have normals across it. `diagnostics.min_scan_constraint_ratio` (0.01) repor
 degenerate", with the direction. The ratio costs ~2 ms for these 1500-point scans, so the node
 computes it per diagnostics status, not per scan.
 
-The localization accuracy in the tunnel is not measured: the available map (x2_dev 2432, version
-2026-10-21) does not cover it (the drive enters the map at 475 s). Started at 478 s, 18 s before
-the exit, with the 0.5 m forward offset of the protocol, the filter kept the lateral error at
-0.03 m but the forward error grew to 2.5 m inside the tunnel, with a forward std dev of 0.1 m:
-the particles do not spread along the axis as they should when the scans do not constrain it (the
-reference there is Autoware's EKF, which runs its NDT in the same tunnel). The forward error
-went back below 0.3 m 30 s after the exit.
+In the tunnel the reference cannot be used for the forward error. Autoware's EKF follows the wheel
+odometry there (its NDT has the same degenerate scans), and the odometry reads 0.25 % long: the
+reference ends 3.2 m ahead at the exit and comes back in 480-500 s, moving 3.3 m less than the
+odometry. Instead, the reference for the forward position in the tunnel is the wheel odometry
+between the reference at 345 s and at 510 s (both outside the tunnel), scaled to the distance
+between them (0.9975). With a map that covers the tunnel (prd_jt 2578, version 2026-12-07), the
+whole drive from 30 s, seed 1:
+
+| 345-510 s (the tunnel) | forward error: RMSE / max | forward std dev |
+|---|---|---|
+| amcl_3d | 0.13 / 0.36 m | 0.16 (5-95 %: 0.08-0.23) m |
+| Autoware's EKF (the reference elsewhere) | 1.8 / 3.5 m | |
+
+The scans alone agree: placed at the reference pose shifted along the heading (10 scans
+averaged), they fit the map best 2.9-3.2 m behind it at 485-495 s, on this map and on x2_dev 2432.
+Against the reference, the forward RMSE of the whole drive is 0.66 m, which is mostly the tunnel.
+An earlier version of this section reported that the forward error grows to 2.5 m inside the
+tunnel with a 0.1 m std dev. That run started at 478 s, and the 2.5 m was the reference coming
+back, not the filter.
 
 ### Absolute pose input (GNSS)
 
