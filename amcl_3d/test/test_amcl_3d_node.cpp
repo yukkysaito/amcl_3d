@@ -316,9 +316,42 @@ TEST_P(Amcl3dNodeDelayTest, FusesDelayedScansAndPublishesTheNewestEstimate)
 // replayed with one importance update per scan and with tempered SMC
 INSTANTIATE_TEST_SUITE_P(Updates, Amcl3dNodeDelayTest, ::testing::Bool());
 
-TEST_F(Amcl3dNodeTest, GlobalLocalizationService)
+TEST_F(Amcl3dNodeTest, GlobalLocalizationSearchesTheNewestScanInTheMap)
 {
   start({
+    // a room: finer than the default 1 m
+    {"global_localization.search.resolution", 0.2},
+    {"global_localization.search.level_num", 5},
+  });
+  auto client = io_->create_client<std_srvs::srv::Trigger>("/amcl_3d/global_localization");
+  ASSERT_TRUE(client->wait_for_service(2s));
+  const auto call = [&]() {
+    auto future = client->async_send_request(std::make_shared<std_srvs::srv::Trigger::Request>())
+                    .future.share();
+    EXPECT_TRUE(spinUntil([&] { return future.wait_for(0s) == std::future_status::ready; }, 2s));
+    return future.get();
+  };
+  EXPECT_FALSE(call()->success) << "no scan yet";
+
+  // not initialized: the scan is kept for the search, no pose
+  points_pub_->publish(toMsg(scan_, "lidar", io_->now()));
+  spinUntil([] { return false; }, 200ms);
+  ASSERT_EQ(pose_count_, 0);
+  const auto response = call();
+  ASSERT_TRUE(response->success) << response->message;
+  // the particles start around the candidates once the search finished
+  ASSERT_TRUE(spinUntil([&] { return pose_count_ > 0; }, 10s));
+  // the candidates' particles start with 0.03 rad of roll and pitch (a gravity off the map's
+  // vertical): the scans settle them
+  publishScans(40);
+  EXPECT_LT(positionError(), 0.1);
+  EXPECT_LT(orientationError(), 1.5 * M_PI / 180.0);
+}
+
+TEST_F(Amcl3dNodeTest, GlobalLocalizationSpreadsParticlesUniformly)
+{
+  start({
+    {"global_localization.method", "uniform"},
     {"resampling.type", "kld"},
     {"resampling.kld.max_particle_num", 20000},
     {"global_localization.particle_num", 20000},

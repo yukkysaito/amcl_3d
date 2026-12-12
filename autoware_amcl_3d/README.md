@@ -75,8 +75,14 @@ pose), and NDT's debug topics.
   moved `map.update_distance` (50 m). The likelihood is rebuilt in the background. The previous
   one stays in use meanwhile.
 - **Initialization (`ndt_align_srv`):**
-  - `align.particle_num` particles are drawn from the guess and its covariance. pose_initializer
-    sends GNSS with a yaw variance of 10 rad², so the yaw is effectively unknown.
+  - The map is loaded around the guess. pose_initializer sends GNSS with a yaw variance of
+    10 rad², so the yaw is effectively unknown.
+  - The next scan is searched in the map around the guess (`BranchAndBoundSearch`, every yaw).
+    The roll and pitch come from the IMU's gravity, with the vehicle's own acceleration removed.
+    The region is 3 std devs of the guess, at least 10 m, plus the distance driven since the
+    guess, ±3 m in height.
+  - The particles start around the candidates and from the guess. The guess stays a prior of its
+    own, so wrong candidates cannot take every particle away from it.
   - Scans are fused until all particles gather within `align.max_position_stddev` and
     `align.max_yaw_stddev`. This checks every particle, not only the most likely cluster, so a
     second mode left elsewhere does not count as converged.
@@ -85,6 +91,9 @@ pose), and NDT's debug topics.
   - The filter then continues from the answer with `initial_particle_num` particles. The reset
     that pose_initializer sends back with its own covariance is ignored.
   - `/initialpose3d` from elsewhere (RViz, the DIRECT method) re-initializes the filter.
+  - On the Odaiba rosbag this was within 0.06-1.1 m at 5 standstills (0.36-19 m with particles
+    from the guess alone, see
+    [docs/evaluation.md](../docs/evaluation.md#in-autoware-initialization-through-pose_initializer)).
 - **Activation:** deactivated by default, as ekf_localizer and ndt_scan_matcher. pose_initializer
   activates the node after the initialization. While deactivated, nothing is published and scans
   are used only by an alignment.

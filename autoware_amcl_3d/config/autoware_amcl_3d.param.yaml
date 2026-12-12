@@ -22,16 +22,42 @@
       radius: 150.0          # [m]
       update_distance: 50.0  # [m]
 
-    # ndt_align_srv (pose_initializer, e.g. from GNSS with an unknown yaw): particle_num particles
-    # drawn from the guess, then the scans until all of them gather (not only the most likely
-    # cluster) within the std devs, after at least min_scan_num scans; reliable if they did
-    # before `timeout` and the best particle fits the map (diagnostics.min_scan_likelihood).
+    # ndt_align_srv (pose_initializer, e.g. from GNSS with an unknown yaw):
+    # 1. the map is loaded around the guess, and the next scan is searched in it
+    #    (BranchAndBoundSearch, every yaw), `sigmas` horizontal std devs of the guess around it
+    #    but at least `min_radius`, plus the distance driven since the guess (the map loads first;
+    #    the yaw is unknown), `half_height` above and below; roll and pitch from the IMU's
+    #    gravity. On the Odaiba rosbag (1 m guess, docs/evaluation.md) the best candidate was right
+    #    in 87 % of the scans and one of the 5 in 97 %, in 0.3 s (median, at most 0.9 s); the
+    #    misses were in a tunnel, where the scans repeat along it.
+    # 2. the particles: search.particle_num around the candidates and particle_num from the guess
+    #    (its horizontal spread grown by the distance driven), which stays a prior of its own:
+    #    wrong candidates cannot take every particle away from it. Then the scans until all
+    #    particles gather (not only the most likely cluster) within the std devs, after at least
+    #    min_scan_num scans; reliable if they did before `timeout` and the best particle fits the
+    #    map (diagnostics.min_scan_likelihood).
     align:
+      search:
+        resolution: 1.0          # [m] finest voxels
+        level_num: 6             # voxels up to 32 m
+        yaw_step: 0.015          # [rad]
+        max_range: 80.0     # [m] farther points are not searched (0: all): roll and pitch errors move them most
+        max_point_num: 1000      # scan points searched
+        min_score: 0.3           # candidates have this fraction of the scan points in map voxels
+        max_candidate_num: 5
+        min_candidate_distance: 2.0  # [m] candidates are distinct this far apart ...
+        min_candidate_yaw: 0.3       # [rad] ... or turned this much
+        timeout: 5.0             # [s] the best candidates found so far after this
+        particle_num: 2000       # around the candidates
+        candidate_stddev: [0.5, 0.5, 0.3, 0.03, 0.03, 0.05]  # x, y, z [m], roll, pitch, yaw [rad]
+        min_radius: 10.0         # [m]
+        sigmas: 3.0
+        half_height: 3.0         # [m] GNSS heights fitted to the map were up to 2 m off
       particle_num: 5000
       min_scan_num: 5
       max_position_stddev: 0.1  # [m] horizontal
       max_yaw_stddev: 0.02      # [rad]
-      timeout: 20.0             # [s] includes loading the map
+      timeout: 20.0             # [s] includes loading the map and the search
 
     # as stop_filter: kinematic_state has a zero twist below both
     stop_filter:

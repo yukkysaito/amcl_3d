@@ -263,11 +263,34 @@
     #     stddev_override: [0.0, 0.0, 0.0, 0.0, 0.0, 0.05]
     #     outlier_distance: 3.0
 
-    # ~/global_localization service (std_srvs/Trigger); use resampling.type: kld with it
+    # ~/global_localization service (std_srvs/Trigger): localization without a pose.
+    # search: the newest scan is searched in the whole map in the background (scans are not fused
+    #   meanwhile; the twists since move the result to the present): the poses (x, y, z, yaw)
+    #   where the most scan points fall into map voxels, roll and pitch from the IMU's gravity
+    #   (velocity_source.angular: imu), else the estimate's, else level. Exhaustive over the voxels
+    #   and the yaw steps, pruned by branch and bound on voxels of doubling size; a particle
+    #   cluster starts around each of the best distinct candidates. On the Autoware rosbags within
+    #   10 m of a guess (docs/evaluation.md): the best right in 87-100 %, one of 5 in 97-100 %, in
+    #   0.3-0.5 s; a whole large map takes longer (timeout).
+    # uniform: particle_num particles over the ground of the map (use resampling.type: kld).
     global_localization:
-      particle_num: 20000
-      cell_size: 1.0    # [m] grid to find the ground height
-      base_height: 0.0  # [m] base frame above the ground
+      method: search  # search | uniform
+      search:
+        resolution: 1.0      # [m] finest voxels (finer for rooms)
+        level_num: 6         # voxels up to resolution * 2^5
+        yaw_step: 0.015      # [rad] 0: the farthest point moves one voxel per step
+        max_range: 80.0     # [m] farther points are not searched (0: all): roll and pitch errors move them most
+        max_point_num: 1000  # scan points searched
+        min_score: 0.3       # candidates have this fraction of the scan points in map voxels
+        max_candidate_num: 5
+        min_candidate_distance: 2.0  # [m] distinct candidates are this far apart ...
+        min_candidate_yaw: 0.3       # [rad] ... or turned this much
+        timeout: 5.0         # [s] the best found so far after this (below 10 s)
+        particle_num: 2000   # around the candidates
+        candidate_stddev: [0.5, 0.5, 0.3, 0.03, 0.03, 0.05]  # x, y, z [m], roll, pitch, yaw [rad]
+      particle_num: 20000  # uniform
+      cell_size: 1.0       # [m] uniform: grid to find the ground height
+      base_height: 0.0     # [m] uniform: base frame above the ground
 
     augmented_mcl:
       enabled: false

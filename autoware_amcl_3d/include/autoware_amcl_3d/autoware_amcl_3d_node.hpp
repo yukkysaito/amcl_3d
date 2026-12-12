@@ -23,6 +23,9 @@
 #include <string>
 
 #include "amcl_3d/diagnostics.hpp"
+#include "amcl_3d/global_search_task.hpp"
+#include "amcl_3d/parameters.hpp"
+#include "amcl_3d_core/global_search/gravity_attitude.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
 #include "autoware_amcl_3d/differential_map.hpp"
@@ -46,10 +49,21 @@ struct NodeParams
     double radius;           // [m]
     double update_distance;  // [m]
   } map;
-  /// ndt_align_srv: particles drawn from the guess (e.g. GNSS, unknown yaw), then scans until all
-  /// of them gather (not only the best cluster), at least `min_scan_num` and at most `timeout`.
+  /// ndt_align_srv: the next scan is searched in the map around the guess (e.g. GNSS, unknown
+  /// yaw; BranchAndBoundSearch), within `search_sigmas` of its horizontal std dev but at least
+  /// `search_min_radius`, plus the distance driven since the guess (the map loads first; the yaw,
+  /// hence the direction, is unknown), `search_half_height` vertically. The particles start as a
+  /// mixture: `search.particle_num` around the candidates and `particle_num` from the guess (its
+  /// spread grown by the distance driven), which stays a prior of its own so that wrong
+  /// candidates cannot take every particle away from it. Then the scans are fused until all
+  /// particles gather (not only the best cluster), after at least `min_scan_num` and at most
+  /// `timeout`.
   struct Align
   {
+    amcl_3d::GlobalSearchParams search;
+    double search_min_radius;  // [m]
+    double search_sigmas;
+    double search_half_height;  // [m]
     size_t particle_num;
     size_t min_scan_num;
     double max_position_stddev;  // [m] horizontal, of all particles
@@ -122,7 +136,14 @@ private:
   void onInitialized();
   /// Answers the pending alignment once its particles gathered or it timed out.
   void updateAlignment();
+  /// Searches `scan` around the guess once the map there is loaded.
+  void startSearch(
+    const std::shared_ptr<const amcl_3d::PointCloud> & scan, const amcl_3d::Time & stamp);
+  /// Starts the particles around the candidates of a finished search.
+  void pollSearch();
   void finishAlignment(bool converged);
+  /// Where the map is loaded: the guess of an alignment that is searching, else the estimate.
+  std::optional<Eigen::Vector2d> mapCenter() const;
 
   /// Requests the map cells around the estimate once it moved update_distance, and swaps in a
   /// finished build of the likelihood (built in the background; the previous map stays in use).
@@ -138,8 +159,8 @@ private:
     const std::string & target_frame, const std::string & source_frame, const rclcpp::Time & stamp);
 
   // declaration order matters: the parameters are declared before the localizer is built
-  NodeParams params_;
   size_t thread_num_;
+  NodeParams params_;
   amcl_3d::PointCloudLikelihoodParams likelihood_params_;
   std::unique_ptr<amcl_3d::Localizer> localizer_;
   amcl_3d::LocalizationDiagnostics diagnostics_;
@@ -148,9 +169,17 @@ private:
   bool activated_ = false;
   struct Alignment
   {
+    enum class Stage
+    {
+      kSearching,   // waiting for the map and a scan, then for the search
+      kConverging,  // fusing scans until the particles gather
+    } stage = Stage::kSearching;
+    amcl_3d::PoseWithCovariance guess;
+    amcl_3d::Time guess_stamp;
     std::shared_ptr<rmw_request_id_t> header;
     rclcpp::Time deadline;
     size_t scan_num = 0;
+    double driven = 0.0;  // [m] from the guess to the searched scan
   };
   std::optional<Alignment> alignment_;
   /// The answer of the last alignment: pose_initializer resets to it (/initialpose3d) with a
@@ -158,6 +187,9 @@ private:
   std::optional<geometry_msgs::msg::Pose> aligned_pose_;
 
   DifferentialMap map_;
+  std::shared_ptr<const amcl_3d::BranchAndBoundSearch> search_;  // of the map in use
+  amcl_3d::GlobalSearchTask search_task_;
+  amcl_3d::GravityAttitude gravity_;
   bool has_map_ = false;
   bool map_request_pending_ = false;
   std::optional<Eigen::Vector2d> map_center_;  // of the last request
@@ -167,6 +199,7 @@ private:
   {
     DifferentialMap map;
     std::shared_ptr<const amcl_3d::PointCloudLikelihood> likelihood;  // null without cells
+    std::shared_ptr<const amcl_3d::BranchAndBoundSearch> search;      // null without cells
   };
   std::future<MapBuild> map_build_;
 

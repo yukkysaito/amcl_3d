@@ -5,12 +5,24 @@
 #include <vector>
 
 #include "amcl_3d/diagnostics.hpp"
+#include "amcl_3d_core/global_search/branch_and_bound_search.hpp"
+#include "amcl_3d_core/global_search/multi_resolution_voxel_map.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
 
 namespace amcl_3d
 {
+/// A global search (BranchAndBoundSearch) and the particles started from its candidates.
+struct GlobalSearchParams
+{
+  MultiResolutionVoxelMap::Params map;
+  BranchAndBoundSearch::Params search;
+  size_t particle_num;
+  /// Particles around each candidate: x, y, z [m], roll, pitch, yaw [rad].
+  Vector6d candidate_stddev;
+};
+
 /// Parameters of the ROS wrapper. Algorithm parameters live in LocalizerParams.
 struct NodeParams
 {
@@ -85,10 +97,19 @@ struct NodeParams
   /// Scan likelihood and the map representation it is built on.
   PointCloudLikelihoodParams point_cloud_likelihood;
 
+  /// ~/global_localization: `kSearch` finds the newest scan in the map (BranchAndBoundSearch)
+  /// and starts a particle cluster around each candidate; `kUniform` spreads `particle_num`
+  /// particles over the ground of the map (GroundPoseSampler).
   struct GlobalLocalization
   {
+    enum class Method
+    {
+      kSearch,
+      kUniform
+    } method;
     size_t particle_num;
     GroundPoseSampler::Params sampler;
+    GlobalSearchParams search;
   } global_localization;
 
   /// Absolute poses of the base frame (e.g. GNSS position, GNSS heading, motion capture, another
@@ -155,6 +176,9 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num);
 /// `point_cloud_likelihood.*`.
 PointCloudLikelihoodParams declarePointCloudLikelihoodParams(
   rclcpp::Node & node, size_t thread_num);
+/// `<prefix>.*` of a global search.
+GlobalSearchParams declareGlobalSearchParams(
+  rclcpp::Node & node, const std::string & prefix, size_t thread_num);
 /// `diagnostics.*` but the period.
 LocalizationDiagnostics::Params declareDiagnosticsParams(rclcpp::Node & node);
 

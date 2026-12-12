@@ -442,6 +442,88 @@ grid. The points span -0.05 to +0.13 s around the stamp. Seeds 1-3:
   preprocessing (outlier filters, downsampling) and the random 16 000 points kept per sweep here
   are candidates.
 
+### Global localization: branch and bound search
+
+`global_search_evaluation <dataset_dir> <map_dir> [key=value ...]`: every 20 s of the drive, one
+scan (Autoware's NDT input) is searched with `BranchAndBoundSearch` in the map tiles within 150 m of
+a guess, the reference moved by a horizontal Gaussian of 1 m per axis as a GNSS fix would be. The
+region is 10 m around the guess, every yaw. A candidate is right within 2 m and 0.05 rad, which
+the particle filter then refines. 1 m voxels, 6 levels, 16 threads. The rows change one setting
+each from the one above:
+
+| Odaiba | scans | best right | one of 5 right | no candidate | timeouts | time (median / max) |
+|---|---|---|---|---|---|---|
+| best first, min_score 0.5, yaw step auto (~0.007 rad), 2000 points, ±5 m | 42 | 64 % | 71 % | 26 % | 26 | 5.0 / 5.1 s |
+| depth first | 42 | 83 % | 90 % | 7 % | 0 | 1.5 / 4.3 s |
+| min_score 0.3 \* | 63 | 67 % | 76 % | 8 % | 16 | 2.8 / 11.7 s |
+| yaw step 0.015 rad \* | 63 | 83 % | 92 % | 2 % | 4 | 1.4 / 7.4 s |
+| ... roll and pitch not leveled \* | 63 | 76 % | 79 % | 6 % | 10 | 2.0 / 9.2 s |
+| **±2 m, 1000 points** (the default) | 63 | **87 %** | **97 %** | 2 % | 0 | **0.33 / 0.93 s** |
+| 11-17 drive, the default | 18 | 100 % | 100 % | 0 % | 0 | 0.50 / 0.89 s |
+
+Every 30 s (42 scans) or 20 s (63). \* three runs at once with 8 threads each: slower, so more
+timeouts than alone.
+
+- Best first (the most promising node first, until 5 leaves) timed out on a quarter of the scans
+  without any candidate: the bounds of the coarse levels are loose, so it reaches the leaves late.
+  Depth first, the most promising child first (as Cartographer), finds good leaves early, which
+  raise the bar that prunes the rest, and a timeout still returns what it found.
+- The scores of the right poses were 0.4-0.9 (median 0.76): vehicles, vegetation and open areas
+  lower them, so `min_score` 0.5 missed two scans that 0.3 finds.
+- A coarser yaw step and fewer points speed it up more than they cost: the leaves are 1 m anyway.
+- Roll and pitch matter: a scan leveled wrongly by a degree puts far points into other voxels.
+  The rows above level it with the reference's attitude; the node has only the IMU. Its gravity
+  (`GravityAttitude`, over the 3 s before the scan) was 1.7 degrees off the reference's attitude
+  (median, 3.0 at the 95th percentile), as much as taking the scan as level (1.75): the map's
+  vertical seems tilted against gravity by about that much, which no sensor on the vehicle can
+  tell. Removing the vehicle's own acceleration (the change of the wheel speed and angular
+  velocity x velocity) cut the 95th percentile from 4.9 to 3.0 degrees (braking, turns), not the
+  median. Far points suffer most (1.7 degrees: 3 m at 100 m), so the search drops them
+  (`max_range`), and the particles start with 0.03 rad of roll and pitch for the filter to fix:
+
+  | Odaiba, every 20 s, ±3 m | best right | one of 5 right | time (median) |
+  |---|---|---|---|
+  | IMU, all points | 60 % | 65 % | 0.62 s |
+  | IMU, within 40 m | 75 % | 87 % | 0.14 s |
+  | IMU, within 60 m | 83 % | 91 % | 0.34 s |
+  | **IMU, within 80 m** (the default) | **86 %** | **92 %** | 0.41 s |
+  | level, within 60 m | 86 % | 87 % | 0.26 s |
+  | reference attitude, within 40 m | 79 % | 92 % | 0.13 s |
+  | 11-17 drive, IMU within 60 m (attitude 2.4 degrees off) | 100 % | 100 % | 0.77 s |
+- The misses: the first scan of the drive (the reference's attitude is off before the EKF
+  converged) and a scan in the tunnel, where the walls repeat along it: the best candidate was
+  13 m off along the tunnel. There the correct one was among the 5 in 3 of 4 scans.
+- Over 50 m around a guess 10 m off (32 scans), 66 % of the best candidates were right: the search
+  timed out (9 s) in dense streets. Pruning a node as soon as its remaining points cannot reach
+  the bar (`score()` stops early) raised it from 56 %.
+
+#### In Autoware: initialization through pose_initializer
+
+The Odaiba rosbag replayed through Autoware's map loader, pose_initializer (GNSS, the map height
+fitted) and autoware_amcl_3d, initialized with `/localization/initialize` at 9 places, 5 of them
+at a standstill as on a real vehicle; the horizontal error of `/localization/kinematic_state`
+against the recorded one right after the initialization (and its RMSE from 10 s on):
+
+| place | old: particles from the GNSS guess | search, candidates only | **search, candidates and the guess** |
+|---|---|---|---|
+| 5 s, stopped | 0.36 m (0.16) | 0.21 m (0.15) | **0.17 m** (0.15) |
+| 135 s, stopped | 0.46 m (0.12) | 0.23 m (0.11) | **0.11 m** (0.11) |
+| 760 s, stopped | 0.50 m (0.15) | 0.03 m (0.03) | **0.06 m** (0.03) |
+| 900 s, stopped | 19 m (17) | 1.6 m (0.80) | **1.0 m** (0.38) |
+| 1030 s, stopped | 3.3 m (3.3) | 1.1 m (1.1) | **1.1 m** (1.1) |
+| 280 s, 11 m/s | 0.52 m (0.07) | 11 m (7.0) | **0.09 m** (0.07) |
+| 600 s, 3-11 m/s | 0.04 m (0.03) | 0.08 m (0.04) | **0.08 m** (0.03) |
+| 920 s, stopped; 1100 s, 8 m/s | lost | lost | lost |
+
+- The GNSS heights were 35-40 m off the map before pose_initializer fitted them to the map's
+  ground; after it, within 2 m (hence ±3 m of search).
+- While driving, the vehicle moves on while the map loads (1.5-3 s): the search region grows by
+  the distance driven, which made it wide (29-44 m) and its candidates wrong at 280 s. The guess
+  stays a prior of its own (5000 particles besides the 2000 around the candidates), so wrong
+  candidates cannot take every particle away from it; at a standstill this changed little.
+- At 920 s and 1100 s (and 1030 s, 1 m off) the scans barely fit the map anywhere (best per-point
+  likelihood 1e-5-1e-4 against 0.01-0.3 elsewhere): the place has changed since the map.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with

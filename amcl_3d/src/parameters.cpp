@@ -202,6 +202,20 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
 
   p.point_cloud_likelihood = declarePointCloudLikelihoodParams(node, thread_num);
 
+  const std::string method = declare<std::string>(
+    node, "global_localization.method", "search",
+    "'search' (the newest scan in the map, BranchAndBoundSearch) or 'uniform' (particles over "
+    "the whole map)");
+  if (method == "search") {
+    p.global_localization.method = NodeParams::GlobalLocalization::Method::kSearch;
+  } else if (method == "uniform") {
+    p.global_localization.method = NodeParams::GlobalLocalization::Method::kUniform;
+  } else {
+    throw std::invalid_argument(
+      "parameter 'global_localization.method' must be 'search' or 'uniform': " + method);
+  }
+  p.global_localization.search =
+    declareGlobalSearchParams(node, "global_localization.search", thread_num);
   p.global_localization.particle_num = declareCount(
     node, "global_localization.particle_num", 20000, "Particles drawn over the whole map");
   p.global_localization.sampler.cell_size = declare<double>(
@@ -262,6 +276,56 @@ size_t declareThreadNum(rclcpp::Node & node)
   return declareCount(
     node, "thread_num", LikelihoodField::Params{}.thread_num,
     "CPU threads of the filter (0: all hardware threads, often slower)");
+}
+
+GlobalSearchParams declareGlobalSearchParams(
+  rclcpp::Node & node, const std::string & prefix, size_t thread_num)
+{
+  GlobalSearchParams p;
+  const BranchAndBoundSearch::Params defaults;
+  p.map.resolution =
+    declare<double>(node, prefix + ".resolution", 1.0, "Voxel size of the finest search level [m]");
+  p.map.level_num =
+    declareCount(node, prefix + ".level_num", 6, "Search levels, each voxel twice as large");
+  p.search.yaw_step = declare<double>(
+    node, prefix + ".yaw_step", defaults.yaw_step,
+    "Yaw step [rad] (0: the farthest scan point moves by one voxel)");
+  p.search.max_range = declare<double>(
+    node, prefix + ".max_range", 80.0,
+    "Scan points farther are not searched [m] (0: all): roll and pitch errors move them most");
+  p.search.max_point_num = declareCount(
+    node, prefix + ".max_point_num", defaults.max_point_num, "Scan points searched at most");
+  p.search.min_score = declare<double>(
+    node, prefix + ".min_score", defaults.min_score,
+    "Candidates have at least this fraction of the scan points in map voxels");
+  p.search.max_candidate_num = declareCount(
+    node, prefix + ".max_candidate_num", defaults.max_candidate_num,
+    "Distinct candidates, a particle cluster each");
+  p.search.min_candidate_distance = declare<double>(
+    node, prefix + ".min_candidate_distance", defaults.min_candidate_distance,
+    "Candidates are distinct this far apart [m] ...");
+  p.search.min_candidate_yaw = declare<double>(
+    node, prefix + ".min_candidate_yaw", defaults.min_candidate_yaw,
+    "... or turned this much [rad]");
+  p.search.timeout = declare<double>(
+    node, prefix + ".timeout", defaults.timeout,
+    "The candidates found so far after this long [s] (< 10 s: the twists are kept that long)");
+  p.search.thread_num = thread_num;
+  p.particle_num =
+    declareCount(node, prefix + ".particle_num", 2000, "Particles around the candidates");
+  p.candidate_stddev = declareVector6(
+    node, prefix + ".candidate_stddev", (Vector6d() << 0.5, 0.5, 0.3, 0.03, 0.03, 0.05).finished(),
+    "Particles around each candidate: x, y, z [m], roll, pitch, yaw [rad]");
+  if (
+    !(p.map.resolution > 0.0) || p.map.level_num == 0 || p.particle_num == 0 ||
+    p.search.max_candidate_num == 0 || p.search.max_point_num == 0 ||
+    !(p.search.timeout > 0.0 && p.search.timeout < 10.0)) {
+    throw std::invalid_argument(
+      "parameters '" + prefix +
+      ".*': resolution, level_num, particle_num, max_candidate_num and max_point_num must be "
+      "positive, timeout within (0, 10) s");
+  }
+  return p;
 }
 
 LocalizationDiagnostics::Params declareDiagnosticsParams(rclcpp::Node & node)

@@ -96,6 +96,9 @@ protected:
       {"initial_particle_num", 300},
       {"scan_filter.voxel_size", 0.2},
       {"align.particle_num", 3000},
+      // a room: finer than the default 1 m
+      {"align.search.resolution", 0.2},
+      {"align.search.level_num", 5},
       {"motion_model.twist.linear_noise_bias", 0.02},
       {"motion_model.twist.angular_noise_bias", 0.005},
     });

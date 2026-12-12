@@ -172,6 +172,8 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   }
   global_localization_srv_ = create_service<std_srvs::srv::Trigger>(
     "~/global_localization", std::bind(&Amcl3dNode::onGlobalLocalization, this, _1, _2));
+  global_search_timer_ =
+    create_wall_timer(std::chrono::milliseconds(100), [this]() { pollGlobalSearch(); });
   if (params_.node.diagnostics_period > 0.0) {
     diagnostics_pub_ =
       create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
@@ -202,7 +204,13 @@ Amcl3dNode::MapBuild Amcl3dNode::buildMap(const PointCloud::Ptr & map, const Nod
   MapBuild build;
   build.point_num = map->size();
   build.likelihood = createPointCloudLikelihood(map, params.point_cloud_likelihood);
-  build.sampler = std::make_unique<GroundPoseSampler>(*map, params.global_localization.sampler);
+  const auto & global = params.global_localization;
+  if (global.method == NodeParams::GlobalLocalization::Method::kSearch) {
+    build.search = std::make_shared<BranchAndBoundSearch>(
+      std::make_shared<MultiResolutionVoxelMap>(*map, global.search.map), global.search.search);
+  } else {
+    build.sampler = std::make_unique<GroundPoseSampler>(*map, global.sampler);
+  }
   return build;
 }
 
@@ -211,6 +219,7 @@ void Amcl3dNode::setMap(MapBuild build)
   RCLCPP_INFO(get_logger(), "%s", build.likelihood->description().c_str());
   localizer_->setPointCloudLikelihood(build.likelihood);
   global_sampler_ = std::move(build.sampler);
+  global_search_ = std::move(build.search);
   RCLCPP_INFO(get_logger(), "map set: %zu points", build.point_num);
 }
 
@@ -313,8 +322,35 @@ void Amcl3dNode::onGlobalLocalization(
   const std_srvs::srv::Trigger::Request::SharedPtr /*request*/,
   std_srvs::srv::Trigger::Response::SharedPtr response)
 {
+  response->success = false;
+  if (params_.node.global_localization.method == NodeParams::GlobalLocalization::Method::kSearch) {
+    if (!global_search_) {
+      response->message = "no map";
+    } else if (!last_scan_) {
+      response->message = "no scan";
+    } else if (global_search_task_.running()) {
+      response->message = "a search is running";
+    } else {
+      // roll and pitch: gravity, else the estimate's, else level
+      Eigen::Quaterniond attitude = Eigen::Quaterniond::Identity();
+      if (gravity_.attitude()) {
+        attitude = *gravity_.attitude();
+      } else if (localizer_->isInitialized()) {
+        attitude = attitudeOf(localizer_->estimate().pose.orientation);
+      }
+      const MultiResolutionVoxelMap & map = global_search_->map();
+      SearchRegion region;
+      region.positions = Eigen::AlignedBox3d(
+        map.minIndex().cast<double>() * map.resolution(),
+        (map.maxIndex() + Eigen::Vector3i::Ones()).cast<double>() * map.resolution());
+      global_search_task_.start(global_search_, last_scan_, attitude, region, last_scan_stamp_);
+      response->success = true;
+      response->message = "searching the newest scan in the map";
+      RCLCPP_INFO(get_logger(), "global localization: %s", response->message.c_str());
+    }
+    return;
+  }
   if (!global_sampler_) {
-    response->success = false;
     response->message = "no map";
     return;
   }
@@ -334,6 +370,43 @@ void Amcl3dNode::onGlobalLocalization(
                       " particles over " + std::to_string(global_sampler_->cellNum()) + " cells";
   RCLCPP_INFO(get_logger(), "global localization: %s", response->message.c_str());
   publishEstimate(stamp);
+}
+
+void Amcl3dNode::pollGlobalSearch()
+{
+  std::optional<GlobalSearchTask::Outcome> outcome;
+  try {
+    outcome = global_search_task_.poll();
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(get_logger(), "global search failed: %s", e.what());
+    return;
+  }
+  if (!outcome) {
+    return;
+  }
+  const BranchAndBoundSearch::Result & result = outcome->result;
+  if (result.candidates.empty()) {
+    RCLCPP_ERROR(
+      get_logger(), "global search: no pose with %.0f %% of the scan in the map (%.2f s)",
+      params_.node.global_localization.search.search.min_score * 100.0, result.seconds);
+    return;
+  }
+  const GlobalSearchParams & params = params_.node.global_localization.search;
+  const MixturePoseSampler sampler(candidateComponents(result.candidates, params.candidate_stddev));
+  // at the scan's stamp: the twists since move the particles to now
+  localizer_->initialize(
+    [&sampler](RandomGenerator & rng) { return sampler.sample(rng); }, params.particle_num,
+    outcome->stamp);
+  onInitialized();
+  const Pose & best = result.candidates.front().pose;
+  RCLCPP_INFO(
+    get_logger(),
+    "global search: %zu candidates in %.2f s%s, best at (%.2f, %.2f, %.2f) with %.0f %% of the "
+    "scan in the map",
+    result.candidates.size(), result.seconds, result.timed_out ? " (timed out)" : "",
+    best.position.x(), best.position.y(), best.position.z(),
+    result.candidates.front().score * 100.0);
+  publishEstimate(rclcpp::Time(outcome->stamp.nanoseconds, get_clock()->get_clock_type()));
 }
 
 bool Amcl3dNode::isAhead(const rclcpp::Time & stamp)
@@ -416,21 +489,25 @@ void Amcl3dNode::onImu(const sensor_msgs::msg::Imu::ConstSharedPtr & msg)
   twist.angular =
     *base_from_imu_ *
     Eigen::Vector3d(msg->angular_velocity.x, msg->angular_velocity.y, msg->angular_velocity.z);
+  // the specific force less the base's own acceleration: the reaction to gravity
+  gravity_.add(
+    *base_from_imu_ *
+      Eigen::Vector3d(
+        msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z),
+    twist, fromMsg(msg->header.stamp));
   addTwist(twist, msg->header.stamp);
 }
 
 void Amcl3dNode::onPointCloud(
   const sensor_msgs::msg::PointCloud2::ConstSharedPtr & msg, SensorId sensor)
 {
-  if (!localizer_->isInitialized()) {
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), kThrottleMs, "waiting for the initial pose");
-    return;
-  }
   const rclcpp::Time stamp(msg->header.stamp, get_clock()->get_clock_type());
   if (isAhead(stamp)) {
     return;
   }
-  if (localizer_->stamp().seconds() - stamp.seconds() > params_.node.time_jump_threshold) {
+  if (
+    localizer_->isInitialized() &&
+    localizer_->stamp().seconds() - stamp.seconds() > params_.node.time_jump_threshold) {
     // Time jumped back (looping rosbag, restarted simulation): every scan would be stale.
     const PoseWithCovariance estimate = localizer_->estimate();
     RCLCPP_WARN(
@@ -447,6 +524,17 @@ void Amcl3dNode::onPointCloud(
   std::vector<int> kept;
   PointCloud::Ptr scan = toPointCloud(*msg, &kept);
   pcl::transformPointCloud(*scan, *scan, base_from_sensor->matrix().cast<float>());
+  last_scan_ = scan;
+  last_scan_stamp_ = fromMsg(msg->header.stamp);
+  if (global_search_task_.running()) {
+    return;  // the twists since the searched scan stay buffered while no scan is fused
+  }
+  if (!localizer_->isInitialized()) {
+    RCLCPP_INFO_THROTTLE(
+      get_logger(), *get_clock(), kThrottleMs,
+      "waiting for the initial pose (or ~/global_localization)");
+    return;
+  }
   std::vector<float> point_times;
   if (!params_.node.scan_deskew.time_field.empty()) {
     auto times = readPointTimes(*msg, kept, params_.node.scan_deskew);
@@ -560,8 +648,8 @@ void Amcl3dNode::onInitialized()
 
 void Amcl3dNode::publishDiagnostics()
 {
-  diagnostic_msgs::msg::DiagnosticStatus status =
-    diagnostics_.status(*localizer_, global_sampler_ != nullptr, now().seconds(), scan_sensors_);
+  diagnostic_msgs::msg::DiagnosticStatus status = diagnostics_.status(
+    *localizer_, localizer_->hasPointCloudLikelihood(), now().seconds(), scan_sensors_);
   status.name = std::string(get_name()) + ": " + status.name;
   status.hardware_id = get_fully_qualified_name();
   diagnostic_msgs::msg::DiagnosticArray array;
