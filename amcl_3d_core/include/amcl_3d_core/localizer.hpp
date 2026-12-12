@@ -192,13 +192,20 @@ public:
   bool isInitialized() const { return initialized_; }
 
   /// Registers a body twist valid from `stamp` until the next one, in any order. A twist older
-  /// than the newest measurement replays the measurements after it. A twist older than the
-  /// history still applies from the oldest kept state on, until the next twist.
+  /// than the newest measurement replays the measurements after it, once at the next measurement
+  /// (or applyLateTwists()) for all the late twists since; until then the state is the one
+  /// without them. A replay per twist fell ever further behind at an IMU's rate once the twists
+  /// arrived after a scan (docs/evaluation.md, "Late twists"). A twist older than the history
+  /// still applies from the oldest kept state on, until the next twist.
   /// Returns kStaleStamp if a newer twist already starts before the oldest kept state (the twist
   /// would never be used) and kInvalidMeasurement if it is not finite; both leave the filter
   /// untouched. Without measurements the filter predicts on its own every few seconds, so that the
   /// buffered twists stay bounded.
   LocalizerStatus addTwist(const Twist & twist, const Time & stamp);
+
+  /// Replays the measurements after the twists that arrived late (see addTwist()) now, e.g. to read
+  /// a state that includes them before the next measurement.
+  void applyLateTwists();
 
   /// Moves the particles forward to `stamp` with the buffered twists (a measurement without
   /// correction, kept in the history like the others).
@@ -311,6 +318,8 @@ private:
   LocalizerStatus insert(Entry entry);
   /// Recomputes the states of history_[index] and after.
   void replayFrom(size_t index);
+  /// The index of the first entry after the late twists (history_.size() if none).
+  size_t lateTwistIndex() const;
   void prune();
   void process(FilterState & state, const Entry & entry) const;
   void predict(FilterState & state, const Time & stamp) const;
@@ -342,6 +351,8 @@ private:
   std::deque<Entry> history_;
   TwistHistory twists_;
   size_t replayed_count_ = 0;
+  /// The oldest twist inserted before the newest measurement since the last replay.
+  std::optional<Time> late_twist_;
   /// Per sensor: the filtered points of its newest scan, if LocalizerParams::scan_constraints.
   std::vector<std::vector<Eigen::Vector3d>> last_scans_;
 };

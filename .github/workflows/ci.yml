@@ -13,7 +13,7 @@ jobs:
       - name: clang-format
         run: |
           pip install clang-format==17.0.5
-          find amcl_3d amcl_3d_core -name '*.[ch]pp' -o -name '*.cu' | xargs clang-format --dry-run --Werror
+          find amcl_3d amcl_3d_core autoware_amcl_3d -name '*.[ch]pp' -o -name '*.cu' | xargs clang-format --dry-run --Werror
 
   # The core library must stay buildable without ROS.
   core-standalone:
@@ -68,13 +68,43 @@ jobs:
         run: |
           apt-get update
           rosdep update --rosdistro "${{ matrix.distro }}"
-          rosdep install --from-paths src --ignore-src -y --rosdistro "${{ matrix.distro }}"
+          rosdep install --from-paths src/amcl_3d/amcl_3d_core src/amcl_3d/amcl_3d --ignore-src -y \
+            --rosdistro "${{ matrix.distro }}"
+      # without Autoware: autoware_amcl_3d has a job of its own
       - name: Build
         run: |
           source /opt/ros/${{ matrix.distro }}/setup.bash
-          colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+          colcon build --packages-skip autoware_amcl_3d --cmake-args -DCMAKE_BUILD_TYPE=Release
       - name: Test
         run: |
           source /opt/ros/${{ matrix.distro }}/setup.bash
-          colcon test --event-handlers console_direct+
+          colcon test --packages-skip autoware_amcl_3d --event-handlers console_direct+
+          colcon test-result --verbose
+
+  # The Autoware wrapper, against Autoware's released packages.
+  autoware:
+    runs-on: ubuntu-latest
+    container: ros:humble-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/amcl_3d
+      - name: Install dependencies
+        # the launch file's monitors are not released (Autoware Universe): needed at run time only
+        run: |
+          apt-get update
+          rosdep update --rosdistro humble
+          rosdep install --from-paths src --ignore-src -y --rosdistro humble \
+            --skip-keys "autoware_automatic_pose_initializer autoware_localization_error_monitor autoware_pose_instability_detector"
+      - name: Build
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --packages-up-to autoware_amcl_3d --cmake-args -DCMAKE_BUILD_TYPE=Release
+      - name: Test
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon test --packages-select autoware_amcl_3d --event-handlers console_direct+
           colcon test-result --verbose

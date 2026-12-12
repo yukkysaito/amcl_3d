@@ -12,41 +12,6 @@ namespace amcl_3d
 {
 namespace
 {
-// All parameters are read once at startup, hence read_only.
-template <typename T>
-T declare(
-  rclcpp::Node & node, const std::string & name, const T & default_value,
-  const std::string & description)
-{
-  rcl_interfaces::msg::ParameterDescriptor descriptor;
-  descriptor.description = description;
-  descriptor.read_only = true;
-  return node.declare_parameter<T>(name, default_value, descriptor);
-}
-
-size_t declareCount(
-  rclcpp::Node & node, const std::string & name, size_t default_value,
-  const std::string & description)
-{
-  const auto value = declare<int64_t>(node, name, static_cast<int64_t>(default_value), description);
-  if (value < 0) {
-    throw std::invalid_argument("parameter '" + name + "' must not be negative");
-  }
-  return static_cast<size_t>(value);
-}
-
-Vector6d declareVector6(
-  rclcpp::Node & node, const std::string & name, const Vector6d & default_value,
-  const std::string & description)
-{
-  const auto value = declare<std::vector<double>>(
-    node, name, std::vector<double>(default_value.data(), default_value.data() + 6), description);
-  if (value.size() != 6) {
-    throw std::invalid_argument("parameter '" + name + "' must have 6 elements");
-  }
-  return Eigen::Map<const Vector6d>(value.data());
-}
-
 ResamplerType toResamplerType(const std::string & name)
 {
   if (name == "systematic") {
@@ -222,28 +187,7 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   if (!(p.diagnostics_period >= 0.0)) {
     throw std::invalid_argument("parameter 'diagnostics.period' must not be negative");
   }
-  p.diagnostics.min_scan_likelihood = declare<double>(
-    node, "diagnostics.min_scan_likelihood", 1e-4,
-    "ERROR when the best per-point likelihood of poor_scan_num scans in a row is below this");
-  p.diagnostics.poor_scan_num =
-    declareCount(node, "diagnostics.poor_scan_num", 5, "Poor scans in a row that make an ERROR");
-  if (p.diagnostics.poor_scan_num == 0) {
-    throw std::invalid_argument("parameter 'diagnostics.poor_scan_num' must be positive");
-  }
-  p.diagnostics.max_scan_age = declare<double>(
-    node, "diagnostics.max_scan_age", 1.0,
-    "WARN when no scan updated the filter for this long [s]");
-  p.diagnostics.max_position_stddev = declare<double>(
-    node, "diagnostics.max_position_stddev", 1.0,
-    "WARN when the horizontal position std dev exceeds this [m]");
-  p.diagnostics.min_scan_constraint_ratio = declare<double>(
-    node, "diagnostics.min_scan_constraint_ratio", 0.01,
-    "WARN when the scans constrain the least constrained direction of the position less than "
-    "this fraction of the most constrained one, e.g. in a tunnel (0: not computed)");
-  if (!(p.diagnostics.min_scan_constraint_ratio >= 0.0)) {
-    throw std::invalid_argument(
-      "parameter 'diagnostics.min_scan_constraint_ratio' must not be negative");
-  }
+  p.diagnostics = declareDiagnosticsParams(node);
   p.scan_deskew.time_field = declare<std::string>(
     node, "scan_deskew.time_field", "",
     "Per-point time field of the scans for motion compensation (empty: disabled)");
@@ -256,8 +200,102 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     node, "scan_deskew.time_absolute", false,
     "The time field holds absolute times, not times after the header stamp");
 
+  p.point_cloud_likelihood = declarePointCloudLikelihoodParams(node, thread_num);
+
+  p.global_localization.particle_num = declareCount(
+    node, "global_localization.particle_num", 20000, "Particles drawn over the whole map");
+  p.global_localization.sampler.cell_size = declare<double>(
+    node, "global_localization.cell_size", 1.0, "Grid cell size to find the ground [m]");
+  p.global_localization.sampler.base_height = declare<double>(
+    node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
+
+  p.point_cloud_topics = declare<std::vector<std::string>>(
+    node, "point_cloud_topics", {"~/input/points"},
+    "LiDAR scans, each fused on its own (several LiDARs without merging their scans)");
+  if (p.point_cloud_topics.empty()) {
+    throw std::invalid_argument("parameter 'point_cloud_topics' must not be empty");
+  }
+  for (const std::string & topic : p.point_cloud_topics) {
+    if (std::count(p.point_cloud_topics.begin(), p.point_cloud_topics.end(), topic) > 1) {
+      throw std::invalid_argument("parameter 'point_cloud_topics' has '" + topic + "' twice");
+    }
+  }
+  const auto pose_input_names = declare<std::vector<std::string>>(
+    node, "pose_inputs.names", {}, "Absolute pose inputs, each configured as pose_inputs.<name>");
+  for (const std::string & name : pose_input_names) {
+    if (std::count(pose_input_names.begin(), pose_input_names.end(), name) > 1) {
+      throw std::invalid_argument("parameter 'pose_inputs.names' has '" + name + "' twice");
+    }
+    p.pose_inputs.push_back(declarePoseInput(node, name));
+  }
+  return p;
+}
+
+}  // namespace
+
+size_t declareCount(
+  rclcpp::Node & node, const std::string & name, size_t default_value,
+  const std::string & description)
+{
+  const auto value = declare<int64_t>(node, name, static_cast<int64_t>(default_value), description);
+  if (value < 0) {
+    throw std::invalid_argument("parameter '" + name + "' must not be negative");
+  }
+  return static_cast<size_t>(value);
+}
+
+Vector6d declareVector6(
+  rclcpp::Node & node, const std::string & name, const Vector6d & default_value,
+  const std::string & description)
+{
+  const auto value = declare<std::vector<double>>(
+    node, name, std::vector<double>(default_value.data(), default_value.data() + 6), description);
+  if (value.size() != 6) {
+    throw std::invalid_argument("parameter '" + name + "' must have 6 elements");
+  }
+  return Eigen::Map<const Vector6d>(value.data());
+}
+
+size_t declareThreadNum(rclcpp::Node & node)
+{
+  // One knob for every parallel step of the filter.
+  return declareCount(
+    node, "thread_num", LikelihoodField::Params{}.thread_num,
+    "CPU threads of the filter (0: all hardware threads, often slower)");
+}
+
+LocalizationDiagnostics::Params declareDiagnosticsParams(rclcpp::Node & node)
+{
+  LocalizationDiagnostics::Params p;
+  p.min_scan_likelihood = declare<double>(
+    node, "diagnostics.min_scan_likelihood", 1e-4,
+    "ERROR when the best per-point likelihood of poor_scan_num scans in a row is below this");
+  p.poor_scan_num =
+    declareCount(node, "diagnostics.poor_scan_num", 5, "Poor scans in a row that make an ERROR");
+  if (p.poor_scan_num == 0) {
+    throw std::invalid_argument("parameter 'diagnostics.poor_scan_num' must be positive");
+  }
+  p.max_scan_age = declare<double>(
+    node, "diagnostics.max_scan_age", 1.0,
+    "WARN when no scan updated the filter for this long [s]");
+  p.max_position_stddev = declare<double>(
+    node, "diagnostics.max_position_stddev", 1.0,
+    "WARN when the horizontal position std dev exceeds this [m]");
+  p.min_scan_constraint_ratio = declare<double>(
+    node, "diagnostics.min_scan_constraint_ratio", 0.01,
+    "WARN when the scans constrain the least constrained direction of the position less than "
+    "this fraction of the most constrained one, e.g. in a tunnel (0: not computed)");
+  if (!(p.min_scan_constraint_ratio >= 0.0)) {
+    throw std::invalid_argument(
+      "parameter 'diagnostics.min_scan_constraint_ratio' must not be negative");
+  }
+  return p;
+}
+
+PointCloudLikelihoodParams declarePointCloudLikelihoodParams(rclcpp::Node & node, size_t thread_num)
+{
+  PointCloudLikelihoodParams likelihood;
   const PointCloudLikelihoodParams likelihood_defaults;
-  auto & likelihood = p.point_cloud_likelihood;
   likelihood.setThreadNum(thread_num);
   likelihood.type = toPointCloudLikelihoodType(declare<std::string>(
     node, "point_cloud_likelihood.type", "likelihood_field",
@@ -303,34 +341,7 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
     "Also match with the 6 face-neighboring voxels (wider basin, more accurate)");
 
   validate(likelihood);  // fail at startup, not when the map arrives
-
-  p.global_localization.particle_num = declareCount(
-    node, "global_localization.particle_num", 20000, "Particles drawn over the whole map");
-  p.global_localization.sampler.cell_size = declare<double>(
-    node, "global_localization.cell_size", 1.0, "Grid cell size to find the ground [m]");
-  p.global_localization.sampler.base_height = declare<double>(
-    node, "global_localization.base_height", 0.0, "Height of the base frame above the ground [m]");
-
-  p.point_cloud_topics = declare<std::vector<std::string>>(
-    node, "point_cloud_topics", {"~/input/points"},
-    "LiDAR scans, each fused on its own (several LiDARs without merging their scans)");
-  if (p.point_cloud_topics.empty()) {
-    throw std::invalid_argument("parameter 'point_cloud_topics' must not be empty");
-  }
-  for (const std::string & topic : p.point_cloud_topics) {
-    if (std::count(p.point_cloud_topics.begin(), p.point_cloud_topics.end(), topic) > 1) {
-      throw std::invalid_argument("parameter 'point_cloud_topics' has '" + topic + "' twice");
-    }
-  }
-  const auto pose_input_names = declare<std::vector<std::string>>(
-    node, "pose_inputs.names", {}, "Absolute pose inputs, each configured as pose_inputs.<name>");
-  for (const std::string & name : pose_input_names) {
-    if (std::count(pose_input_names.begin(), pose_input_names.end(), name) > 1) {
-      throw std::invalid_argument("parameter 'pose_inputs.names' has '" + name + "' twice");
-    }
-    p.pose_inputs.push_back(declarePoseInput(node, name));
-  }
-  return p;
+  return likelihood;
 }
 
 LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
@@ -545,14 +556,9 @@ LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num)
   return p;
 }
 
-}  // namespace
-
 Amcl3dParams declareParams(rclcpp::Node & node)
 {
-  // One knob for every parallel step of the filter.
-  const size_t thread_num = declareCount(
-    node, "thread_num", LikelihoodField::Params{}.thread_num,
-    "CPU threads of the filter (0: all hardware threads, often slower)");
+  const size_t thread_num = declareThreadNum(node);
   Amcl3dParams params{
     declareLocalizerParams(node, thread_num), declareNodeParams(node, thread_num)};
   // the diagnostics ask the localizer for the scan constraints

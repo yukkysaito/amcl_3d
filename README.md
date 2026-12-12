@@ -8,6 +8,7 @@
 |---|---|
 | [`amcl_3d_core`](amcl_3d_core) | ROS independent C++17 library (Eigen, PCL). Particle filter, motion / measurement models, resamplers. |
 | [`amcl_3d`](amcl_3d) | ROS 2 node (`rclcpp_components`) wrapping the library. |
+| [`autoware_amcl_3d`](autoware_amcl_3d) | Autoware's localization with amcl_3d (Autoware's interfaces; depends on Autoware). |
 
 ## Build
 
@@ -17,10 +18,12 @@ Built and tested with ROS 2 Humble and Jazzy (see [CI](.github/workflows/ci.yml)
 cd <ros2_ws>/src
 git clone https://github.com/yukkysaito/amcl_3d.git
 cd ..
-rosdep install --from-paths src --ignore-src -y
-colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+rosdep install --from-paths src/amcl_3d/amcl_3d_core src/amcl_3d/amcl_3d --ignore-src -y
+colcon build --packages-skip autoware_amcl_3d --cmake-args -DCMAKE_BUILD_TYPE=Release
 colcon test --packages-select amcl_3d_core amcl_3d && colcon test-result --verbose
 ```
+
+`autoware_amcl_3d` needs Autoware: see [its README](autoware_amcl_3d/README.md).
 
 The core library can also be built without ROS (only its tests are built then):
 
@@ -48,6 +51,8 @@ ros2 launch amcl_3d amcl_3d.launch.py rviz:=true \
 ```
 
 Then set the initial pose with "2D Pose Estimate" in RViz.
+
+In Autoware, [`autoware_amcl_3d`](autoware_amcl_3d/README.md) replaces the localization.
 
 ### Topics
 
@@ -192,7 +197,10 @@ base state ─ m1 ─ m2 ─ m3 ─ m4          m2' arrives late (stamp between 
 base state ─ m1 ─ m2 ─ m2' ─ m3 ─ m4     replay m3 and m4 (prediction and correction)
 ```
 
-A late twist replays the measurements after its stamp in the same way. Because the random
+A late twist replays the measurements after its stamp in the same way, once at the next
+measurement for all the twists that arrived late since: an IMU at 200 Hz whose twists arrive
+after a scan would otherwise replay it 200 times a second (see
+[evaluation](docs/evaluation.md#late-twists)). Because the random
 generator is part of the restored state and scans are sampled from a generator seeded by their
 stamp, the result is bit for bit the one of time-ordered arrival (tested on synthetic data and on
 the whole KITTI sequence). Inputs older than the history are rejected. The cost is one particle set

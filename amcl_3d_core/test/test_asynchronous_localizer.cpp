@@ -162,6 +162,31 @@ TEST(AsynchronousLocalizer, LateTwistReplaysTheIntervalItCovers)
   expectIdentical(late, in_order);
 }
 
+TEST(AsynchronousLocalizer, TwistsAfterAMeasurementReplayItOnce)
+{
+  // an IMU at 200 Hz whose twists arrive after the measurements they precede (e.g. the node was
+  // busy with a scan): each measurement is replayed once, not once per twist
+  const LocalizerParams params = noisyParams(7);
+  std::vector<Event> events;
+  for (int k = 0; k < 200; ++k) {
+    const double t = 0.005 * k;
+    events.push_back({t, t + 0.06, [t](Localizer & l, const Time & s) {
+                        EXPECT_EQ(l.addTwist(twistAt(t), s), LocalizerStatus::kOk);
+                      }});
+  }
+  for (int k = 1; k <= 10; ++k) {
+    const double t = 0.1 * k - 0.001;
+    events.push_back({t, t, [](Localizer & l, const Time & s) { l.predict(s); }});
+  }
+  const Localizer in_order = run(params, events, [](const Event & e) { return e.stamp; });
+  Localizer late = run(params, events, [](const Event & e) { return e.arrival; });
+  // each measurement once with the twists of the 60 ms after it (one per measurement after the
+  // first), the last one's at applyLateTwists()
+  EXPECT_LE(late.replayedCount(), 10u);
+  late.applyLateTwists();
+  expectIdentical(late, in_order);
+}
+
 TEST(AsynchronousLocalizer, BoundsTheHistoryAndRejectsOlderInputs)
 {
   LocalizerParams params = noisyParams(7);
