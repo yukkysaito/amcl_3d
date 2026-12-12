@@ -339,6 +339,27 @@ TEST_F(RoomLocalizationTest, VehicleModelConvergesWhenInitializedAtStandstill)
   }
 }
 
+TEST_F(RoomLocalizationTest, InlierRatioTellsARightFromAWrongEstimate)
+{
+  Localizer localizer(params_);
+  localizer.setPointCloudLikelihood(distanceFieldLikelihood());
+  EXPECT_FALSE(localizer.lastScanInlierRatio(Localizer::kPointCloudSensor));
+  PoseWithCovariance right;
+  right.pose = true_pose_;
+  right.covariance.diagonal() << 1e-4, 1e-4, 1e-4, 1e-6, 1e-6, 1e-6;
+  localizer.initialize(right, seconds(time_));
+  EXPECT_FALSE(localizer.lastScanInlierRatio(Localizer::kPointCloudSensor));  // no scan yet
+  runUpdates(localizer, 1);
+  EXPECT_GT(*localizer.lastScanInlierRatio(Localizer::kPointCloudSensor), 0.9);
+
+  // confidently 1.5 m off: the scan barely fits
+  PoseWithCovariance wrong = right;
+  wrong.pose.position += Eigen::Vector3d(1.5, 1.0, 0.0);
+  localizer.initialize(wrong, seconds(time_));
+  runUpdates(localizer, 1);
+  EXPECT_LT(*localizer.lastScanInlierRatio(Localizer::kPointCloudSensor), 0.5);
+}
+
 TEST_F(RoomLocalizationTest, ExpansionResetRecoversFromWrongInitialPose)
 {
   // overconfident initial pose 1.2 m away: no particle near the truth

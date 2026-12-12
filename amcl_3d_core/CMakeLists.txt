@@ -32,6 +32,11 @@ endif()
 add_library(${PROJECT_NAME} SHARED
   src/pose_sampler/gaussian_pose_sampler.cpp
   src/pose_sampler/ground_pose_sampler.cpp
+  src/pose_sampler/mixture_pose_sampler.cpp
+  src/global_search/branch_and_bound_search.cpp
+  src/global_search/gravity_attitude.cpp
+  src/global_search/multi_resolution_voxel_map.cpp
+  src/global_search/search_relocalization.cpp
   src/localizer.cpp
   src/map/cuda_distance_field_map.cpp
   src/map/distance_field_map.cpp
@@ -95,12 +100,14 @@ if(AMCL3D_BUILD_TOOLS)
   add_executable(kitti_evaluation tools/kitti_evaluation.cpp tools/kitti_dataset.cpp)
   add_executable(autoware_evaluation tools/autoware_evaluation.cpp tools/autoware_dataset.cpp)
   add_executable(likelihood_benchmark tools/likelihood_benchmark.cpp)
-  foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark)
+  add_executable(global_search_evaluation tools/global_search_evaluation.cpp tools/autoware_dataset.cpp)
+  foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark global_search_evaluation)
     target_link_libraries(${tool} ${PROJECT_NAME})
   endforeach()
 endif()
 
 set(TEST_SOURCES
+  test/test_global_search.cpp
   test/test_map.cpp
   test/test_math.cpp
   test/test_measurement_model.cpp

@@ -27,3 +27,13 @@
         lateral_noise_scale: 0.01    # [1/sqrt(s)] lateral slip per |v|
         vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
         attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|
+    point_cloud_likelihood:
+      likelihood_field:
+        # Tighter than the generic 1.0 m: points of vehicles, vegetation and changed structures
+        # stop pulling sooner. On the Autoware rosbags (docs/evaluation.md): 0.065 -> 0.058 m RMSE
+        # and 0.077 -> 0.064 m at Odaiba outside the tunnel, height 0.05 -> 0.03 m, with 20 cars
+        # added to every scan 0.11 -> 0.09 m; 0.5-0.6 m converged less reliably from a wrong
+        # initial pose. Expansion resetting's likelihood_threshold must exceed
+        # exp(-max_distance^2 / (2 sigma^2)) (0.0022 here) to ever fire; relocalization does not
+        # depend on it.
+        max_distance: 0.7  # [m]

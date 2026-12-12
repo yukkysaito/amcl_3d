@@ -18,12 +18,14 @@ class LocalizationDiagnostics
 public:
   struct Params
   {
-    /// ERROR when the best particle's per-point likelihood of this many scans in a row is below
-    /// min_scan_likelihood: the scans no longer fit the map where the particles are (lost, or
-    /// most of the map changed). The likelihood is a geometric mean over the points: with the
-    /// default likelihood field (sigma 0.2 m, 1 m cutoff) 1e-4 means about 70 % of the points
-    /// far from the map. The position std dev cannot tell this: a lost filter can be confident.
-    double min_scan_likelihood = 1e-4;
+    /// ERROR when the inlier ratio of this many scans in a row (Localizer::lastScanInlierRatio():
+    /// the fraction of the points near the map at the estimate) is below min_inlier_ratio: the
+    /// scans no longer fit the map where the estimate is (lost, or most of the map changed). On
+    /// the Autoware rosbags right poses kept 0.22 and more even with 70 % of the structures
+    /// removed from the map, wrong ones (another level, a wrong street) scored 0.15 (median);
+    /// unlike the likelihood, it does not depend on the clipping of the likelihood. The position
+    /// std dev cannot tell this: a lost filter can be confident.
+    double min_inlier_ratio = 0.2;
     size_t poor_scan_num = 5;
     /// WARN when no scan updated the filter for this long: it only predicts.
     double max_scan_age = 1.0;
@@ -41,8 +43,9 @@ public:
 
   /// A message of the input `name` arrived (reported as its age).
   void onInput(const std::string & name, double now) { input_times_[name] = now; }
-  /// A scan updated the filter, its best particle explaining a point with `likelihood`.
-  void onScan(double likelihood, double now);
+  /// A scan updated the filter: its inlier ratio (nullopt: the likelihood cannot tell; never
+  /// poor then) and the per-point likelihood of the best particle.
+  void onScan(std::optional<double> inlier_ratio, double likelihood, double now);
   /// The filter was (re)initialized: the scan history no longer applies.
   void reset();
 
@@ -56,6 +59,7 @@ private:
   std::map<std::string, double> input_times_;
   std::optional<double> last_scan_time_;
   double last_scan_likelihood_ = 0.0;
+  std::optional<double> last_inlier_ratio_;
   size_t poor_scans_in_row_ = 0;
 };
 

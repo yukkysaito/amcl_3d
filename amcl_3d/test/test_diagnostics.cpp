@@ -55,7 +55,7 @@ TEST_F(LocalizationDiagnosticsTest, OkWhileScansFitAndKeepComing)
   initialize(0.2);
   EXPECT_EQ(diagnostics_.status(localizer_, true, 0.0).level, DiagnosticStatus::WARN);  // no scan
   diagnostics_.onInput("points", 1.0);
-  diagnostics_.onScan(0.05, 1.0);
+  diagnostics_.onScan(0.7, 0.05, 1.0);
   const DiagnosticStatus status = diagnostics_.status(localizer_, true, 1.5);
   EXPECT_EQ(status.level, DiagnosticStatus::OK) << status.message;
   EXPECT_EQ(valueOf(status, "points age [s]"), "0.500");
@@ -68,28 +68,34 @@ TEST_F(LocalizationDiagnosticsTest, ErrorAfterPoorScansInARow)
   initialize(0.2);
   double now = 0.0;
   for (size_t i = 0; i + 1 < params_.poor_scan_num; ++i) {
-    diagnostics_.onScan(1e-5, now += 0.1);
+    diagnostics_.onScan(0.1, 1e-5, now += 0.1);
   }
   EXPECT_EQ(diagnostics_.status(localizer_, true, now).level, DiagnosticStatus::OK);
-  diagnostics_.onScan(1e-5, now += 0.1);
+  diagnostics_.onScan(0.1, 1e-5, now += 0.1);
   const DiagnosticStatus lost = diagnostics_.status(localizer_, true, now);
   EXPECT_EQ(lost.level, DiagnosticStatus::ERROR);
   EXPECT_NE(lost.message.find("do not fit"), std::string::npos);
+  EXPECT_EQ(valueOf(lost, "scan inlier ratio (points near the map at the estimate)"), "0.10");
   // one good scan clears it, and so does a reinitialization
-  diagnostics_.onScan(0.05, now += 0.1);
+  diagnostics_.onScan(0.7, 0.05, now += 0.1);
   EXPECT_EQ(diagnostics_.status(localizer_, true, now).level, DiagnosticStatus::OK);
   for (size_t i = 0; i < params_.poor_scan_num; ++i) {
-    diagnostics_.onScan(1e-5, now += 0.1);
+    diagnostics_.onScan(0.1, 1e-5, now += 0.1);
   }
   initialize(0.2);
-  diagnostics_.onScan(0.05, now += 0.1);
+  diagnostics_.onScan(0.7, 0.05, now += 0.1);
+  EXPECT_EQ(diagnostics_.status(localizer_, true, now).level, DiagnosticStatus::OK);
+  // a likelihood that cannot tell its inliers never makes the scans poor
+  for (size_t i = 0; i < params_.poor_scan_num; ++i) {
+    diagnostics_.onScan(std::nullopt, 1e-5, now += 0.1);
+  }
   EXPECT_EQ(diagnostics_.status(localizer_, true, now).level, DiagnosticStatus::OK);
 }
 
 TEST_F(LocalizationDiagnosticsTest, WarnsWhenUncertain)
 {
   initialize(2.0);
-  diagnostics_.onScan(0.05, 0.0);
+  diagnostics_.onScan(0.7, 0.05, 0.0);
   const DiagnosticStatus status = diagnostics_.status(localizer_, true, 0.0);
   EXPECT_EQ(status.level, DiagnosticStatus::WARN);
   EXPECT_NE(status.message.find("uncertain"), std::string::npos);
@@ -136,7 +142,7 @@ TEST(LocalizationDiagnostics, WarnsWhenTheScansLeaveADirectionUnconstrained)
     LocalizationDiagnostics::Params diagnostics_params;
     diagnostics_params.min_scan_constraint_ratio = min_ratio;
     LocalizationDiagnostics diagnostics(diagnostics_params);
-    diagnostics.onScan(0.05, 0.1);
+    diagnostics.onScan(0.7, 0.05, 0.1);
     return diagnostics.status(localizer, true, 0.1);
   };
 

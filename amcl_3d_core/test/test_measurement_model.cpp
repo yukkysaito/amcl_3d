@@ -198,6 +198,38 @@ TEST(LikelihoodField, IsTheScaledClippedSquaredDistance)
   EXPECT_NE(likelihood.description().find("likelihood field"), std::string::npos);
 }
 
+TEST(LikelihoodField, InlierRatioCountsThePointsNearTheMap)
+{
+  const auto map = std::make_shared<KdTreeMap>(test::makeRoomMap());
+  const LikelihoodField likelihood(map, LikelihoodField::Params{1.0, 0.2, 1});
+  const std::vector<Eigen::Vector3d> points = test::makeRoomScanPoints();
+  Pose pose;  // where the room scan was taken
+  pose.position = Eigen::Vector3d(3.0, 2.0, 0.0);
+  EXPECT_NEAR(*likelihood.inlierRatio(pose, points, 2.5), 1.0, 1e-12);
+  // half of the points 2 m away from everything: not in the map (objects, changes)
+  std::vector<Eigen::Vector3d> cluttered = points;
+  for (size_t k = 0; k < points.size(); ++k) {
+    cluttered.push_back(Eigen::Vector3d(100.0, 100.0, 100.0));
+  }
+  EXPECT_NEAR(*likelihood.inlierRatio(pose, cluttered, 2.5), 0.5, 1e-12);
+  // a pose 3 m off: few points land within 0.5 m of a wall, floor or ceiling
+  pose.position = Eigen::Vector3d(3.0, 2.0, 3.0);
+  EXPECT_LT(*likelihood.inlierRatio(pose, points, 2.5), 0.5);
+  EXPECT_FALSE(likelihood.inlierRatio(pose, {}, 2.5));
+}
+
+TEST(NdtLikelihood, InlierRatioCountsThePointsWithinTheMahalanobisDistance)
+{
+  const auto map = std::make_shared<GaussianVoxelMap>(
+    makePlanePatch(0.0, 0.0, 0.5), GaussianVoxelMap::Params{1.0, 6});
+  const NdtLikelihood ndt(map, NdtLikelihood::Params{});
+  // 0.1, 0.3 and 0.6 m above the plane: 0.5, 1.5 and 3 standard deviations of sigma 0.2
+  const std::vector<Eigen::Vector3d> points = {
+    {0.5, 0.5, 0.6}, {0.5, 0.5, 0.8}, {0.5, 0.5, 1.1}, {0.5, 0.5, 0.5}};
+  EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 2.5), 0.75, 1e-12);
+  EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 1.0), 0.5, 1e-12);
+}
+
 TEST(LikelihoodField, RejectsInconsistentParameters)
 {
   EXPECT_THROW(LikelihoodField(nullptr, LikelihoodField::Params{}), std::invalid_argument);

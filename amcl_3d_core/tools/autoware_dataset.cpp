@@ -136,39 +136,6 @@ std::vector<Eigen::Vector3d> readPcdPoints(const std::string & path)
   return points;
 }
 
-struct Row
-{
-  int64_t stamp;
-  std::vector<double> values;
-};
-
-/// Rows of every <name>_<chunk>.csv (one per mcap file), in time order.
-std::vector<Row> loadRows(const std::string & directory, const std::string & name)
-{
-  std::vector<Row> rows;
-  for (const auto & file : listDirectory(directory)) {
-    if (
-      file.rfind(name + "_", 0) != 0 || file.size() < 4 || file.substr(file.size() - 4) != ".csv") {
-      continue;
-    }
-    std::ifstream in(directory + "/" + file);
-    std::string line;
-    while (std::getline(in, line)) {
-      std::istringstream stream(line);
-      std::string cell;
-      std::getline(stream, cell, ',');
-      Row row{std::stoll(cell), {}};
-      while (std::getline(stream, cell, ',')) {
-        row.values.push_back(std::stod(cell));
-      }
-      rows.push_back(std::move(row));
-    }
-  }
-  std::stable_sort(
-    rows.begin(), rows.end(), [](const Row & a, const Row & b) { return a.stamp < b.stamp; });
-  return rows;
-}
-
 /// x, y, z, qx, qy, qz, qw
 Pose toPose(const std::vector<double> & v, const Eigen::Vector3d & origin)
 {
@@ -217,6 +184,33 @@ std::vector<std::pair<int64_t, amcl_3d::Twist>> loadTwists(
   return twists;
 }
 }  // namespace
+
+// Rows of every <name>_<chunk>.csv (one per mcap file), in time order.
+std::vector<Row> loadRows(const std::string & directory, const std::string & name)
+{
+  std::vector<Row> rows;
+  for (const auto & file : listDirectory(directory)) {
+    if (
+      file.rfind(name + "_", 0) != 0 || file.size() < 4 || file.substr(file.size() - 4) != ".csv") {
+      continue;
+    }
+    std::ifstream in(directory + "/" + file);
+    std::string line;
+    while (std::getline(in, line)) {
+      std::istringstream stream(line);
+      std::string cell;
+      std::getline(stream, cell, ',');
+      Row row{std::stoll(cell), {}};
+      while (std::getline(stream, cell, ',')) {
+        row.values.push_back(std::stod(cell));
+      }
+      rows.push_back(std::move(row));
+    }
+  }
+  std::stable_sort(
+    rows.begin(), rows.end(), [](const Row & a, const Row & b) { return a.stamp < b.stamp; });
+  return rows;
+}
 
 bool Trajectory::covers(int64_t stamp) const
 {

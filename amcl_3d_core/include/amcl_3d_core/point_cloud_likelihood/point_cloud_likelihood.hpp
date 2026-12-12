@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,21 @@ public:
     static_cast<void>(points);
     static_cast<void>(derivatives);
     return false;
+  }
+
+  /// The fraction of `points` (base frame) that the map explains at `pose`: within
+  /// `max_stddevs` standard deviations of the map (the model's own measure: the distance over
+  /// sigma for a likelihood field, the Mahalanobis distance for NDT). Points not in the map
+  /// (objects, changes) and a wrong pose lower it, but unlike the likelihood it does not depend on
+  /// how far off the other points are, which makes it a stable measure of how well the scan fits
+  /// (the reliability of the estimate). nullopt if the model cannot tell.
+  virtual std::optional<double> inlierRatio(
+    const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_stddevs) const
+  {
+    static_cast<void>(pose);
+    static_cast<void>(points);
+    static_cast<void>(max_stddevs);
+    return std::nullopt;
   }
 
   /// The measurement model of one scan: scores `sampled`, drawn from `scan` (the whole filtered

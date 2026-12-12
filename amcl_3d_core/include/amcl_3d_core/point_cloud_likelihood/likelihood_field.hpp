@@ -21,8 +21,11 @@ class LikelihoodField : public PointCloudLikelihood
 public:
   struct Params
   {
-    double max_distance = 1.0;  // [m]
-    double sigma = 0.2;         // [m]
+    /// [m] Points farther from the map count as not in it. It also sets the floor of the
+    /// per-point likelihood, exp(-max_distance^2 / (2 sigma^2)), so thresholds on that likelihood
+    /// (e.g. expansion resetting) depend on it.
+    double max_distance = 1.0;
+    double sigma = 0.2;  // [m]
     /// CPU threads of the evaluation (0: all hardware threads; ignored by GPU maps). Small on
     /// purpose: the localizer shares the CPU with other nodes, and every hardware thread was
     /// measured to be slower than a few, because idle OpenMP threads spin on the cores the rest of
@@ -44,6 +47,10 @@ public:
   bool logLikelihoodDerivatives(
     const ParticleSet & particles, const std::vector<Eigen::Vector3d> & points,
     LogLikelihoodDerivatives & derivatives) const override;
+  /// Within max_stddevs * sigma of the nearest map point (at most max_distance).
+  std::optional<double> inlierRatio(
+    const Pose & pose, const std::vector<Eigen::Vector3d> & points,
+    double max_stddevs) const override;
   std::string description() const override;
 
   const Params & params() const { return params_; }

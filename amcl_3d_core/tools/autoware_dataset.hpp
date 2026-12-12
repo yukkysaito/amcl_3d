@@ -53,6 +53,17 @@ struct Dataset
   std::string directory;
 };
 
+/// A row of a <name>_<chunk>.csv: the stamp [ns] and the other columns.
+struct Row
+{
+  int64_t stamp;
+  std::vector<double> values;
+};
+/// Rows of every <name>_<chunk>.csv under `directory` (one per mcap file), in time order, e.g.
+/// "imu" (angular velocity, linear acceleration) and "velocity" (VelocityReport: longitudinal,
+/// lateral).
+std::vector<Row> loadRows(const std::string & directory, const std::string & name);
+
 /// Reads the trajectories, the scan stamps and the twists of `odometry` under `directory`.
 /// Throws std::runtime_error for a missing or empty dataset.
 Dataset load(const std::string & directory, Odometry odometry);

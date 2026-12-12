@@ -60,12 +60,12 @@
     publish_on_twist: false
     publish_particles: true
     # Health on /diagnostics (diagnostic_msgs/DiagnosticArray), one status with the values below
-    # and the age of every input. ERROR: no map, not initialized, or the best particle's per-point
-    # scan likelihood below min_scan_likelihood for poor_scan_num scans in a row: lost, or most
-    # of the map changed (a geometric mean over the points; 1e-4 is about 70 % of the points far
-    # from the map with the default likelihood field). On the Autoware rosbag lost scans were
-    # below 1e-4, and with 70 % of the structures removed from the map no more than 3 in a row
-    # (still localized; 0.001 fired there at 50 %). WARN: no scan for max_scan_age, or a
+    # and the age of every input. ERROR: no map, not initialized, or the inlier ratio (the
+    # fraction of the scan points within 2.5 sigma of the map at the estimate) below
+    # min_inlier_ratio for poor_scan_num scans in a row: lost, or most of the map changed. On the
+    # Autoware rosbags right poses kept 0.22 and more even with 70 % of the structures removed
+    # from the map; wrong ones (another level, a wrong street) scored 0.15 (median), 0.3 at
+    # most in 95 % of the scans. WARN: no scan for max_scan_age, or a
     # horizontal std dev above max_position_stddev (the std dev cannot detect a failure: a lost
     # filter can be confident), or "scan degenerate": the newest scans constrain the least
     # constrained direction of the position less than min_scan_constraint_ratio of the most
@@ -74,7 +74,7 @@
     # lowest, 0.003 in a tunnel on the Autoware rosbags; ~2 ms per status for 1500 points).
     diagnostics:
       period: 1.0                 # [s], 0: disabled
-      min_scan_likelihood: 1.0e-4
+      min_inlier_ratio: 0.2
       poor_scan_num: 5
       max_scan_age: 1.0           # [s]
       max_position_stddev: 1.0    # [m]
@@ -263,11 +263,57 @@
     #     stddev_override: [0.0, 0.0, 0.0, 0.0, 0.0, 0.05]
     #     outlier_distance: 3.0
 
-    # ~/global_localization service (std_srvs/Trigger); use resampling.type: kld with it
+    # ~/global_localization service (std_srvs/Trigger): localization without a pose.
+    # search: the newest scan is searched in the whole map in the background (scans are not fused
+    #   meanwhile; the twists since move the result to the present): the poses (x, y, z, yaw)
+    #   where the most scan points fall into map voxels, roll and pitch from the IMU's gravity
+    #   (velocity_source.angular: imu), else the estimate's, else level. Exhaustive over the voxels
+    #   and the yaw steps, pruned by branch and bound on voxels of doubling size; a particle
+    #   cluster starts around each of the best distinct candidates. On the Autoware rosbags within
+    #   10 m of a guess (docs/evaluation.md): the best right in 87-100 %, one of 5 in 97-100 %, in
+    #   0.3-0.5 s; a whole large map takes longer (timeout).
+    # uniform: particle_num particles over the ground of the map (use resampling.type: kld).
     global_localization:
-      particle_num: 20000
-      cell_size: 1.0    # [m] grid to find the ground height
-      base_height: 0.0  # [m] base frame above the ground
+      method: search  # search | uniform
+      search:
+        resolution: 1.0      # [m] finest voxels (finer for rooms)
+        level_num: 6         # voxels up to resolution * 2^5
+        yaw_step: 0.015      # [rad] 0: the farthest point moves one voxel per step
+        max_range: 80.0     # [m] farther points are not searched (0: all): roll and pitch errors move them most
+        max_point_num: 1000  # scan points searched
+        min_score: 0.3       # candidates have this fraction of the scan points in map voxels
+        max_candidate_num: 5
+        min_candidate_distance: 2.0  # [m] distinct candidates are this far apart ...
+        min_candidate_yaw: 0.3       # [rad] ... or turned this much
+        timeout: 5.0         # [s] the best found so far after this (below 10 s)
+        particle_num: 2000   # around the candidates
+        candidate_stddev: [0.5, 0.5, 0.3, 0.03, 0.03, 0.05]  # x, y, z [m], roll, pitch, yaw [rad]
+      particle_num: 20000  # uniform
+      cell_size: 1.0       # [m] uniform: grid to find the ground height
+      base_height: 0.0     # [m] uniform: base frame above the ground
+
+    # Recovery from localization failure (after Akai, JFR 2023): when fewer than
+    # suspect_inlier_ratio of the points of poor_scan_num scans in a row are near the map, the
+    # newest scan is searched around the estimate in the background (global_localization.search,
+    # within radius, half_height and yaw_range), at most every search_interval. A candidate that
+    # scores min_score_gain more than the estimate on the same scan restarts the particles around
+    # it, estimate_weight of them around the estimate; else the estimate stays (the scene fits
+    # poorly, e.g. open areas or objects not in the map). On the Autoware rosbags
+    # (docs/evaluation.md): from 3-15 m and 30 degree jumps it recovered within 0.5-0.7 s of the
+    # search (7-99 s to never without it); no restart while localized, also with half the
+    # structures removed from the map and 20 cars added to every scan (searches without restart).
+    # Builds the voxels of global_localization.search with the map in any method (memory: a few
+    # bytes per occupied 1 m voxel and level).
+    relocalization:
+      enabled: true
+      suspect_inlier_ratio: 0.5
+      poor_scan_num: 5
+      search_interval: 10.0  # [s]
+      min_score_gain: 0.1    # fraction of the scan points
+      radius: 20.0           # [m]
+      half_height: 3.0       # [m]
+      yaw_range: 0.785       # [rad] around the estimate's yaw (3.1416: all)
+      estimate_weight: 0.5
 
     augmented_mcl:
       enabled: false
