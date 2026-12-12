@@ -1,0 +1,85 @@
+<?xml version="1.0"?>
+<!--
+  Autoware's localization with amcl_3d in place of the point cloud preprocessing, ndt_scan_matcher,
+  gyro_odometer, ekf_localizer, stop_filter and twist2accel: the same outputs
+  (/localization/kinematic_state, /localization/acceleration, map->base_link, ...) and the same
+  initialization through pose_initializer. Run Autoware without its localization and this beside:
+
+    ros2 launch autoware_launch logging_simulator.launch.xml ... localization:=false
+    ros2 launch autoware_amcl_3d localization.launch.xml use_sim_time:=true system_run_mode:=logging_simulation
+
+  (autoware.launch.xml: launch_localization:=false)
+-->
+<launch>
+  <arg name="use_sim_time" default="false"/>
+  <arg name="system_run_mode" default="online" description="online or logging_simulation: pose_initializer checks the standstill only online"/>
+  <arg name="initial_pose" default="[]" description="initial pose (x, y, z, quat_x, quat_y, quat_z, quat_w), empty: from GNSS or the API"/>
+  <arg name="gnss_enabled" default="true" description="initialize automatically from GNSS (automatic_pose_initializer)"/>
+  <arg name="input_pointcloud" default="/sensing/lidar/concatenated/pointcloud"/>
+  <arg name="input_twist" default="/sensing/vehicle_velocity_converter/twist_with_covariance"/>
+  <arg name="input_imu" default="/sensing/imu/imu_data"/>
+  <arg name="sub_gnss_pose_cov" default="/sensing/gnss/pose_with_covariance"/>
+
+  <arg name="amcl_3d_param_path" default="$(find-pkg-share amcl_3d)/config/amcl_3d.param.yaml"/>
+  <arg name="amcl_3d_vehicle_param_path" default="$(find-pkg-share amcl_3d)/config/vehicle.param.yaml"/>
+  <arg name="autoware_amcl_3d_param_path" default="$(find-pkg-share autoware_amcl_3d)/config/autoware_amcl_3d.param.yaml"/>
+  <arg name="pose_initializer_param_path" default="$(find-pkg-share autoware_pose_initializer)/config/pose_initializer.param.yaml"/>
+  <arg name="localization_error_monitor_param_path" default="$(find-pkg-share autoware_localization_error_monitor)/config/localization_error_monitor.param.yaml"/>
+  <arg name="pose_instability_detector_param_path" default="$(find-pkg-share autoware_pose_instability_detector)/config/pose_instability_detector.param.yaml"/>
+  <!-- the diagnostic graph of autoware_launch reads localization_error_monitor (accuracy) -->
+  <arg name="launch_localization_error_monitor" default="true"/>
+  <arg name="launch_pose_instability_detector" default="false"/>
+
+  <let name="stop_check_enabled" value="$(eval &quot;'$(var system_run_mode)'=='online'&quot;)"/>
+  <let name="user_defined_initial_pose/enable" value="$(eval &quot;len($(var initial_pose)) == 7&quot;)"/>
+  <let name="user_defined_initial_pose/pose" value="$(var initial_pose)" if="$(var user_defined_initial_pose/enable)"/>
+  <let name="user_defined_initial_pose/pose" value="[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]" unless="$(var user_defined_initial_pose/enable)"/>
+
+  <group>
+    <set_parameter name="use_sim_time" value="$(var use_sim_time)"/>
+    <push-ros-namespace namespace="localization"/>
+
+    <include file="$(find-pkg-share autoware_amcl_3d)/launch/autoware_amcl_3d.launch.xml">
+      <arg name="param_file" value="$(var amcl_3d_param_path)"/>
+      <arg name="vehicle_param_file" value="$(var amcl_3d_vehicle_param_path)"/>
+      <arg name="autoware_param_file" value="$(var autoware_amcl_3d_param_path)"/>
+      <arg name="input_pointcloud" value="$(var input_pointcloud)"/>
+      <arg name="input_twist" value="$(var input_twist)"/>
+      <arg name="input_imu" value="$(var input_imu)"/>
+    </include>
+
+    <group>
+      <push-ros-namespace namespace="util"/>
+      <!-- amcl_3d serves both the NDT (align, trigger) and the EKF (trigger) interfaces -->
+      <include file="$(find-pkg-share autoware_pose_initializer)/launch/pose_initializer.launch.xml">
+        <arg name="config_file" value="$(var pose_initializer_param_path)"/>
+        <arg name="user_defined_initial_pose/enable" value="$(var user_defined_initial_pose/enable)"/>
+        <arg name="user_defined_initial_pose/pose" value="$(var user_defined_initial_pose/pose)"/>
+        <arg name="ndt_enabled" value="true"/>
+        <arg name="ekf_enabled" value="true"/>
+        <arg name="yabloc_enabled" value="false"/>
+        <arg name="gnss_enabled" value="$(var gnss_enabled)"/>
+        <arg name="stop_check_enabled" value="$(var stop_check_enabled)"/>
+        <arg name="sub_gnss_pose_cov" value="$(var sub_gnss_pose_cov)"/>
+      </include>
+      <group if="$(var gnss_enabled)">
+        <include file="$(find-pkg-share autoware_automatic_pose_initializer)/launch/automatic_pose_initializer.launch.xml"/>
+      </group>
+    </group>
+
+    <group if="$(var launch_localization_error_monitor)">
+      <include file="$(find-pkg-share autoware_localization_error_monitor)/launch/localization_error_monitor.launch.xml">
+        <arg name="input/odom" value="/localization/kinematic_state"/>
+        <arg name="param_file" value="$(var localization_error_monitor_param_path)"/>
+      </include>
+    </group>
+    <group if="$(var launch_pose_instability_detector)">
+      <push-ros-namespace namespace="pose_twist_fusion_filter"/>
+      <include file="$(find-pkg-share autoware_pose_instability_detector)/launch/pose_instability_detector.launch.xml">
+        <arg name="input_odometry" value="/localization/kinematic_state"/>
+        <arg name="input_twist" value="/localization/pose_twist_fusion_filter/twist_with_covariance"/>
+        <arg name="param_file" value="$(var pose_instability_detector_param_path)"/>
+      </include>
+    </group>
+  </group>
+</launch>

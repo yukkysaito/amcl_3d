@@ -126,4 +126,36 @@ struct Amcl3dParams
 /// invalid values.
 Amcl3dParams declareParams(rclcpp::Node & node);
 
+// Parts of declareParams(), for other ROS wrappers of the localizer (same names and defaults).
+// All throw std::invalid_argument for invalid values.
+
+/// The parameter `name`, read once at startup (read only).
+template <typename T>
+T declare(
+  rclcpp::Node & node, const std::string & name, const T & default_value,
+  const std::string & description)
+{
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.description = description;
+  descriptor.read_only = true;
+  return node.declare_parameter<T>(name, default_value, descriptor);
+}
+/// A non-negative integer parameter.
+size_t declareCount(
+  rclcpp::Node & node, const std::string & name, size_t default_value,
+  const std::string & description);
+/// x, y, z, roll, pitch, yaw.
+Vector6d declareVector6(
+  rclcpp::Node & node, const std::string & name, const Vector6d & default_value,
+  const std::string & description);
+/// `thread_num`: CPU threads of every parallel step of the filter.
+size_t declareThreadNum(rclcpp::Node & node);
+/// The algorithm parameters (everything but point_cloud_likelihood.*).
+LocalizerParams declareLocalizerParams(rclcpp::Node & node, size_t thread_num);
+/// `point_cloud_likelihood.*`.
+PointCloudLikelihoodParams declarePointCloudLikelihoodParams(
+  rclcpp::Node & node, size_t thread_num);
+/// `diagnostics.*` but the period.
+LocalizationDiagnostics::Params declareDiagnosticsParams(rclcpp::Node & node);
+
 }  // namespace amcl_3d
