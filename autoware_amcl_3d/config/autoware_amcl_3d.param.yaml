@@ -1,0 +1,52 @@
+# Parameters of the Autoware wrapper. The algorithm reads amcl_3d's parameters (same names), from
+# amcl_3d/config/amcl_3d.param.yaml and vehicle.param.yaml, loaded before this file by
+# launch/autoware_amcl_3d.launch.xml; overrides of them for Autoware go at the end.
+/**:
+  ros__parameters:
+    map_frame_id: map
+    base_frame_id: base_link
+
+    # kinematic_state, pose, twist and map->base_link: the newest estimate moved on to the current
+    # time with the twists, as ekf_localizer does
+    output_rate: 50.0  # [Hz]
+    tf_timeout: 0.1    # [s]
+    # used when an initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]
+    default_initial_pose_stddev: [0.5, 0.5, 0.1, 0.02, 0.02, 0.2]
+
+    # The map cells within `radius` of the estimate, from the map loader's differential loading
+    # (/map/get_differential_pointcloud_map, as ndt_scan_matcher), again once the estimate moved
+    # `update_distance`. The likelihood is rebuilt from all cells in the background, the previous
+    # one in use meanwhile: ~1.5 s for 150 MB on the Odaiba map, every 2 s at 10 m/s with NDT's
+    # 20 m. `radius` should exceed `update_distance` by the LiDAR range (scan_filter.max_range).
+    map:
+      radius: 150.0          # [m]
+      update_distance: 50.0  # [m]
+
+    # ndt_align_srv (pose_initializer, e.g. from GNSS with an unknown yaw): particle_num particles
+    # drawn from the guess, then the scans until all of them gather (not only the most likely
+    # cluster) within the std devs, after at least min_scan_num scans; reliable if they did
+    # before `timeout` and the best particle fits the map (diagnostics.min_scan_likelihood).
+    align:
+      particle_num: 5000
+      min_scan_num: 5
+      max_position_stddev: 0.1  # [m] horizontal
+      max_yaw_stddev: 0.02      # [rad]
+      timeout: 20.0             # [s] includes loading the map
+
+    # as stop_filter: kinematic_state has a zero twist below both
+    stop_filter:
+      vx_threshold: 0.1   # [m/s]
+      wz_threshold: 0.02  # [rad/s]
+    # as twist2accel: low-pass gain of the acceleration from kinematic_state
+    accel_lowpass_gain: 0.9
+
+    publish_particles: true
+
+    # Two statuses, under the names Autoware's diagnostic graph reads for NDT and the EKF: the
+    # scan matching (amcl_3d's localization status, see amcl_3d.param.yaml) and the fusion
+    # (activated, initialized, inputs arriving).
+    diagnostics:
+      period: 1.0  # [s]
+      scan_matching_name: "ndt_scan_matcher: scan_matching_status"
+      fusion_name: "localization: ekf_localizer"
+      max_twist_age: 1.0  # [s] no velocity or IMU for this long: WARN
