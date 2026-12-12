@@ -219,7 +219,10 @@ base state ─ m1 ─ m2 ─ m3 ─ m4          m2' arrives late (stamp between 
 base state ─ m1 ─ m2 ─ m2' ─ m3 ─ m4     replay m3 and m4 (prediction and correction)
 ```
 
-A late twist replays the measurements after its stamp in the same way. Because the random
+A late twist replays the measurements after its stamp in the same way, once at the next
+measurement for all the twists that arrived late since: an IMU at 200 Hz whose twists arrive
+after a scan would otherwise replay it 200 times a second (see
+[evaluation](docs/evaluation.md#late-twists)). Because the random
 generator is part of the restored state and scans are sampled from a generator seeded by their
 stamp, the result is bit for bit the one of time-ordered arrival (tested on synthetic data and on
 the whole KITTI sequence). Inputs older than the history are rejected. The cost is one particle set

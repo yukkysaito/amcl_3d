@@ -634,11 +634,10 @@ error of `kinematic_state` outside the tunnel (where the reference drifts):
 | **now, vehicle preset (0.7 m)** | **0.065 m** | **0.12 m** | **0.33 m** | **0.05 m** | **0.041 (0.12) m** | 82 |
 
 PR #57's error was along the road, up to 1.5 m ahead of the reference whenever the vehicle drove
-off from a stop (680-1200 s, slow streets with traffic lights), in both runs. The core is not the
-cause: offline (`autoware_evaluation odometry=wheel_imu`, 600-1200 s) the core of PR #57 and the
-current one give the same 0.046 m. The wrappers differ in the initialization (since then the
-particles start at the stamp of the searched scan, not at the time of the request); which part of
-it caused the lead is not established. Relocalization searched 4 times and restarted none.
+off from a stop (680-1200 s, slow streets with traffic lights), in both runs: the replay of late
+twists at every IMU message, which once triggered kept the node behind (see "Late twists", fixed
+since in #57 as well; this branch's runs above happened not to trigger it). Relocalization
+searched 4 times and restarted none.
 
 ### Relocalization by search
 
@@ -925,6 +924,27 @@ information. The exact replay is therefore the default. Reweighting pays off for
 whose information the others lack, behind a fast one: in the tests, an absolute pose sensor 1.5 s
 late behind 10 Hz updates, reweighted, is nearly as accurate as in time order (0.15 vs 0.14 m over
 ten seeds, 0.22 m without the sensor), with no replay.
+
+### Late twists
+
+Replayed through Autoware (autoware_amcl_3d, the Odaiba rosbag, 21 min), the estimate ran up to
+1.5-2 m ahead of the reference whenever the vehicle drove off from a stop, from a few minutes on
+(0.25 m RMSE outside the tunnel, two runs). Offline, with the same inputs in order, the same core
+gave 0.046 m. The cause was the replay of late twists: the node pairs each IMU message (200 Hz)
+with the vehicle velocity into a twist, and a twist older than the newest scan replayed the scans
+after it at once. Once the IMU messages queued behind a scan update for a moment, every one of them
+was late, every one replayed a scan (~5 ms), and the IMU callback took 960 ms of every second: the
+queue never emptied, about 40 % of the IMU messages were dropped, and the velocity paired with an IMU
+message was up to 0.5 s away from it, ahead while accelerating.
+
+Late twists are now replayed once, at the next measurement (`Localizer::applyLateTwists()` to do
+it earlier), whatever their number: one replay per scan at most. Afterwards the state is the same
+as before, bit for bit (the tests compare it with time-ordered arrival). The same replay:
+
+| replay through Autoware, outside the tunnel | RMSE | max | 680-1200 s RMSE |
+|---|---|---|---|
+| replay at every late twist | 0.250 m | 1.55 m | 0.338 m |
+| replay once per measurement | 0.078 m | 0.36 m | 0.045 m |
 
 ## Scan likelihoods
 

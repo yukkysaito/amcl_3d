@@ -167,6 +167,7 @@ void Localizer::initialize(ParticleFilter filter, const Time & stamp)
   base_ = FilterState{std::move(filter), stamp, {}, {}, 0, 0, {}, bias};
   history_.clear();
   last_scans_.clear();
+  late_twist_.reset();
   initialized_ = true;
   twists_.pruneBefore(stamp);
 }
@@ -188,14 +189,9 @@ LocalizerStatus Localizer::addTwist(const Twist & twist, const Time & stamp)
     return LocalizerStatus::kStaleStamp;
   }
   twists_.insert(stamp, twist);
-  // Entries at `stamp` integrated up to it, so only later ones change.
-  const auto first_affected = std::upper_bound(
-    history_.begin(), history_.end(), stamp,
-    [](const Time & t, const Entry & entry) { return t < entry.stamp; });
-  if (first_affected != history_.end()) {
-    const auto index = static_cast<size_t>(std::distance(history_.begin(), first_affected));
-    replayed_count_ += history_.size() - index;
-    replayFrom(index);
+  // Entries at `stamp` integrated up to it, so only later ones change: replayed later
+  if (!history_.empty() && stamp < history_.back().stamp) {
+    late_twist_ = late_twist_ ? std::min(*late_twist_, stamp) : stamp;
   }
   // Without measurements, e.g. while the LiDAR is down, the history does not advance and the
   // twists after it pile up. Predict up to the history length before the newest twist, so that
@@ -340,14 +336,36 @@ LocalizerStatus Localizer::insert(Entry entry)
     history_.begin(), history_.end(), entry.stamp,
     [](const Time & t, const Entry & e) { return t < e.stamp; });
   const auto index = static_cast<size_t>(std::distance(history_.begin(), position));
-  const bool delayed = position != history_.end();
+  const size_t late = lateTwistIndex();
   history_.insert(position, std::move(entry));
-  if (delayed) {
-    replayed_count_ += history_.size() - index - 1;
-  }
-  replayFrom(index);
+  // the entries after the late twists (shifted by the insertion if after it) and after `entry`
+  const size_t first = std::min(index, late < index ? late : late + 1);
+  replayed_count_ += history_.size() - first - 1;
+  late_twist_.reset();
+  replayFrom(first);
   prune();
   return LocalizerStatus::kOk;
+}
+
+size_t Localizer::lateTwistIndex() const
+{
+  if (!late_twist_) {
+    return history_.size();
+  }
+  const auto first = std::upper_bound(
+    history_.begin(), history_.end(), *late_twist_,
+    [](const Time & t, const Entry & entry) { return t < entry.stamp; });
+  return static_cast<size_t>(std::distance(history_.begin(), first));
+}
+
+void Localizer::applyLateTwists()
+{
+  const size_t index = lateTwistIndex();
+  late_twist_.reset();
+  if (index < history_.size()) {
+    replayed_count_ += history_.size() - index;
+    replayFrom(index);
+  }
 }
 
 void Localizer::replayFrom(size_t index)
