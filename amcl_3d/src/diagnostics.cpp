@@ -28,17 +28,21 @@ diagnostic_msgs::msg::KeyValue keyValue(const std::string & key, const std::stri
 }
 }  // namespace
 
-void LocalizationDiagnostics::onScan(double likelihood, double now)
+void LocalizationDiagnostics::onScan(
+  std::optional<double> inlier_ratio, double likelihood, double now)
 {
   last_scan_time_ = now;
   last_scan_likelihood_ = likelihood;
-  poor_scans_in_row_ = likelihood < params_.min_scan_likelihood ? poor_scans_in_row_ + 1 : 0;
+  last_inlier_ratio_ = inlier_ratio;
+  const bool poor = inlier_ratio && *inlier_ratio < params_.min_inlier_ratio;
+  poor_scans_in_row_ = poor ? poor_scans_in_row_ + 1 : 0;
 }
 
 void LocalizationDiagnostics::reset()
 {
   last_scan_time_.reset();
   last_scan_likelihood_ = 0.0;
+  last_inlier_ratio_.reset();
   poor_scans_in_row_ = 0;
 }
 
@@ -112,6 +116,9 @@ DiagnosticStatus LocalizationDiagnostics::status(
     "scan likelihood (best particle, per point)",
     last_scan_time_ ? format(last_scan_likelihood_, "%.5f") : "-"));
   status.values.push_back(keyValue("poor scans in a row", std::to_string(poor_scans_in_row_)));
+  status.values.push_back(keyValue(
+    "scan inlier ratio (points near the map at the estimate)",
+    last_inlier_ratio_ ? format(*last_inlier_ratio_, "%.2f") : "-"));
   status.values.push_back(
     keyValue("scan age [s]", last_scan_time_ ? format(now - *last_scan_time_) : "-"));
   status.values.push_back(keyValue("position std dev [m]", format(position_stddev)));

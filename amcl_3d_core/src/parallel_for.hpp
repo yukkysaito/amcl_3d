@@ -27,4 +27,20 @@ void parallelFor(int64_t count, size_t thread_num, const Body & body)
   }
 }
 
+/// parallelFor() with dynamic scheduling: the indices are handed out one by one in order, for
+/// bodies of very different cost (e.g. branch and bound, best first).
+template <typename Body>
+void parallelForDynamic(int64_t count, size_t thread_num, const Body & body)
+{
+#ifdef _OPENMP
+  const int omp_thread_num = thread_num > 0 ? static_cast<int>(thread_num) : omp_get_max_threads();
+#else
+  static_cast<void>(thread_num);
+#endif
+#pragma omp parallel for schedule(dynamic, 1) num_threads(omp_thread_num)
+  for (int64_t i = 0; i < count; ++i) {
+    body(i);
+  }
+}
+
 }  // namespace amcl_3d

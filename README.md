@@ -8,6 +8,7 @@
 |---|---|
 | [`amcl_3d_core`](amcl_3d_core) | ROS independent C++17 library (Eigen, PCL). Particle filter, motion / measurement models, resamplers. |
 | [`amcl_3d`](amcl_3d) | ROS 2 node (`rclcpp_components`) wrapping the library. |
+| [`autoware_amcl_3d`](autoware_amcl_3d) | Autoware's localization with amcl_3d (Autoware's interfaces; depends on Autoware). |
 
 ## Build
 
@@ -17,10 +18,12 @@ Built and tested with ROS 2 Humble and Jazzy (see [CI](.github/workflows/ci.yml)
 cd <ros2_ws>/src
 git clone https://github.com/yukkysaito/amcl_3d.git
 cd ..
-rosdep install --from-paths src --ignore-src -y
-colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
+rosdep install --from-paths src/amcl_3d/amcl_3d_core src/amcl_3d/amcl_3d --ignore-src -y
+colcon build --packages-skip autoware_amcl_3d --cmake-args -DCMAKE_BUILD_TYPE=Release
 colcon test --packages-select amcl_3d_core amcl_3d && colcon test-result --verbose
 ```
+
+`autoware_amcl_3d` needs Autoware: see [its README](autoware_amcl_3d/README.md).
 
 The core library can also be built without ROS (only its tests are built then):
 
@@ -49,6 +52,8 @@ ros2 launch amcl_3d amcl_3d.launch.py rviz:=true \
 
 Then set the initial pose with "2D Pose Estimate" in RViz.
 
+In Autoware, [`autoware_amcl_3d`](autoware_amcl_3d/README.md) replaces the localization.
+
 ### Topics
 
 | topic | type | |
@@ -67,8 +72,10 @@ Then set the initial pose with "2D Pose Estimate" in RViz.
 
 The launch file remaps the inputs (`input_*` arguments).
 
-Service `~/global_localization` (`std_srvs/Trigger`) spreads particles over the whole map
-(use `resampling.type: kld` with it).
+Service `~/global_localization` (`std_srvs/Trigger`) localizes without a pose: by default it
+searches the newest scan in the whole map (branch and bound, below) in the background and starts a
+particle cluster around each candidate; `global_localization.method: uniform` spreads particles
+over the map instead (use `resampling.type: kld` with it).
 
 Parameters are documented in [`amcl_3d/config/amcl_3d.param.yaml`](amcl_3d/config/amcl_3d.param.yaml).
 Its motion noise covers odometry with a few % of error. A car with accurate wheel and gyro odometry
@@ -122,8 +129,26 @@ needs about 10 times less: load the preset
   [evaluation](docs/evaluation.md#raw-lidar-scans-and-motion-compensation)), range / height crop,
   vehicle body box (`scan_filter.exclude_box`), voxel grid, random subsampling
 - **Resampling**: systematic or KLD sampling, triggered by the effective sample size
-- **Recovery**: augmented MCL, expansion resetting (statistics per sensor), sensor resetting
-  (particles drawn from a pose input that disagrees with all of them), global localization
+- **Recovery**: relocalization by search (`relocalization`, after Akai, JFR 2023, on by default):
+  when few points of the scans are near the map at the estimate (the inlier ratio), the scan is
+  searched around the estimate in the background, and a pose that fits clearly better restarts
+  the particles; from 3-15 m and 30 degree jumps it recovered within 0.6 s of the search instead
+  of 35 s to never, without a single false restart while localized, also with half of the map's
+  structures gone ([evaluation](docs/evaluation.md#relocalization-by-search)). Also augmented MCL,
+  expansion resetting (statistics per sensor), sensor resetting (particles drawn from a pose input
+  that disagrees with all of them), global localization
+- **Reliability**: the inlier ratio of each scan (`Localizer::lastScanInlierRatio()`, the points
+  within 2.5 sigma of the map at the estimate) separates right from wrong poses (AUC 0.975 on
+  failed initializations of the Autoware rosbag) independently of the likelihood's clipping; the
+  diagnostics report a lost estimate on it
+  ([evaluation](docs/evaluation.md#scan-fit-the-inlier-ratio))
+- **Global localization by branch and bound** (`global_localization.search`, `BranchAndBoundSearch`):
+  the poses (x, y, z, yaw; roll and pitch from the IMU's gravity or the estimate) where the most
+  scan points fall into occupied map voxels, exhaustive over a 1 m grid and 0.015 rad of yaw but
+  pruned by bounds on voxels of doubling size (as Cartographer and 3D-BBS), depth first with a
+  timeout; a particle cluster starts around each of the best distinct candidates. On the Autoware
+  rosbags within 10 m of a guess: the best candidate right in 87-100 % of the scans, one of the 5 in
+  97-100 %, in 0.3-0.5 s ([evaluation](docs/evaluation.md#global-localization-branch-and-bound-search))
 - **Tempered SMC** (default): each scan enters in adaptive stages with MCMC moves in between
   (`scan_tempered_smc`; random walk or Gauss-Newton moves), which gather the cloud where the scan
   fits rather than where the motion model scattered it, while keeping the posterior: the particle
@@ -156,7 +181,9 @@ Localizer                      time handling, resampling policy, recovery
  │                             curvature from LikelihoodField on CPU and CUDA, PoseMeasurementModel)
  ├─ Resampler                  SystematicResampler, KldResampler
  └─ ScanFilter
-PoseSampler                    GaussianPoseSampler, GroundPoseSampler (global localization)
+PoseSampler                    GaussianPoseSampler, GroundPoseSampler, MixturePoseSampler
+BranchAndBoundSearch           global localization of a scan on a MultiResolutionVoxelMap
+SearchRelocalization           when to search around the estimate, and what to restart from
 createMotionModel()            builds the MotionModel selected by MotionModelParams
 createPointCloudLikelihood()   builds the likelihood and its map selected by
                                PointCloudLikelihoodParams (type, map type, device)
@@ -278,8 +305,10 @@ reference_check.py <dataset_dir> <map_dir> --trajectory trajectory.csv
   global localization then covers the loaded tiles only).
 - With KLD sampling the particle count shrinks to `min_particle_num`, which costs accuracy
   ([evaluation](docs/evaluation.md)); raise it if accuracy matters more than computation.
-- Global localization assumes a ground vehicle (single ground level) and can lock onto a wrong
-  mode in (nearly) symmetric environments.
+- Global localization searches x, y, z and yaw with a given roll and pitch; the uniform method
+  assumes a ground vehicle (single ground level). Both can lock onto a wrong mode in (nearly)
+  symmetric environments such as tunnels; the search returns several candidates for the particles
+  to decide. Over a wide area (50 m around a guess) it timed out in dense streets (66 % right).
 - The CUDA backend copies the whole distance field to the GPU (227 MB for KITTI 07 at 0.2 m).
 - PCL works in single precision: shift maps in large coordinates (e.g. UTM) near the origin.
 

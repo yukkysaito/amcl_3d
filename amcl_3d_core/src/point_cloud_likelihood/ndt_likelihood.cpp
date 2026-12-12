@@ -62,6 +62,24 @@ Eigen::VectorXd NdtLikelihood::logLikelihood(
   return values;
 }
 
+std::optional<double> NdtLikelihood::inlierRatio(
+  const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_stddevs) const
+{
+  if (points.empty()) {
+    return std::nullopt;
+  }
+  // scorePoint() clips at the maximum: beyond it no point would be an outlier
+  const double squared_distance = std::min(max_stddevs * max_stddevs, max_squared_distance_);
+  const Eigen::Matrix3d rotation = pose.orientation.toRotationMatrix();
+  size_t inliers = 0;
+  for (const auto & point : points) {
+    if (scorePoint(rotation * point + pose.position) < squared_distance) {
+      ++inliers;
+    }
+  }
+  return static_cast<double>(inliers) / static_cast<double>(points.size());
+}
+
 std::string NdtLikelihood::description() const
 {
   std::ostringstream out;

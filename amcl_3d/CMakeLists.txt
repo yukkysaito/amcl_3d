@@ -59,12 +59,16 @@ rclcpp_components_register_node(${PROJECT_NAME}_component
 )
 
 install(TARGETS ${PROJECT_NAME}_component
+  EXPORT ${PROJECT_NAME}Targets
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin
 )
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch rviz DESTINATION share/${PROJECT_NAME})
+# other ROS wrappers (autoware_amcl_3d) reuse the parameters, conversions and diagnostics
+ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
+ament_export_dependencies(amcl_3d_core ${DEPENDENCIES} PCL)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

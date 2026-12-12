@@ -40,8 +40,7 @@ struct LocalizerParams
   size_t initial_particle_num = 500;
   /// Applied to every scan before sampling.
   ScanFilter::Params scan_filter;
-  /// Whether updateWithPointCloud() keeps the filtered points of the newest scan of each sensor,
-  /// for lastScanConstraints() (diagnostics).
+  /// Whether lastScanConstraints() computes the constraints of the newest scan (diagnostics).
   struct ScanConstraints
   {
     bool enabled = false;
@@ -190,6 +189,7 @@ public:
   /// Prefer KLD resampling then, so that the particle count shrinks after convergence.
   void initialize(const PoseSampler & sampler, size_t particle_num, const Time & stamp);
   bool isInitialized() const { return initialized_; }
+  const LocalizerParams & params() const { return params_; }
 
   /// Registers a body twist valid from `stamp` until the next one, in any order. A twist older
   /// than the newest measurement replays the measurements after it. A twist older than the
@@ -265,6 +265,19 @@ public:
   /// shows a tunnel. Computed on each call (~2 ms for 1500 points): meant for diagnostics at a low
   /// rate. nullopt if disabled or before a scan of that sensor.
   std::optional<Matrix6d> lastScanConstraints(SensorId sensor) const;
+  /// PointCloudLikelihood::inlierRatio() of the filtered points of the newest scan of `sensor` at
+  /// estimate() (the most likely cluster by default, so one mode of a multimodal cloud): the
+  /// fraction of the scan within `max_stddevs` standard deviations of the map. How reliable the
+  /// estimate is: on the Odaiba rosbag right poses scored 0.44 or more in 95 % of the scans
+  /// (median 0.73; 0.22 or more with 70 % of the map's structures removed), wrong ones (another
+  /// level, a wrong street) 0.15 (median; docs/evaluation.md). Computed on each call, one map query
+  /// per point (~1500 per scan of the rosbags: the nodes call it per scan). nullopt before a scan
+  /// of that sensor or if the likelihood cannot tell.
+  std::optional<double> lastScanInlierRatio(
+    SensorId sensor, double max_stddevs = kInlierStdDevs) const;
+  /// 0.5 m with the default likelihood field (sigma 0.2 m). Not critical: 0.3 m and 1 m separated
+  /// right from wrong poses as well (AUC 0.974-0.975, docs/evaluation.md).
+  static constexpr double kInlierStdDevs = 2.5;
   /// Number of expansion resets since initialization, for diagnostics.
   size_t expansionResetCount() const { return current().expansion_reset_count; }
   /// Number of sensor resets (SensorParams::SensorReset) since initialization, for diagnostics.
@@ -342,7 +355,7 @@ private:
   std::deque<Entry> history_;
   TwistHistory twists_;
   size_t replayed_count_ = 0;
-  /// Per sensor: the filtered points of its newest scan, if LocalizerParams::scan_constraints.
+  /// Per sensor: the filtered points of its newest scan (scan constraints, inlier ratio).
   std::vector<std::vector<Eigen::Vector3d>> last_scans_;
 };
 

@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<!-- The amcl_3d node with Autoware's topic and service names. -->
+<launch>
+  <arg name="param_file" default="$(find-pkg-share amcl_3d)/config/amcl_3d.param.yaml" description="algorithm parameters"/>
+  <arg name="vehicle_param_file" default="$(find-pkg-share amcl_3d)/config/vehicle.param.yaml" description="overrides of param_file for a car"/>
+  <arg name="autoware_param_file" default="$(find-pkg-share autoware_amcl_3d)/config/autoware_amcl_3d.param.yaml" description="the Autoware wrapper, loaded last"/>
+  <arg name="input_pointcloud" default="/sensing/lidar/concatenated/pointcloud" description="deskewed scans"/>
+  <arg name="input_twist" default="/sensing/vehicle_velocity_converter/twist_with_covariance"/>
+  <arg name="input_imu" default="/sensing/imu/imu_data"/>
+
+  <node pkg="autoware_amcl_3d" exec="autoware_amcl_3d_node" name="amcl_3d" output="both">
+    <param from="$(var param_file)"/>
+    <param from="$(var vehicle_param_file)"/>
+    <param from="$(var autoware_param_file)"/>
+
+    <remap from="input/pointcloud" to="$(var input_pointcloud)"/>
+    <remap from="input/twist" to="$(var input_twist)"/>
+    <remap from="input/imu" to="$(var input_imu)"/>
+    <remap from="input/initialpose" to="/initialpose3d"/>
+
+    <!-- the outputs of ekf_localizer + stop_filter + twist2accel -->
+    <remap from="output/kinematic_state" to="/localization/kinematic_state"/>
+    <remap from="output/acceleration" to="/localization/acceleration"/>
+    <remap from="output/pose" to="/localization/pose_twist_fusion_filter/pose"/>
+    <remap from="output/pose_with_covariance" to="/localization/pose_with_covariance"/>
+    <remap from="output/twist_with_covariance" to="/localization/pose_twist_fusion_filter/twist_with_covariance"/>
+    <!-- the output of ndt_scan_matcher -->
+    <remap from="debug/scan_pose_with_covariance" to="/localization/pose_estimator/pose_with_covariance"/>
+    <remap from="debug/particles" to="/localization/pose_estimator/particles"/>
+
+    <!-- called by pose_initializer -->
+    <remap from="ndt_align_srv" to="/localization/pose_estimator/ndt_align_srv"/>
+    <remap from="ekf_trigger_node" to="/localization/pose_twist_fusion_filter/trigger_node"/>
+    <remap from="ndt_trigger_node" to="/localization/pose_estimator/trigger_node"/>
+    <!-- the map loader -->
+    <remap from="pcd_loader_service" to="/map/get_differential_pointcloud_map"/>
+  </node>
+</launch>

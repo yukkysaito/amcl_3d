@@ -1,0 +1,81 @@
+# Parameters of the Autoware wrapper. The algorithm reads amcl_3d's parameters (same names), from
+# amcl_3d/config/amcl_3d.param.yaml and vehicle.param.yaml, loaded before this file by
+# launch/autoware_amcl_3d.launch.xml; overrides of them for Autoware go at the end.
+/**:
+  ros__parameters:
+    map_frame_id: map
+    base_frame_id: base_link
+
+    # kinematic_state, pose, twist and map->base_link: the newest estimate moved on to the current
+    # time with the twists, as ekf_localizer does
+    output_rate: 50.0  # [Hz]
+    tf_timeout: 0.1    # [s]
+    # used when an initial pose has no covariance: x, y, z [m], roll, pitch, yaw [rad]
+    default_initial_pose_stddev: [0.5, 0.5, 0.1, 0.02, 0.02, 0.2]
+
+    # The map cells within `radius` of the estimate, from the map loader's differential loading
+    # (/map/get_differential_pointcloud_map, as ndt_scan_matcher), again once the estimate moved
+    # `update_distance`. The likelihood is rebuilt from all cells in the background, the previous
+    # one in use meanwhile: ~1.5 s for 150 MB on the Odaiba map, every 2 s at 10 m/s with NDT's
+    # 20 m. `radius` should exceed `update_distance` by the LiDAR range (scan_filter.max_range).
+    map:
+      radius: 150.0          # [m]
+      update_distance: 50.0  # [m]
+
+    # ndt_align_srv (pose_initializer, e.g. from GNSS with an unknown yaw):
+    # 1. the map is loaded around the guess, and the next scan is searched in it
+    #    (BranchAndBoundSearch, every yaw), `sigmas` horizontal std devs of the guess around it
+    #    but at least `min_radius`, plus the distance driven since the guess (the map loads first;
+    #    the yaw is unknown), `half_height` above and below; roll and pitch from the IMU's
+    #    gravity. On the Odaiba rosbag (1 m guess, docs/evaluation.md) the best candidate was right
+    #    in 87 % of the scans and one of the 5 in 97 %, in 0.3 s (median, at most 0.9 s); the
+    #    misses were in a tunnel, where the scans repeat along it.
+    # 2. the particles: search.particle_num around the candidates and particle_num from the guess
+    #    (its horizontal spread grown by the distance driven), which stays a prior of its own:
+    #    wrong candidates cannot take every particle away from it. Then the scans until all
+    #    particles gather (not only the most likely cluster) within the std devs, after at least
+    #    min_scan_num scans; reliable if they did before `timeout`. If the scan does not fit the
+    #    map there (inlier ratio below diagnostics.min_inlier_ratio, e.g. on another level or
+    #    beyond the search region), the alignment fails, and pose_initializer is asked again.
+    align:
+      search:
+        resolution: 1.0          # [m] finest voxels
+        level_num: 6             # voxels up to 32 m
+        yaw_step: 0.015          # [rad]
+        max_range: 80.0     # [m] farther points are not searched (0: all): roll and pitch errors move them most
+        max_point_num: 1000      # scan points searched
+        min_score: 0.3           # candidates have this fraction of the scan points in map voxels
+        max_candidate_num: 5
+        min_candidate_distance: 2.0  # [m] candidates are distinct this far apart ...
+        min_candidate_yaw: 0.3       # [rad] ... or turned this much
+        timeout: 5.0             # [s] the best candidates found so far after this
+        particle_num: 2000       # around the candidates
+        candidate_stddev: [0.5, 0.5, 0.3, 0.03, 0.03, 0.05]  # x, y, z [m], roll, pitch, yaw [rad]
+        min_radius: 10.0         # [m]
+        sigmas: 3.0
+        # [m] pose_initializer fits the GNSS height to the map, on multi-level roads to the wrong
+        # level (7 m off at Odaiba): ±10 m finds the right one (0.52 instead of 0.41 s, median)
+        half_height: 10.0
+      particle_num: 5000
+      min_scan_num: 5
+      max_position_stddev: 0.1  # [m] horizontal
+      max_yaw_stddev: 0.02      # [rad]
+      timeout: 20.0             # [s] includes loading the map and the search
+
+    # as stop_filter: kinematic_state has a zero twist below both
+    stop_filter:
+      vx_threshold: 0.1   # [m/s]
+      wz_threshold: 0.02  # [rad/s]
+    # as twist2accel: low-pass gain of the acceleration from kinematic_state
+    accel_lowpass_gain: 0.9
+
+    publish_particles: true
+
+    # Two statuses, under the names Autoware's diagnostic graph reads for NDT and the EKF: the
+    # scan matching (amcl_3d's localization status, see amcl_3d.param.yaml) and the fusion
+    # (activated, initialized, inputs arriving).
+    diagnostics:
+      period: 1.0  # [s]
+      scan_matching_name: "ndt_scan_matcher: scan_matching_status"
+      fusion_name: "localization: ekf_localizer"
+      max_twist_age: 1.0  # [s] no velocity or IMU for this long: WARN

@@ -20,8 +20,11 @@
 #include <string>
 #include <vector>
 
+#include "amcl_3d/background_relocalization.hpp"
+#include "amcl_3d/global_search_task.hpp"
 #include "amcl_3d/map_tiles.hpp"
 #include "amcl_3d/parameters.hpp"
+#include "amcl_3d_core/global_search/gravity_attitude.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/pose_sampler/ground_pose_sampler.hpp"
 #include "amcl_3d_core/velocity_estimator.hpp"
@@ -48,7 +51,10 @@ namespace amcl_3d
 ///   /diagnostics                  (diagnostic_msgs/DiagnosticArray) health, see
 ///                                 LocalizationDiagnostics
 /// Services:
-///   ~/global_localization (std_srvs/Trigger)              spreads particles over the whole map
+///   ~/global_localization (std_srvs/Trigger)              global localization without a pose:
+///                         global_localization.method `search` finds the newest scan in the map
+///                         in the background (scans are not fused meanwhile), `uniform` spreads
+///                         particles over it
 ///
 /// All callbacks share the default mutually exclusive callback group, so the localizer is never
 /// accessed concurrently.
@@ -74,7 +80,8 @@ private:
   struct MapBuild
   {
     std::shared_ptr<const PointCloudLikelihood> likelihood;
-    std::unique_ptr<GroundPoseSampler> sampler;
+    std::unique_ptr<GroundPoseSampler> sampler;          // method uniform
+    std::shared_ptr<const BranchAndBoundSearch> search;  // method search
     size_t point_num = 0;
   };
   /// On any thread. Throws std::exception for an unusable map.
@@ -97,6 +104,10 @@ private:
   /// After (re)initialization: forgets what referred to the previous particles (and, with
   /// map_tiles, loads the tiles around the new estimate).
   void onInitialized();
+  /// Initializes the particles around the candidates of a finished global search.
+  void pollGlobalSearch();
+  /// Restarts the particles at the better candidates of a finished relocalization search.
+  void pollRelocalization();
   void publishDiagnostics();
   void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
   void publishMapToOdom(const rclcpp::Time & stamp, const Pose & base_in_map);
@@ -109,6 +120,13 @@ private:
   Amcl3dParams params_;
   std::unique_ptr<Localizer> localizer_;
   std::unique_ptr<GroundPoseSampler> global_sampler_;
+  std::shared_ptr<const BranchAndBoundSearch> global_search_;
+  GlobalSearchTask global_search_task_;
+  std::optional<BackgroundRelocalization> relocalization_;  // if enabled
+  /// The newest scan in the base frame, for a global search.
+  std::shared_ptr<const PointCloud> last_scan_;
+  Time last_scan_stamp_;
+  GravityAttitude gravity_;  // from the IMU, if subscribed
   std::unique_ptr<MapTiles> map_tiles_;
   std::optional<Eigen::Vector2d> map_center_;  // of the loaded tiles
   std::future<MapBuild> map_load_;             // being built, around map_load_center_
@@ -142,6 +160,7 @@ private:
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
   rclcpp::TimerBase::SharedPtr diagnostics_timer_;
   rclcpp::TimerBase::SharedPtr map_tiles_timer_;
+  rclcpp::TimerBase::SharedPtr global_search_timer_;
 };
 
 }  // namespace amcl_3d
