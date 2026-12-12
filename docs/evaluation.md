@@ -682,6 +682,27 @@ whose information the others lack, behind a fast one: in the tests, an absolute 
 late behind 10 Hz updates, reweighted, is nearly as accurate as in time order (0.15 vs 0.14 m over
 ten seeds, 0.22 m without the sensor), with no replay.
 
+### Late twists
+
+Replayed through Autoware (autoware_amcl_3d, the Odaiba rosbag, 21 min), the estimate ran up to
+1.5-2 m ahead of the reference whenever the vehicle drove off from a stop, from a few minutes on
+(0.25 m RMSE outside the tunnel, two runs). Offline, with the same inputs in order, the same core
+gave 0.046 m. The cause was the replay of late twists: the node pairs each IMU message (200 Hz)
+with the vehicle velocity into a twist, and a twist older than the newest scan replayed the scans
+after it at once. Once the IMU messages queued behind a scan update for a moment, every one of them
+was late, every one replayed a scan (~5 ms), and the IMU callback took 960 ms of every second: the
+queue never emptied, about 40 % of the IMU messages were dropped, and the velocity paired with an IMU
+message was up to 0.5 s away from it, ahead while accelerating.
+
+Late twists are now replayed once, at the next measurement (`Localizer::applyLateTwists()` to do
+it earlier), whatever their number: one replay per scan at most. Afterwards the state is the same
+as before, bit for bit (the tests compare it with time-ordered arrival). The same replay:
+
+| replay through Autoware, outside the tunnel | RMSE | max | 680-1200 s RMSE |
+|---|---|---|---|
+| replay at every late twist | 0.250 m | 1.55 m | 0.338 m |
+| replay once per measurement | 0.078 m | 0.36 m | 0.045 m |
+
 ## Scan likelihoods
 
 Same protocol and defaults (500 particles), 3 seeds:
