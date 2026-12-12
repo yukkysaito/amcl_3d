@@ -95,6 +95,30 @@ are ten times larger, angular bias 0.02, for odometry with a few % of error.)
 - Not helpful here: 1000-2000 particles, Gauss-Newton moves, `cess_ratio` 0.5.
 - `autoware_evaluation` reports errors in all six axes; roll and pitch are in the next section.
 
+### Checking the reference
+
+The reference is Autoware's EKF, which fuses NDT and the odometry: where NDT is degenerate or
+wrong, so is the reference, and `autoware_evaluation` reports that as the filter's error.
+[`reference_check.py`](../amcl_3d_core/tools/reference_check.py) checks it every 5 s against
+three independent sources, and flags where one disagrees:
+
+- the scans, at the reference pose shifted forward, and shifted to the left and rolled together
+  (the scans of a road trade the two off);
+- the wheel odometry, against the distance the reference moved;
+- the accelerometer's gravity (roll and pitch), while driving straight at a steady speed.
+
+With `--trajectory`, the estimate's offsets are printed next to them: where they agree with the
+sources, the reported error is the reference's. It takes ~6 s per check (scipy).
+
+| drive | checks flagged | where |
+|---|---|---|
+| 2026-11-17 (streets) | 4 of 72 | 2 by the roll of the scans alone (~1 deg, estimate and reference agree) |
+| Odaiba (prd_jt 2578 map) | 39 of 251 | the reference's jump at the start (0-15 s); 70-100 s (left -0.1 to -0.35 m); 215-255 s (gravity roll +0.5 to +1.4 deg); the tunnel (370-500 s, forward -1 to -3 m, the catch-up at the exit) |
+
+On Odaiba the estimate agrees with the sources where the reference does not: left -0.28 m at
+70 s, roll +1.3 deg at 220 s, forward -3 m at the tunnel exit. The scans constrain roll weakly
+(+-2 deg changes their score by 1-3 %), so a flag from their roll alone is weak evidence.
+
 ### Roll and pitch
 
 The ground truth (an EKF) lags the roll and pitch vibrations of the body on its suspension, so
