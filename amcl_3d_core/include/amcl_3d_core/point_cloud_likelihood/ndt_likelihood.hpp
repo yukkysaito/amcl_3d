@@ -42,6 +42,11 @@ public:
 
   Eigen::VectorXd logLikelihood(
     const ParticleSet & particles, const std::vector<Eigen::Vector3d> & points) const override;
+  /// Within a Mahalanobis distance of max_stddevs (at most max_mahalanobis_distance) of the best
+  /// distribution.
+  std::optional<double> inlierRatio(
+    const Pose & pose, const std::vector<Eigen::Vector3d> & points,
+    double max_stddevs) const override;
   std::string description() const override;
 
   /// Clipped squared Mahalanobis distance of a point in the map frame to its best distribution.

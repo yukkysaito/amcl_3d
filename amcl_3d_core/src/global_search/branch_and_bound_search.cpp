@@ -120,7 +120,7 @@ private:
 
 /// Points of `scan` in occupied voxels at `translation`, or any count below `bar` once the
 /// remaining points cannot lift it to `bar` (the node is pruned either way).
-int score(
+int countInOccupied(
   const MultiResolutionVoxelMap & map, const RotatedScan & scan, int level,
   const Eigen::Vector3i & translation, int bar = 0)
 {
@@ -169,20 +169,11 @@ BranchAndBoundSearch::BranchAndBoundSearch(
   }
 }
 
-BranchAndBoundSearch::Result BranchAndBoundSearch::search(
-  const PointCloud & scan, const Eigen::Quaterniond & attitude, const SearchRegion & region) const
+std::vector<Eigen::Vector3d> BranchAndBoundSearch::searchedPoints(const PointCloud & scan) const
 {
-  const auto start = std::chrono::steady_clock::now();
-  const auto elapsed = [&start]() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  };
-  Result result;
-  const MultiResolutionVoxelMap & map = *map_;
-  const int top = static_cast<int>(map.levelNum()) - 1;
-
-  // the scan in the gravity-aligned base frame, one point per map voxel, thinned evenly
+  // one point per map voxel, thinned evenly
   ScanFilter::Params filter_params;
-  filter_params.voxel_size = map.resolution();
+  filter_params.voxel_size = map_->resolution();
   if (params_.max_range > 0.0) {
     filter_params.max_range = params_.max_range;
   }
@@ -195,6 +186,48 @@ BranchAndBoundSearch::Result BranchAndBoundSearch::search(
     }
     points.swap(thinned);
   }
+  return points;
+}
+
+double BranchAndBoundSearch::score(const PointCloud & scan, const Pose & pose) const
+{
+  const std::vector<Eigen::Vector3d> points = searchedPoints(scan);
+  if (points.empty()) {
+    return 0.0;
+  }
+  // on the grid of the candidates: the best of the 8 grid translations around the position
+  const Eigen::Matrix3d rotation = pose.orientation.toRotationMatrix();
+  const double resolution = map_->resolution();
+  const Eigen::Vector3i corner = (pose.position / resolution).array().floor().cast<int>();
+  size_t best = 0;
+  for (int i = 0; i < 8; ++i) {
+    const Eigen::Vector3i translation = corner + Eigen::Vector3i(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+    size_t count = 0;
+    for (const Eigen::Vector3d & p : points) {
+      const Eigen::Vector3i voxel = (rotation * p / resolution).array().floor().cast<int>();
+      if (map_->occupied(0, voxel + translation)) {
+        ++count;
+      }
+    }
+    best = std::max(best, count);
+  }
+  return static_cast<double>(best) / static_cast<double>(points.size());
+}
+
+BranchAndBoundSearch::Result BranchAndBoundSearch::search(
+  const PointCloud & scan, const Eigen::Quaterniond & attitude, const SearchRegion & region,
+  std::optional<double> min_score_override) const
+{
+  const auto start = std::chrono::steady_clock::now();
+  const auto elapsed = [&start]() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  };
+  Result result;
+  const MultiResolutionVoxelMap & map = *map_;
+  const int top = static_cast<int>(map.levelNum()) - 1;
+
+  // the scan in the gravity-aligned base frame
+  std::vector<Eigen::Vector3d> points = searchedPoints(scan);
   for (Eigen::Vector3d & p : points) {
     p = attitude * p;
   }
@@ -203,7 +236,9 @@ BranchAndBoundSearch::Result BranchAndBoundSearch::search(
     return result;
   }
   const int min_score = std::max(
-    1, static_cast<int>(std::ceil(params_.min_score * static_cast<double>(points.size()))));
+    1, static_cast<int>(std::ceil(
+         std::max(params_.min_score, min_score_override.value_or(0.0)) *
+         static_cast<double>(points.size()))));
 
   // yaws: the farthest point moves by about one voxel per step
   double max_range = 0.0;
@@ -257,7 +292,8 @@ BranchAndBoundSearch::Result BranchAndBoundSearch::search(
   }
   parallelFor(static_cast<int64_t>(roots.size()), params_.thread_num, [&](int64_t i) {
     Node & node = roots[static_cast<size_t>(i)];
-    node.bound = score(map, rotated[static_cast<size_t>(node.yaw)], top, node.translation);
+    node.bound =
+      countInOccupied(map, rotated[static_cast<size_t>(node.yaw)], top, node.translation);
   });
   std::sort(roots.begin(), roots.end(), [](const Node & a, const Node & b) { return b < a; });
 
@@ -302,7 +338,7 @@ BranchAndBoundSearch::Result BranchAndBoundSearch::search(
         if (!intersects(child, size, region.positions)) {
           continue;
         }
-        child.bound = score(map, scan, level, child.translation, candidates.bar());
+        child.bound = countInOccupied(map, scan, level, child.translation, candidates.bar());
         if (child.bound >= candidates.bar()) {
           children[child_num++] = child;
         }

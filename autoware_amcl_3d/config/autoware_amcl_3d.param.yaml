@@ -34,8 +34,9 @@
     #    (its horizontal spread grown by the distance driven), which stays a prior of its own:
     #    wrong candidates cannot take every particle away from it. Then the scans until all
     #    particles gather (not only the most likely cluster) within the std devs, after at least
-    #    min_scan_num scans; reliable if they did before `timeout` and the best particle fits the
-    #    map (diagnostics.min_scan_likelihood).
+    #    min_scan_num scans; reliable if they did before `timeout`. If the scan does not fit the
+    #    map there (inlier ratio below diagnostics.min_inlier_ratio, e.g. on another level or
+    #    beyond the search region), the alignment fails, and pose_initializer is asked again.
     align:
       search:
         resolution: 1.0          # [m] finest voxels
@@ -52,7 +53,9 @@
         candidate_stddev: [0.5, 0.5, 0.3, 0.03, 0.03, 0.05]  # x, y, z [m], roll, pitch, yaw [rad]
         min_radius: 10.0         # [m]
         sigmas: 3.0
-        half_height: 3.0         # [m] GNSS heights fitted to the map were up to 2 m off
+        # [m] pose_initializer fits the GNSS height to the map, on multi-level roads to the wrong
+        # level (7 m off at Odaiba): ±10 m finds the right one (0.52 instead of 0.41 s, median)
+        half_height: 10.0
       particle_num: 5000
       min_scan_num: 5
       max_position_stddev: 0.1  # [m] horizontal

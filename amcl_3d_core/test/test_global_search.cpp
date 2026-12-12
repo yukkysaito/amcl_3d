@@ -7,6 +7,7 @@
 #include "amcl_3d_core/global_search/branch_and_bound_search.hpp"
 #include "amcl_3d_core/global_search/gravity_attitude.hpp"
 #include "amcl_3d_core/global_search/multi_resolution_voxel_map.hpp"
+#include "amcl_3d_core/global_search/search_relocalization.hpp"
 #include "amcl_3d_core/pose_sampler/mixture_pose_sampler.hpp"
 #include "amcl_3d_core/scan_filter.hpp"
 #include "test_utils.hpp"
@@ -203,6 +204,119 @@ TEST_F(BranchAndBoundSearchTest, ReturnsDistinctCandidatesAboveTheMinimumScore)
                   *makeScan(*map_, truth_), Eigen::Quaterniond::Identity(),
                   SearchRegion::around(Eigen::Vector3d(4.0, 2.5, 0.0), 5.0, 0.5))
                 .candidates.empty());
+}
+
+TEST_F(BranchAndBoundSearchTest, ScoresAPoseAsItScoresTheCandidates)
+{
+  const BranchAndBoundSearch search(voxels_, BranchAndBoundSearch::Params{});
+  const PointCloud scan = *makeScan(*map_, truth_);
+  const auto result = search.search(
+    scan, Eigen::Quaterniond::Identity(),
+    SearchRegion::around(Eigen::Vector3d(4.0, 2.5, 0.0), 5.0, 0.5));
+  ASSERT_FALSE(result.candidates.empty());
+  const PoseCandidate & best = result.candidates.front();
+  EXPECT_NEAR(search.score(scan, best.pose), best.score, 1e-9);
+  // the truth, off the grid, scores as its best grid neighbor; a pose 1 m off much worse
+  Pose truth_yaw = truth_;
+  truth_yaw.orientation = best.pose.orientation;
+  EXPECT_NEAR(search.score(scan, truth_yaw), best.score, 1e-9);
+  Pose off = truth_;
+  off.position.x() += 1.0;
+  EXPECT_LT(search.score(scan, off), 0.7);
+}
+
+TEST_F(BranchAndBoundSearchTest, AGivenMinimumScoreOverridesTheParameter)
+{
+  const BranchAndBoundSearch search(voxels_, BranchAndBoundSearch::Params{});
+  const PointCloud scan = *makeScan(*map_, truth_);
+  const SearchRegion region = SearchRegion::around(Eigen::Vector3d(4.0, 2.5, 0.0), 5.0, 0.5);
+  EXPECT_FALSE(search.search(scan, Eigen::Quaterniond::Identity(), region, 0.5).candidates.empty());
+  EXPECT_TRUE(search.search(scan, Eigen::Quaterniond::Identity(), region, 1.01).candidates.empty());
+  // a lower one does not lower Params::min_score
+  BranchAndBoundSearch::Params strict;
+  strict.min_score = 1.01;
+  EXPECT_TRUE(BranchAndBoundSearch(voxels_, strict)
+                .search(scan, Eigen::Quaterniond::Identity(), region, 0.1)
+                .candidates.empty());
+}
+
+TEST(SearchRelocalization, SearchesAfterPoorScansInARowAtMostEveryInterval)
+{
+  SearchRelocalization::Params params;
+  params.suspect_inlier_ratio = 0.5;
+  params.poor_scan_num = 3;
+  params.search_interval = 10.0;
+  SearchRelocalization relocalization(params);
+  auto at = [](double seconds) { return Time::fromSeconds(seconds); };
+  EXPECT_FALSE(relocalization.addScan(0.2, at(0.0)));
+  EXPECT_FALSE(relocalization.addScan(0.2, at(0.1)));
+  EXPECT_FALSE(relocalization.addScan(0.8, at(0.2)));  // a good scan starts the count again
+  EXPECT_FALSE(relocalization.addScan(std::nullopt, at(0.3)));  // unknown: ignored
+  EXPECT_FALSE(relocalization.addScan(0.2, at(0.4)));
+  EXPECT_FALSE(relocalization.addScan(0.2, at(0.5)));
+  EXPECT_TRUE(relocalization.addScan(0.2, at(0.6)));
+  // not again before the interval
+  for (double t = 0.7; t < 10.5; t += 0.1) {
+    EXPECT_FALSE(relocalization.addScan(0.2, at(t))) << t;
+  }
+  EXPECT_TRUE(relocalization.addScan(0.2, at(10.7)));
+  // a clock that jumped back does not wait for the interval
+  relocalization.reset();
+  EXPECT_FALSE(relocalization.addScan(0.2, at(1.0)));
+  EXPECT_FALSE(relocalization.addScan(0.2, at(1.1)));
+  EXPECT_TRUE(relocalization.addScan(0.2, at(1.2)));
+  EXPECT_THROW(SearchRelocalization(SearchRelocalization::Params{1.5}), std::invalid_argument);
+}
+
+TEST(SearchRelocalization, SearchesAroundTheEstimateWithinTheYawRange)
+{
+  SearchRelocalization::Params params;
+  params.radius = 10.0;
+  params.half_height = 2.0;
+  params.yaw_range = 0.5;
+  Pose estimate;
+  estimate.position = Eigen::Vector3d(100.0, 50.0, 3.0);
+  estimate.orientation = yawQuaternion(3.0);
+  const SearchRegion region = SearchRelocalization(params).region(estimate);
+  EXPECT_TRUE(region.positions.min().isApprox(Eigen::Vector3d(90.0, 40.0, 1.0)));
+  EXPECT_TRUE(region.positions.max().isApprox(Eigen::Vector3d(110.0, 60.0, 5.0)));
+  EXPECT_NEAR(region.min_yaw, 2.5, 1e-9);
+  EXPECT_NEAR(region.max_yaw, 3.5, 1e-9);
+  params.yaw_range = M_PI;
+  const SearchRegion all = SearchRelocalization(params).region(estimate);
+  EXPECT_DOUBLE_EQ(all.max_yaw - all.min_yaw, 2.0 * M_PI);
+}
+
+TEST(SearchRelocalization, RestartsAroundTheCandidatesMovedOnAndTheEstimate)
+{
+  SearchRelocalization::Params params;
+  params.estimate_weight = 0.5;
+  params.min_score_gain = 0.1;
+  const SearchRelocalization relocalization(params);
+  EXPECT_DOUBLE_EQ(relocalization.minCandidateScore(0.4), 0.5);
+
+  // searched when the estimate was at the origin heading +x; since, it drove 2 m forward and
+  // turned by 0.1 rad
+  Pose searched;
+  PoseWithCovariance estimate;
+  estimate.pose.position = Eigen::Vector3d(2.0, 0.0, 0.0);
+  estimate.pose.orientation = yawQuaternion(0.1);
+  estimate.covariance = Matrix6d::Identity() * 0.01;
+  // the candidate: 5 m to the left, heading +y
+  PoseCandidate candidate;
+  candidate.pose.position = Eigen::Vector3d(0.0, 5.0, 0.0);
+  candidate.pose.orientation = yawQuaternion(M_PI / 2.0);
+  candidate.score = 0.7;
+  const auto components = relocalization.restartComponents({candidate}, searched, estimate);
+  ASSERT_EQ(components.size(), 2u);
+  // the same motion in the candidate's frame: 2 m along +y, turned by 0.1 rad
+  EXPECT_TRUE(components[0].mean.position.isApprox(Eigen::Vector3d(0.0, 7.0, 0.0)));
+  EXPECT_NEAR(yawOf(components[0].mean.orientation), M_PI / 2.0 + 0.1, 1e-9);
+  EXPECT_DOUBLE_EQ(components[0].weight, 0.5);
+  EXPECT_TRUE(components[1].mean.position.isApprox(estimate.pose.position));
+  EXPECT_TRUE(components[1].covariance.isApprox(estimate.covariance));
+  EXPECT_DOUBLE_EQ(components[1].weight, 0.5);
+  EXPECT_THROW(relocalization.restartComponents({}, searched, estimate), std::invalid_argument);
 }
 
 TEST(GravityAttitude, LevelsTheBaseWithTheAveragedGravity)

@@ -22,6 +22,7 @@
 #include <std_srvs/srv/set_bool.hpp>
 #include <string>
 
+#include "amcl_3d/background_relocalization.hpp"
 #include "amcl_3d/diagnostics.hpp"
 #include "amcl_3d/global_search_task.hpp"
 #include "amcl_3d/parameters.hpp"
@@ -70,6 +71,9 @@ struct NodeParams
     double max_yaw_stddev;       // [rad] of all particles
     double timeout;              // [s]
   } align;
+  /// Recovery from localization failure (amcl_3d's relocalization.*), with the search of
+  /// align.search.
+  amcl_3d::NodeParams::Relocalization relocalization;
   /// stop_filter: zero twist in kinematic_state below these.
   double stop_vx_threshold;  // [m/s]
   double stop_wz_threshold;  // [rad/s]
@@ -141,6 +145,8 @@ private:
     const std::shared_ptr<const amcl_3d::PointCloud> & scan, const amcl_3d::Time & stamp);
   /// Starts the particles around the candidates of a finished search.
   void pollSearch();
+  /// Restarts the particles at the better candidates of a finished relocalization search.
+  void pollRelocalization();
   void finishAlignment(bool converged);
   /// Where the map is loaded: the guess of an alignment that is searching, else the estimate.
   std::optional<Eigen::Vector2d> mapCenter() const;
@@ -189,6 +195,7 @@ private:
   DifferentialMap map_;
   std::shared_ptr<const amcl_3d::BranchAndBoundSearch> search_;  // of the map in use
   amcl_3d::GlobalSearchTask search_task_;
+  std::optional<amcl_3d::BackgroundRelocalization> relocalization_;  // if enabled
   amcl_3d::GravityAttitude gravity_;
   bool has_map_ = false;
   bool map_request_pending_ = false;

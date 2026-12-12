@@ -32,7 +32,9 @@ estimate, augmented MCL and expansion resetting (not compared against each other
 
 A 6 min urban drive (Tokyo waterfront, up to 11 m/s) of a large vehicle running Autoware, evaluated
 with [`autoware_evaluation`](../amcl_3d_core/tools/autoware_evaluation.cpp) on a dataset extracted
-by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_dataset.py):
+by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_dataset.py). The tool's
+defaults follow the vehicle preset; the sections up to "Scan fit: the inlier ratio" were measured
+with the clipping distance of 1.0 m that the preset had then (`max_distance=1.0` reproduces them):
 
 - scans: `/localization/util/downsample/pointcloud`, the input of Autoware's NDT (cropped,
   voxelized and randomly downsampled to 1500 points, ground included), all 3605 at 10 Hz
@@ -310,9 +312,75 @@ cause):
 - Unmapped objects cost more: their points have map points nearby (the ground, other
   structures), so they pull. 20 cars around doubles the error, without losing the vehicle.
 - The likelihood drops with the changes while the pose is still right, so a failure detector on
-  it must sit well below: `diagnostics.min_scan_likelihood` 1e-4 (5 scans in a row) never fired
-  here (at most 3 in a row at 70 %), but flagged 98-99 % of the scans of the lost GNSS heading
-  runs below; 0.001 fired at 50 %.
+  it must sit well below: the former `diagnostics.min_scan_likelihood` 1e-4 (5 scans in a row)
+  never fired here (at most 3 in a row at 70 %), but flagged 98-99 % of the scans of the lost GNSS
+  heading runs below; 0.001 fired at 50 %. It also moves with the clipping distance (its floor is
+  exp(-max_distance^2 / (2 sigma^2))): with 0.7 m the same scans score ten times higher. The
+  diagnostics now use the inlier ratio (next section).
+
+### Scan fit: the inlier ratio
+
+`Localizer::lastScanInlierRatio()`: the fraction of the filtered points of the newest scan within
+2.5 standard deviations of the map at the estimate (0.5 m with the likelihood field's sigma of
+0.2 m; for NDT the Mahalanobis distance). Unlike the likelihood it does not depend on how far the
+other points are, nor on the clipping distance.
+
+Right against wrong poses on the Odaiba drive (scans every 2 s; the wrong ones are the estimates
+of the failed initializations below, 1-25 m or one level off; `fit_eval`, a scratch tool):
+
+| statistic | right poses: 1 % / 5 % / median | wrong: median | AUC right vs wrong |
+|---|---|---|---|
+| inlier ratio, 0.5 m | 0.03 / 0.44 / 0.73 | 0.15 | 0.975 |
+| inlier ratio, 0.3 m | 0.01 / 0.33 / 0.60 | 0.08 | 0.974 |
+| inlier ratio, 1.0 m | 0.06 / 0.53 / 0.81 | 0.26 | 0.974 |
+| per-point likelihood (best particle) | 0.0000 / 0.0011 / 0.035 | 0.0000 | 0.975 |
+
+The low 1 % of the right poses are the first 17 s, before the reference's EKF was initialized;
+after them no right pose scored below 0.3. Synthetic offsets from the right poses (AUC of the
+0.5 m ratio): 0.3 m lateral 0.70, 1 m 0.89, 2 m 0.95, 5 m 0.98, 2 deg of yaw 0.95, 10 deg 0.99,
+1 m up 0.97, 7 m down 0.99.
+
+Under map changes and objects (11-17 drive, scans within 0.5 m of the reference):
+
+| change | inlier ratio: 0.1 % / 1 % / 5 % / median | scans below 0.2 |
+|---|---|---|
+| none | 0.50 / 0.52 / 0.56 / 0.71 | 0 |
+| 30 % of the cells + 10 boxes | 0.29 / 0.32 / 0.36 / 0.48 | 0 |
+| 50 % + 20 boxes | 0.22 / 0.26 / 0.30 / 0.40 | 1 (not in a row) |
+| 70 % of the cells | 0.22 / 0.24 / 0.26 / 0.38 | 0 |
+| Odaiba, none | 0.34 / 0.45 / 0.59 / 0.85 | 0 |
+
+`diagnostics.min_inlier_ratio` 0.2 (5 scans in a row) therefore reports the failures above and
+none of these. Inside a 3 m kidnapping the ratio fell from 0.76 to 0.38: below what the scene
+allowed before, above any absolute threshold that the map changes allow. That is why the
+relocalization below only suspects a failure on the ratio and decides on a search.
+
+### Clipping distance and robust mixtures
+
+`point_cloud_likelihood.likelihood_field.max_distance`, the vehicle preset, 11-17 drive, seeds 1-3
+(the initial guess 5 m / 11 deg off with a 3 m / 17 deg spread for "far start"; 10 car-sized boxes
+in every scan and 30 % of the cells' structures removed for "changes"):
+
+| max_distance | RMSE [m] | height [m] | far start [m] | changes [m] | changes, height [m] |
+|---|---|---|---|---|---|
+| 0.5 m | 0.059-0.061 | 0.017 | 0.067-**0.55** | 0.080-0.117 | 0.14 |
+| 0.6 m | 0.055-0.060 | 0.021 | 0.058-**0.29** | 0.079-0.119 | 0.19 |
+| **0.7 m** (vehicle preset) | **0.053-0.059** | 0.030 | **0.059-0.063** | **0.078-0.094** | 0.22 |
+| 0.8 m | 0.056-0.059 | 0.038 | 0.057-0.175 | 0.080-0.092 | 0.28 |
+| 1.0 m (generic default) | 0.063-0.066 | 0.052 | 0.060-0.069 | 0.108-0.112 | 0.43 |
+
+At Odaiba outside the tunnel 0.7 m gave 0.064 m (p95 0.127 m, height 0.048 m) against 0.077 m
+(0.167, 0.087) with 1.0 m. Points of objects not in the map still have map points within a meter
+(the ground, walls): a tighter clip stops their pull sooner. Below 0.7 m some starts from far did
+not converge. The generic default stays 1.0 m, which KITTI was tuned with; a jump of 3 m and 0.1
+rad was not recovered by the filter alone with any of them (the relocalization below does).
+
+Smooth versions of the clipping did not help (seed 1): the hit + unknown mixture of Akai's
+class-conditional model, log(exp(-d^2 / 2 sigma^2) + exp(-c^2 / 2 sigma^2)), of which clipping is the
+maximum, gave 0.065 m like clipping at the same c = 1 m (0.085 against 0.087 m with 10 boxes, 0.109
+against 0.121 with 20), and a clipping distance growing with the point's range (0.5 m near, 1 m
+from 30 m on: unmapped objects are mostly near) 0.063 m (0.074, 0.096): both worse than 0.7 m
+throughout.
 
 ### Tunnels: scans that leave a direction unconstrained
 
@@ -351,6 +419,25 @@ Against the reference, the forward RMSE of the whole drive is 0.66 m, which is m
 An earlier version of this section reported that the forward error grows to 2.5 m inside the
 tunnel with a 0.1 m std dev. That run started at 478 s, and the 2.5 m was the reference coming
 back, not the filter.
+
+#### Informative point selection (not adopted)
+
+Choosing the 200 sampled points so that their point-to-plane information is as large as possible
+(greedy D-optimal design on the normals of the filtered scan, as Jiao et al., ICRA 2021, among 32
+random candidates per step) instead of at random was meant to keep the few points that constrain
+the position along a tunnel. It did not (vehicle preset, seed 1):
+
+| informative fraction of the points | 11-17 RMSE | height | Odaiba outside the tunnel | height | forward error at 480 s | update |
+|---|---|---|---|---|---|---|
+| 0 (random) | 0.058 m | 0.031 m | 0.064 m | 0.048 m | -3.49 m | 3.3-3.6 ms |
+| 0.25 | 0.058 m | 0.048 m | | | | 6.9 ms |
+| 0.5 | 0.061 m | 0.064 m | 0.068 m | 0.091 m | -3.53 m | 5.6-7.7 ms |
+| 1 | 0.069 m | 0.086 m | | | | 8.0 ms |
+
+The points of the largest information are far ones and edges, often of objects not in the map,
+and they take the place of the ground points that held the height. In the tunnel the filter
+already follows the odometry along the axis (above); what the scans can add there, the random
+sample keeps as well.
 
 ### Absolute pose input (GNSS)
 
@@ -499,30 +586,105 @@ timeouts than alone.
 
 #### In Autoware: initialization through pose_initializer
 
-The Odaiba rosbag replayed through Autoware's map loader, pose_initializer (GNSS, the map height
-fitted) and autoware_amcl_3d, initialized with `/localization/initialize` at 9 places, 5 of them
-at a standstill as on a real vehicle; the horizontal error of `/localization/kinematic_state`
-against the recorded one right after the initialization (and its RMSE from 10 s on):
+The Odaiba rosbag replayed through Autoware's map loader, pose_initializer (GNSS, the height
+fitted to the map) and autoware_amcl_3d, initialized with `/localization/initialize` at 9 places,
+6 of them at a standstill as on a real vehicle. The error of `/localization/kinematic_state`
+against the recorded one right after the initialization, horizontal / vertical (and the horizontal
+RMSE from 10 s on). One replay at a time on an idle machine: replays that overlapped another one
+or ran beside CPU-heavy evaluations gave wrong numbers and are not used.
 
-| place | old: particles from the GNSS guess | search, candidates only | **search, candidates and the guess** |
-|---|---|---|---|
-| 5 s, stopped | 0.36 m (0.16) | 0.21 m (0.15) | **0.17 m** (0.15) |
-| 135 s, stopped | 0.46 m (0.12) | 0.23 m (0.11) | **0.11 m** (0.11) |
-| 760 s, stopped | 0.50 m (0.15) | 0.03 m (0.03) | **0.06 m** (0.03) |
-| 900 s, stopped | 19 m (17) | 1.6 m (0.80) | **1.0 m** (0.38) |
-| 1030 s, stopped | 3.3 m (3.3) | 1.1 m (1.1) | **1.1 m** (1.1) |
-| 280 s, 11 m/s | 0.52 m (0.07) | 11 m (7.0) | **0.09 m** (0.07) |
-| 600 s, 3-11 m/s | 0.04 m (0.03) | 0.08 m (0.04) | **0.08 m** (0.03) |
-| 920 s, stopped; 1100 s, 8 m/s | lost | lost | lost |
+| place | old: particles from the GNSS guess | **search, relocalization (now)** |
+|---|---|---|
+| 5 s, stopped | 0.36 / 0.02 m (0.16) | **0.13 / 0.03 m** (0.15) |
+| 135 s, stopped | 0.46 / 0.10 m (0.12) | **0.10 / 0.02 m** (0.07) |
+| 760 s, stopped | 0.50 / 0.22 m (0.15) | **0.23 / 0.00 m** (0.02) |
+| 900 s, GNSS 20 m off | 19 / 0.23 m (17) | 19 / 0.25 m, **relocalized: 0.02 m at 10 s** (0.02) |
+| 920 s, stopped, GNSS 20 m off | 24 / 4.1 m (67, lost) | 4.6 / 0.12 m, **relocalized at ~20 s** (0.98) |
+| 1030 s, stopped, two levels | 3.3 / **6.8 m** (3.3) | **0.07 / 0.02 m** (0.05) |
+| 1100 s, stopped, two levels | 5.3 / **7.1 m** (lost) | **0.16 / 0.12 m** (0.04) |
+| 280 s, 11 m/s | 0.52 / 0.99 m (0.07) | **0.03 / 0.09 m** (0.07) |
+| 600 s, 3-11 m/s | 0.04 / 0.02 m (0.03) | 0.11 / 0.06 m (0.03) |
 
-- The GNSS heights were 35-40 m off the map before pose_initializer fitted them to the map's
-  ground; after it, within 2 m (hence ±3 m of search).
+- Two levels: at 1030-1100 s the vehicle stood on a deck 7 m above the road under it.
+  pose_initializer fitted the GNSS height to the lower surface, and a search ±3 m around it never
+  saw the deck. ±10 m (`align.search.half_height`) costs 0.52 instead of 0.41 s (median) at the
+  same success rate offline (Odaiba every 20 s, `half_height=10`), and with the guess 7 m too low
+  (`guess_z=-7`) it found 86 % / 95 % as with the right height, against 2 % with ±3 m.
+- GNSS 20 m off (its own std dev said 5-6 m; pose_initializer replaces the covariance): beyond the
+  search region. The alignment then converges where the scan fits partly (30-36 % of the points
+  near the map); the relocalization finds the right pose within the next 10-20 s. An alignment
+  with fewer than `diagnostics.min_inlier_ratio` (0.2) of the points near the map fails instead,
+  so that pose_initializer is asked again.
 - While driving, the vehicle moves on while the map loads (1.5-3 s): the search region grows by
-  the distance driven, which made it wide (29-44 m) and its candidates wrong at 280 s. The guess
-  stays a prior of its own (5000 particles besides the 2000 around the candidates), so wrong
-  candidates cannot take every particle away from it; at a standstill this changed little.
-- At 920 s and 1100 s (and 1030 s, 1 m off) the scans barely fit the map anywhere (best per-point
-  likelihood 1e-5-1e-4 against 0.01-0.3 elsewhere): the place has changed since the map.
+  the distance driven. The guess stays a prior of its own (5000 particles besides the 2000 around
+  the candidates), so wrong candidates cannot take every particle away from it.
+- An earlier version of this section blamed changes of the map for 920 and 1100 s and reported
+  1030 s as 1.1 m off; that measured only the horizontal error, while the estimate was on the
+  wrong level, and Autoware's NDT matched the map there throughout (NVTL 2.7-2.9).
+
+#### In Autoware: the whole drive
+
+The whole Odaiba rosbag (21 min) replayed the same way, initialized once at the start; horizontal
+error of `kinematic_state` outside the tunnel (where the reference drifts):
+
+| | RMSE | p95 | max | height RMSE | 680-1200 s RMSE (max) | output gaps > 40 ms |
+|---|---|---|---|---|---|---|
+| PR #57 (c0e2cb2), run 1 / 2 | 0.248 / 0.250 m | 0.52 / 0.43 m | 1.89 / 1.55 m | 0.09 m | 0.33 (1.9) m | 458 / 233 |
+| now, clipping 1.0 m | 0.076 m | 0.16 m | 0.38 m | 0.09 m | 0.046 (0.12) m | 205 |
+| **now, vehicle preset (0.7 m)** | **0.065 m** | **0.12 m** | **0.33 m** | **0.05 m** | **0.041 (0.12) m** | 82 |
+
+PR #57's error was along the road, up to 1.5 m ahead of the reference whenever the vehicle drove
+off from a stop (680-1200 s, slow streets with traffic lights), in both runs. The core is not the
+cause: offline (`autoware_evaluation odometry=wheel_imu`, 600-1200 s) the core of PR #57 and the
+current one give the same 0.046 m. The wrappers differ in the initialization (since then the
+particles start at the stamp of the searched scan, not at the time of the request); which part of
+it caused the lead is not established. Relocalization searched 4 times and restarted none.
+
+### Relocalization by search
+
+`relocalization.*` (`SearchRelocalization`, after Akai, "Reliable Monte Carlo localization for
+mobile robots", JFR 2023): when the inlier ratio stays below 0.5 for 5 scans, the newest scan is
+searched within 20 m and ±45 degrees of the estimate, at most every 10 s; a candidate restarts the
+particles (half of them, the other half around the estimate) only if it scores 0.1 more than the
+estimate on the same scan, both on the search's grid (`BranchAndBoundSearch::score()`).
+`autoware_evaluation ... relocalize=1` searches synchronously at the scan that triggered it; in
+the node the search runs in the background (0.2-4 s) while the scans are fused. 11-17 drive,
+vehicle preset, the estimate jumped (`kidnap`) to the left, recovery: the error below 0.3 m (and
+1 degree):
+
+| jump | nothing | expansion resetting (0.001) | **relocalization** |
+|---|---|---|---|
+| 3 m at 200 s | 35.4 s (0.74 m RMSE) | 34.9 s (0.55) | **0.6 s** (0.12) |
+| 6 m at 200 s | 43.3 s (1.76) | 33.3 s (0.71) | **0.7 s** (0.21) |
+| 6 m at 100 s | 7.3 s (0.51) | 3.9 s (0.33) | **0.6 s** (0.23) |
+| 10 m at 300 s | 13.6 s (1.14) | 2.6 s (0.53) | **0.5 s** (0.38) |
+| 15 m at 200 s | never (8.3) | 35.3 s (1.47) | **0.6 s** (0.51) |
+| 3 m and 29 degrees at 200 s | 99.4 s (7.1) | 32.6 s (0.52) | **0.6 s** (0.12) |
+| 3 m and 6 degrees at 120 s, clipping 0.7 m | never | | **0.5 s** (0.12) |
+
+False restarts while localized: none.
+
+| run | searches | restarts | RMSE without / with |
+|---|---|---|---|
+| 11-17, unchanged | 0 | 0 | 0.065 / 0.065 m |
+| 11-17, 50 % of the cells' structures removed + 20 boxes per scan | 36 | 0 | 0.146 / 0.146 m |
+| 11-17, 70 % removed | 36 | 0 | 0.094 / 0.094 m |
+| Odaiba, 21 min with the tunnel | 4 | 0 | 0.666 / 0.666 m |
+
+- The suspicion fires on scenes that fit poorly by nature, as here with the map changed; the
+  comparison with the estimate's score keeps the estimate there. Earlier versions show why each
+  part is needed:
+  - with an absolute threshold of 0.3 a 6 m jump went unnoticed (the ratio was 0.38 there);
+  - over every yaw within 20 m the search timed out (5 s) before reaching the right pose, and its
+    best candidates scored below the estimate; ±45 degrees and the estimate's score + 0.1 as the
+    bar from the start (the search prunes everything that cannot beat the estimate) found it in
+    2-4 s, here with the CPU shared by other runs;
+  - the estimate scored at its own position, off the search's 1 m grid, lost up to a third of
+    its points to voxel borders against candidates on the grid (in the unit test's room): it is
+    now scored at the best of the 8 grid translations around it.
+- Expansion resetting's threshold is on the likelihood, whose floor moves with the clipping
+  distance (0.0022 with 0.7 m): with the vehicle preset it never fires. Relocalization does not
+  depend on it.
 
 ## KITTI 07: map representations and particle counts
 

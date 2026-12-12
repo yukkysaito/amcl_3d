@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "amcl_3d/background_relocalization.hpp"
 #include "amcl_3d/global_search_task.hpp"
 #include "amcl_3d/map_tiles.hpp"
 #include "amcl_3d/parameters.hpp"
@@ -105,6 +106,8 @@ private:
   void onInitialized();
   /// Initializes the particles around the candidates of a finished global search.
   void pollGlobalSearch();
+  /// Restarts the particles at the better candidates of a finished relocalization search.
+  void pollRelocalization();
   void publishDiagnostics();
   void publishPose(const rclcpp::Time & stamp, const PoseWithCovariance & estimate);
   void publishMapToOdom(const rclcpp::Time & stamp, const Pose & base_in_map);
@@ -119,6 +122,7 @@ private:
   std::unique_ptr<GroundPoseSampler> global_sampler_;
   std::shared_ptr<const BranchAndBoundSearch> global_search_;
   GlobalSearchTask global_search_task_;
+  std::optional<BackgroundRelocalization> relocalization_;  // if enabled
   /// The newest scan in the base frame, for a global search.
   std::shared_ptr<const PointCloud> last_scan_;
   Time last_scan_stamp_;

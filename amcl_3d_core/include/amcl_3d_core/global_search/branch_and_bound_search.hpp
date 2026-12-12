@@ -3,6 +3,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "amcl_3d_core/global_search/multi_resolution_voxel_map.hpp"
@@ -81,14 +82,28 @@ public:
   BranchAndBoundSearch(std::shared_ptr<const MultiResolutionVoxelMap> map, const Params & params);
 
   /// `scan` in the base frame; `attitude` rotates it to the gravity-aligned frame (roll and pitch
-  /// of the base, no yaw). Empty if no pose scores min_score.
+  /// of the base, no yaw). Empty if no pose scores Params::min_score, or `min_score` if given and
+  /// higher, e.g. to find only the poses that fit better than an estimate (the higher the bar,
+  /// the more the search prunes).
   Result search(
-    const PointCloud & scan, const Eigen::Quaterniond & attitude,
-    const SearchRegion & region) const;
+    const PointCloud & scan, const Eigen::Quaterniond & attitude, const SearchRegion & region,
+    std::optional<double> min_score = std::nullopt) const;
+
+  /// The score of `pose` (map frame, its own orientation) by the measure of search(): the fraction
+  /// of the scan points (as searched) in occupied voxels, for the best of the grid translations
+  /// around the position (the corners of its voxel), since the candidates lie on that grid. Off the
+  /// grid, the voxel borders would cost a pose up to a third of its points (in the tests) against
+  /// the candidates. Comparable with the candidates' scores, e.g. to tell whether a candidate fits
+  /// a scan better than an estimate (SearchRelocalization).
+  double score(const PointCloud & scan, const Pose & pose) const;
 
   const MultiResolutionVoxelMap & map() const { return *map_; }
 
 private:
+  /// The points of `scan` that search() and score() use: one per map voxel within max_range, at
+  /// most max_point_num.
+  std::vector<Eigen::Vector3d> searchedPoints(const PointCloud & scan) const;
+
   std::shared_ptr<const MultiResolutionVoxelMap> map_;
   Params params_;
 };

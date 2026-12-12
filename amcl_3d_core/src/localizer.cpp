@@ -1,7 +1,6 @@
 #include "amcl_3d_core/localizer.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <iterator>
 #include <numeric>
 #include <stdexcept>
@@ -281,7 +280,7 @@ LocalizerStatus Localizer::updateWithPointCloud(
   const LocalizerStatus status = update(
     sensor, point_cloud_likelihood_->createMeasurementModel(points, samplePoints(points, stamp)),
     stamp);
-  if (status == LocalizerStatus::kOk && params_.scan_constraints.enabled) {
+  if (status == LocalizerStatus::kOk) {
     if (last_scans_.size() <= sensor) {
       last_scans_.resize(sensor + 1);
     }
@@ -292,10 +291,22 @@ LocalizerStatus Localizer::updateWithPointCloud(
 
 std::optional<Matrix6d> Localizer::lastScanConstraints(SensorId sensor) const
 {
-  if (sensor >= last_scans_.size() || last_scans_[sensor].empty()) {
+  if (
+    !params_.scan_constraints.enabled || sensor >= last_scans_.size() ||
+    last_scans_[sensor].empty()) {
     return std::nullopt;
   }
   return scanConstraints(last_scans_[sensor], params_.scan_constraints.params);
+}
+
+std::optional<double> Localizer::lastScanInlierRatio(SensorId sensor, double max_stddevs) const
+{
+  if (
+    !initialized_ || !point_cloud_likelihood_ || sensor >= last_scans_.size() ||
+    last_scans_[sensor].empty()) {
+    return std::nullopt;
+  }
+  return point_cloud_likelihood_->inlierRatio(estimate().pose, last_scans_[sensor], max_stddevs);
 }
 
 LocalizerStatus Localizer::updateWithPose(

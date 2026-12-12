@@ -129,8 +129,19 @@ needs about 10 times less: load the preset
   [evaluation](docs/evaluation.md#raw-lidar-scans-and-motion-compensation)), range / height crop,
   vehicle body box (`scan_filter.exclude_box`), voxel grid, random subsampling
 - **Resampling**: systematic or KLD sampling, triggered by the effective sample size
-- **Recovery**: augmented MCL, expansion resetting (statistics per sensor), sensor resetting
-  (particles drawn from a pose input that disagrees with all of them), global localization
+- **Recovery**: relocalization by search (`relocalization`, after Akai, JFR 2023, on by default):
+  when few points of the scans are near the map at the estimate (the inlier ratio), the scan is
+  searched around the estimate in the background, and a pose that fits clearly better restarts
+  the particles; from 3-15 m and 30 degree jumps it recovered within 0.6 s of the search instead
+  of 35 s to never, without a single false restart while localized, also with half of the map's
+  structures gone ([evaluation](docs/evaluation.md#relocalization-by-search)). Also augmented MCL,
+  expansion resetting (statistics per sensor), sensor resetting (particles drawn from a pose input
+  that disagrees with all of them), global localization
+- **Reliability**: the inlier ratio of each scan (`Localizer::lastScanInlierRatio()`, the points
+  within 2.5 sigma of the map at the estimate) separates right from wrong poses (AUC 0.975 on
+  failed initializations of the Autoware rosbag) independently of the likelihood's clipping; the
+  diagnostics report a lost estimate on it
+  ([evaluation](docs/evaluation.md#scan-fit-the-inlier-ratio))
 - **Global localization by branch and bound** (`global_localization.search`, `BranchAndBoundSearch`):
   the poses (x, y, z, yaw; roll and pitch from the IMU's gravity or the estimate) where the most
   scan points fall into occupied map voxels, exhaustive over a 1 m grid and 0.015 rad of yaw but
@@ -172,6 +183,7 @@ Localizer                      time handling, resampling policy, recovery
  └─ ScanFilter
 PoseSampler                    GaussianPoseSampler, GroundPoseSampler, MixturePoseSampler
 BranchAndBoundSearch           global localization of a scan on a MultiResolutionVoxelMap
+SearchRelocalization           when to search around the estimate, and what to restart from
 createMotionModel()            builds the MotionModel selected by MotionModelParams
 createPointCloudLikelihood()   builds the likelihood and its map selected by
                                PointCloudLikelihoodParams (type, map type, device)

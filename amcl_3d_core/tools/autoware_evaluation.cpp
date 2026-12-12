@@ -26,7 +26,8 @@
 //   estimates, a constant velocity model: odometry=wheel_imu linear=estimate is an IMU alone,
 //   linear=estimate angular=estimate no odometry at all)
 // update=tsmc|importance kernel=rwm|gn cess=<r> max_stages=<n> mcmc_steps=<n>
-// particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> resolution=<m> device=cpu|cuda
+// particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> max_distance=<m> resolution=<m>
+//   device=cpu|cuda
 // motion=twist|vehicle
 //   speed_noise_scale= speed_noise_bias= yaw_rate_noise_scale= yaw_rate_noise_bias=
 //   lateral_noise_scale= vertical_noise_scale= attitude_noise_scale= (vehicle)
@@ -51,6 +52,8 @@
 //   fired, merged per Autoware scan stamp, the vehicle body in the scan filter's exclude box;
 //   deskewed to the stamp with the point times, or taken as seen at the stamp)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
+// relocalize=0|1 (recovery by global search, SearchRelocalization with its defaults: searched
+//   synchronously at the scan that triggered it, leveled with the estimate's roll and pitch)
 // map_drop=<fraction> (map changes: in that fraction of 10 m cells, drop the map points more than
 //   0.5 m above the cell's lowest, as if the structures there were built after the map)
 // scan_clutter=<n> (n car-sized boxes of points in each scan, 5-30 m around, not in the map)
@@ -59,7 +62,7 @@
 // output=<trajectory.csv> (stamp, true and estimated poses, errors, update time, per-point
 //   likelihood of the best particle, covariance: xx, xy, yy, zz, roll, pitch, yaw, and the
 //   scan constraints: ratio and least constrained direction in the map frame, see
-//   weakestPositionDirection())
+//   weakestPositionDirection(), and the inlier ratio of the scan at the estimate)
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -75,6 +78,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "amcl_3d_core/global_search/gravity_attitude.hpp"
+#include "amcl_3d_core/global_search/search_relocalization.hpp"
 #include "amcl_3d_core/localizer.hpp"
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/point_cloud_likelihood/point_cloud_likelihood_factory.hpp"
@@ -108,6 +113,7 @@ struct Config
   size_t effective = 10;
   double voxel = 0.5;  // [m] scan filter
   double sigma = 0.2;
+  double max_distance = 0.7;  // the vehicle preset
   double resolution = 0.2;
   std::string device = "cpu";
   std::string motion = "twist";
@@ -139,6 +145,7 @@ struct Config
   std::string scans = "autoware";
   bool deskew = true;
   bool expansion_reset = false;
+  bool relocalize = false;
   double expansion_threshold = SensorParams{}.expansion_reset_threshold;
   size_t threads = 4;
   uint64_t seed = 1;
@@ -196,6 +203,7 @@ Config parseConfig(int argc, char ** argv)
   take("effective", c.effective);
   take("voxel", c.voxel);
   take("sigma", c.sigma);
+  take("max_distance", c.max_distance);
   take("resolution", c.resolution);
   take("device", c.device);
   take("motion", c.motion);
@@ -237,6 +245,7 @@ Config parseConfig(int argc, char ** argv)
   take("deskew", c.deskew);
   take("expansion_reset", c.expansion_reset);
   take("expansion_threshold", c.expansion_threshold);
+  take("relocalize", c.relocalize);
   take("threads", c.threads);
   take("seed", c.seed);
   take("start", c.start);
@@ -495,8 +504,20 @@ int main(int argc, char ** argv)
   likelihood_params.likelihood_field.map.resolution = config.resolution;
   likelihood_params.likelihood_field.map.device = toMapDevice(config.device);
   likelihood_params.likelihood_field.model.sigma = config.sigma;
+  likelihood_params.likelihood_field.model.max_distance = config.max_distance;
   const auto likelihood = createPointCloudLikelihood(map, likelihood_params);
   localizer.setPointCloudLikelihood(likelihood);
+  std::unique_ptr<BranchAndBoundSearch> search;
+  SearchRelocalization relocalization(SearchRelocalization::Params{});
+  if (config.relocalize) {
+    BranchAndBoundSearch::Params search_params;
+    search_params.max_range = 80.0;  // global_localization.search.max_range of the node
+    search_params.thread_num = config.threads;
+    search = std::make_unique<BranchAndBoundSearch>(
+      std::make_shared<MultiResolutionVoxelMap>(*map, MultiResolutionVoxelMap::Params{}),
+      search_params);
+  }
+  size_t relocalization_num = 0, search_num = 0;
   const double map_seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - map_start).count();
 
@@ -516,7 +537,7 @@ int main(int argc, char ** argv)
     csv.open(config.output);
     csv << "stamp,gt_x,gt_y,gt_z,gt_qx,gt_qy,gt_qz,gt_qw,est_x,est_y,est_z,est_qx,est_qy,est_qz,"
            "est_qw,lon,lat,z,roll,pitch,yaw,ms,likelihood,cxx,cxy,cyy,czz,crr,cpp,cyaw,"
-           "constraint_ratio,weak_x,weak_y,weak_z\n";
+           "constraint_ratio,weak_x,weak_y,weak_z,inlier_ratio\n";
     csv.precision(10);
   }
   std::vector<Vector6d> errors, ndt_errors, twist_errors;
@@ -618,6 +639,33 @@ int main(int argc, char ** argv)
       std::cerr << "scan " << stamp << ": " << toString(status) << "\n";
       continue;
     }
+    if (
+      search && !in_gap &&
+      relocalization.addScan(
+        localizer.lastScanInlierRatio(Localizer::kPointCloudSensor), Time{stamp})) {
+      const PoseWithCovariance lost = localizer.estimate();
+      const double estimate_score = search->score(scan.points, lost.pose);
+      const BranchAndBoundSearch::Result found = search->search(
+        scan.points, attitudeOf(lost.pose.orientation), relocalization.region(lost.pose),
+        relocalization.minCandidateScore(estimate_score));
+      const std::vector<PoseCandidate> & better = found.candidates;
+      std::fprintf(
+        stderr,
+        "t=%.1f search: %zu candidates (best %.2f, estimate %.2f) in %.2f s, error %.2f m%s\n",
+        since_start, found.candidates.size(),
+        found.candidates.empty() ? 0.0 : found.candidates.front().score, estimate_score,
+        found.seconds, errorOf(lost.pose, dataset.ground_truth.at(stamp)).head<2>().norm(),
+        better.empty() ? "" : ": restarted");
+      ++search_num;
+      if (!better.empty()) {
+        const MixturePoseSampler sampler(relocalization.restartComponents(better, lost.pose, lost));
+        expansion_reset_num += localizer.expansionResetCount();
+        localizer.initialize(
+          [&](RandomGenerator & rng) { return sampler.sample(rng); }, config.particles,
+          Time{stamp});
+        ++relocalization_num;
+      }
+    }
     const Pose estimate = localizer.estimate().pose;
     if (linear_from_estimate || angular_from_estimate) {
       velocity_estimator.add(Time{stamp}, estimate);
@@ -664,7 +712,8 @@ int main(int argc, char ** argv)
         constraints ? weakestPositionDirection(*constraints) : WeakestDirection{};
       const Eigen::Vector3d weak_direction = estimate.orientation * weak.direction;
       csv << ',' << (constraints ? weak.ratio : -1.0) << ',' << weak_direction.x() << ','
-          << weak_direction.y() << ',' << weak_direction.z() << '\n';
+          << weak_direction.y() << ',' << weak_direction.z() << ','
+          << localizer.lastScanInlierRatio(Localizer::kPointCloudSensor).value_or(-1.0) << '\n';
     }
   }
   const double run_seconds =
@@ -696,6 +745,9 @@ int main(int argc, char ** argv)
   expansion_reset_num += localizer.expansionResetCount();
   if (config.expansion_reset) {
     std::printf("  expansion resets: %zu\n", expansion_reset_num);
+  }
+  if (config.relocalize) {
+    std::printf("  relocalizations: %zu of %zu searches\n", relocalization_num, search_num);
   }
   if (use_gnss) {
     std::printf(

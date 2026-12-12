@@ -36,6 +36,7 @@ add_library(${PROJECT_NAME} SHARED
   src/global_search/branch_and_bound_search.cpp
   src/global_search/gravity_attitude.cpp
   src/global_search/multi_resolution_voxel_map.cpp
+  src/global_search/search_relocalization.cpp
   src/localizer.cpp
   src/map/cuda_distance_field_map.cpp
   src/map/distance_field_map.cpp

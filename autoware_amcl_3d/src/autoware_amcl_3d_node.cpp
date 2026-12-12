@@ -50,12 +50,14 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
       "parameter 'map.update_distance' must be positive and below 'map.radius'");
   }
   p.align.search = amcl_3d::declareGlobalSearchParams(node, "align.search", thread_num);
+  p.relocalization =
+    amcl_3d::declareRelocalizationParams(node, "relocalization", p.align.search.candidate_stddev);
   p.align.search_min_radius = declare<double>(
     node, "align.search.min_radius", 10.0, "The search covers at least this around the guess [m]");
   p.align.search_sigmas = declare<double>(
     node, "align.search.sigmas", 3.0, "... and this many horizontal std devs of the guess");
   p.align.search_half_height =
-    declare<double>(node, "align.search.half_height", 2.0, "... and this above and below it [m]");
+    declare<double>(node, "align.search.half_height", 10.0, "... and this above and below it [m]");
   p.align.particle_num = amcl_3d::declareCount(
     node, "align.particle_num", 5000,
     "Particles drawn from the guess of an alignment, besides those around the candidates");
@@ -181,6 +183,9 @@ AutowareAmcl3dNode::AutowareAmcl3dNode(const rclcpp::NodeOptions & options)
   tf_listener_(tf_buffer_),
   tf_broadcaster_(*this)
 {
+  if (params_.relocalization.enabled) {
+    relocalization_.emplace(params_.relocalization.params);
+  }
   using std::placeholders::_1;
   using std::placeholders::_2;
   namespace specs = autoware::component_interface_specs;
@@ -231,6 +236,7 @@ AutowareAmcl3dNode::AutowareAmcl3dNode(const rclcpp::NodeOptions & options)
     updateMap();
     pollSearch();
     updateAlignment();
+    pollRelocalization();
   });
   diagnostics_timer_ = rclcpp::create_timer(
     this, get_clock(), rclcpp::Duration::from_seconds(params_.diagnostics_period),
@@ -289,7 +295,19 @@ void AutowareAmcl3dNode::onPointCloud(const sensor_msgs::msg::PointCloud2::Const
       get_logger(), *get_clock(), kThrottleMs, "scan skipped: %s", amcl_3d::toString(status));
     return;
   }
-  diagnostics_.onScan(localizer_->lastLikelihood().max, now().seconds());
+  const std::optional<double> inlier_ratio =
+    localizer_->lastScanInlierRatio(amcl_3d::Localizer::kPointCloudSensor);
+  diagnostics_.onScan(inlier_ratio, localizer_->lastLikelihood().max, now().seconds());
+  if (
+    relocalization_ && !alignment_ &&
+    relocalization_->onScan(
+      *localizer_, inlier_ratio, search_, scan,
+      gravity_.attitude().value_or(amcl_3d::attitudeOf(localizer_->estimate().pose.orientation)))) {
+    RCLCPP_INFO(
+      get_logger(),
+      "scans fit poorly (%.0f %% of the points near the map): searching around the estimate",
+      inlier_ratio.value_or(0.0) * 100.0);
+  }
   publishScanEstimate();
   if (alignment_) {
     ++alignment_->scan_num;
@@ -436,6 +454,9 @@ void AutowareAmcl3dNode::onAlign(
     header,
     stamp + rclcpp::Duration::from_seconds(params_.align.timeout),
     0};
+  if (relocalization_) {
+    relocalization_->reset();  // the particles start anew
+  }
   map_center_.reset();  // load the map around the guess
   updateMap();
   RCLCPP_INFO(
@@ -571,9 +592,23 @@ void AutowareAmcl3dNode::finishAlignment(bool converged)
     return;
   }
   const amcl_3d::PoseWithCovariance estimate = localizer_->estimate();
-  const double likelihood = localizer_->lastLikelihood().max;
+  const std::optional<double> inlier_ratio =
+    localizer_->lastScanInlierRatio(amcl_3d::Localizer::kPointCloudSensor);
+  if (inlier_ratio && *inlier_ratio < params_.diagnostics.min_inlier_ratio) {
+    // a pose the scans do not fit (e.g. another level, or the guess too far off): fail, so that
+    // pose_initializer reports it and is asked again, rather than starting from it
+    RCLCPP_ERROR(
+      get_logger(),
+      "alignment failed after %zu scans: only %.0f %% of the scan near the map at (%.2f, %.2f, "
+      "%.2f)",
+      alignment.scan_num, *inlier_ratio * 100.0, estimate.pose.position.x(),
+      estimate.pose.position.y(), estimate.pose.position.z());
+    response.success = false;
+    align_srv_->send_response(*alignment.header, response);
+    return;
+  }
   response.success = true;
-  response.reliable = converged && likelihood >= params_.diagnostics.min_scan_likelihood;
+  response.reliable = converged;
   response.pose_with_covariance.header.stamp =
     rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type());
   response.pose_with_covariance.header.frame_id = params_.map_frame_id;
@@ -583,14 +618,44 @@ void AutowareAmcl3dNode::finishAlignment(bool converged)
   aligned_pose_ = response.pose_with_covariance.pose.pose;
   align_srv_->send_response(*alignment.header, response);
   RCLCPP_INFO(
-    get_logger(), "alignment %s after %zu scans at (%.2f, %.2f), best per-point likelihood %.4f",
+    get_logger(),
+    "alignment %s after %zu scans at (%.2f, %.2f, %.2f), %.0f %% of the scan near the map",
     converged ? "converged" : "timed out", alignment.scan_num, estimate.pose.position.x(),
-    estimate.pose.position.y(), likelihood);
+    estimate.pose.position.y(), estimate.pose.position.z(), inlier_ratio.value_or(0.0) * 100.0);
+}
+
+void AutowareAmcl3dNode::pollRelocalization()
+{
+  if (!relocalization_ || alignment_) {
+    return;
+  }
+  std::optional<amcl_3d::BackgroundRelocalization::Outcome> outcome;
+  try {
+    outcome = relocalization_->poll(*localizer_);
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(get_logger(), "relocalization search failed: %s", e.what());
+    return;
+  }
+  if (!outcome) {
+    return;
+  }
+  if (!outcome->restarted()) {
+    RCLCPP_INFO(get_logger(), "%s", outcome->description().c_str());
+    return;
+  }
+  RCLCPP_WARN(get_logger(), "%s", outcome->description().c_str());
+  // not onInitialized(): the map stays, the candidates being within the search radius of the
+  // estimate
+  diagnostics_.reset();
+  relocalization_->reset();
 }
 
 void AutowareAmcl3dNode::onInitialized()
 {
   diagnostics_.reset();
+  if (relocalization_) {
+    relocalization_->reset();
+  }
   acceleration_estimator_.reset();
   map_center_.reset();  // initialized elsewhere: load there now
   updateMap();

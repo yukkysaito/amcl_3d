@@ -216,6 +216,8 @@ NodeParams declareNodeParams(rclcpp::Node & node, size_t thread_num)
   }
   p.global_localization.search =
     declareGlobalSearchParams(node, "global_localization.search", thread_num);
+  p.relocalization = declareRelocalizationParams(
+    node, "relocalization", p.global_localization.search.candidate_stddev);
   p.global_localization.particle_num = declareCount(
     node, "global_localization.particle_num", 20000, "Particles drawn over the whole map");
   p.global_localization.sampler.cell_size = declare<double>(
@@ -328,12 +330,48 @@ GlobalSearchParams declareGlobalSearchParams(
   return p;
 }
 
+NodeParams::Relocalization declareRelocalizationParams(
+  rclcpp::Node & node, const std::string & prefix, const Vector6d & candidate_stddev)
+{
+  NodeParams::Relocalization p;
+  SearchRelocalization::Params & r = p.params;
+  p.enabled = declare<bool>(
+    node, prefix + ".enabled", true,
+    "Search a poorly fitting scan around the estimate and restart at a clearly better pose");
+  r.suspect_inlier_ratio = declare<double>(
+    node, prefix + ".suspect_inlier_ratio", r.suspect_inlier_ratio,
+    "A scan is suspect if fewer of its points are near the map at the estimate");
+  r.poor_scan_num =
+    declareCount(node, prefix + ".poor_scan_num", r.poor_scan_num, "Suspect scans in a row");
+  r.search_interval = declare<double>(
+    node, prefix + ".search_interval", r.search_interval, "Between searches at least [s]");
+  r.min_score_gain = declare<double>(
+    node, prefix + ".min_score_gain", r.min_score_gain,
+    "A candidate restarts the particles if it scores this much more than the estimate");
+  r.radius = declare<double>(
+    node, prefix + ".radius", r.radius, "Searched around the estimate horizontally [m]");
+  r.half_height =
+    declare<double>(node, prefix + ".half_height", r.half_height, "... and vertically [m]");
+  r.yaw_range =
+    declare<double>(node, prefix + ".yaw_range", r.yaw_range, "... and in yaw [rad] (pi: all)");
+  r.estimate_weight = declare<double>(
+    node, prefix + ".estimate_weight", r.estimate_weight,
+    "Fraction of the restarted particles around the estimate");
+  r.candidate_stddev = candidate_stddev;
+  try {
+    SearchRelocalization::validate(r);
+  } catch (const std::invalid_argument & e) {
+    throw std::invalid_argument("parameters '" + prefix + ".*': " + e.what());
+  }
+  return p;
+}
+
 LocalizationDiagnostics::Params declareDiagnosticsParams(rclcpp::Node & node)
 {
   LocalizationDiagnostics::Params p;
-  p.min_scan_likelihood = declare<double>(
-    node, "diagnostics.min_scan_likelihood", 1e-4,
-    "ERROR when the best per-point likelihood of poor_scan_num scans in a row is below this");
+  p.min_inlier_ratio = declare<double>(
+    node, "diagnostics.min_inlier_ratio", p.min_inlier_ratio,
+    "ERROR when fewer of the points of poor_scan_num scans in a row are near the map");
   p.poor_scan_num =
     declareCount(node, "diagnostics.poor_scan_num", 5, "Poor scans in a row that make an ERROR");
   if (p.poor_scan_num == 0) {

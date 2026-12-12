@@ -24,18 +24,20 @@ public:
     Time stamp;  // of the scan searched
   };
 
-  /// Starts a search of `scan` (base frame) taken at `stamp`; false if one is running.
+  /// Starts a search of `scan` (base frame) taken at `stamp` (see BranchAndBoundSearch::search()
+  /// for `min_score`); false if one is running.
   bool start(
     std::shared_ptr<const BranchAndBoundSearch> search, std::shared_ptr<const PointCloud> scan,
-    const Eigen::Quaterniond & attitude, const SearchRegion & region, const Time & stamp)
+    const Eigen::Quaterniond & attitude, const SearchRegion & region, const Time & stamp,
+    std::optional<double> min_score = std::nullopt)
   {
     if (running()) {
       return false;
     }
     future_ = std::async(
       std::launch::async,
-      [search = std::move(search), scan = std::move(scan), attitude, region, stamp]() {
-        return Outcome{search->search(*scan, attitude, region), stamp};
+      [search = std::move(search), scan = std::move(scan), attitude, region, stamp, min_score]() {
+        return Outcome{search->search(*scan, attitude, region, min_score), stamp};
       });
     return true;
   }

@@ -15,7 +15,8 @@
 // the correct one, the scores, and the time (map build and search).
 //
 // Options: step=<s> start=<s> duration=<s> radius=<m> half_height=<m> map_radius=<m>
-// guess_stddev=<m> resolution=<m> levels=<n> min_score=<r> candidates=<n> max_points=<n> max_range=<m>
+// guess_stddev=<m> guess_z=<m> (vertical error of the guess, e.g. on another level)
+// resolution=<m> levels=<n> min_score=<r> candidates=<n> max_points=<n> max_range=<m>
 // yaw_step=<rad> timeout=<s> threads=<n> attitude=truth|imu|imu_raw|level max_distance=<m> max_yaw=<rad>
 // seed=<n> verbose=0|1
 #include <algorithm>
@@ -56,6 +57,7 @@ struct Config
   double half_height = 3.0;
   double map_radius = 150.0;
   double guess_stddev = 1.0;
+  double guess_z = 0.0;  // [m] vertical error of the guess (e.g. on another level)
   double resolution = 1.0;
   int levels = 6;
   double min_score = 0.3;
@@ -105,6 +107,7 @@ Config parseConfig(int argc, char ** argv)
   take("half_height", c.half_height);
   take("map_radius", c.map_radius);
   take("guess_stddev", c.guess_stddev);
+  take("guess_z", c.guess_z);
   take("resolution", c.resolution);
   take("levels", c.levels);
   take("min_score", c.min_score);
@@ -211,6 +214,7 @@ int main(int argc, char ** argv)
     Eigen::Vector3d guess = truth.position;
     guess.x() += noise(rng);
     guess.y() += noise(rng);
+    guess.z() += config.guess_z;
 
     auto t0 = std::chrono::steady_clock::now();
     const PointCloud::Ptr tiles =

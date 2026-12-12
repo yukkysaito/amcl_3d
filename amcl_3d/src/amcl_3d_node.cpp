@@ -172,8 +172,13 @@ Amcl3dNode::Amcl3dNode(const rclcpp::NodeOptions & options)
   }
   global_localization_srv_ = create_service<std_srvs::srv::Trigger>(
     "~/global_localization", std::bind(&Amcl3dNode::onGlobalLocalization, this, _1, _2));
-  global_search_timer_ =
-    create_wall_timer(std::chrono::milliseconds(100), [this]() { pollGlobalSearch(); });
+  if (params_.node.relocalization.enabled) {
+    relocalization_.emplace(params_.node.relocalization.params);
+  }
+  global_search_timer_ = create_wall_timer(std::chrono::milliseconds(100), [this]() {
+    pollGlobalSearch();
+    pollRelocalization();
+  });
   if (params_.node.diagnostics_period > 0.0) {
     diagnostics_pub_ =
       create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", rclcpp::QoS(10));
@@ -205,10 +210,13 @@ Amcl3dNode::MapBuild Amcl3dNode::buildMap(const PointCloud::Ptr & map, const Nod
   build.point_num = map->size();
   build.likelihood = createPointCloudLikelihood(map, params.point_cloud_likelihood);
   const auto & global = params.global_localization;
-  if (global.method == NodeParams::GlobalLocalization::Method::kSearch) {
+  if (
+    global.method == NodeParams::GlobalLocalization::Method::kSearch ||
+    params.relocalization.enabled) {
     build.search = std::make_shared<BranchAndBoundSearch>(
       std::make_shared<MultiResolutionVoxelMap>(*map, global.search.map), global.search.search);
-  } else {
+  }
+  if (global.method == NodeParams::GlobalLocalization::Method::kUniform) {
     build.sampler = std::make_unique<GroundPoseSampler>(*map, global.sampler);
   }
   return build;
@@ -409,6 +417,30 @@ void Amcl3dNode::pollGlobalSearch()
   publishEstimate(rclcpp::Time(outcome->stamp.nanoseconds, get_clock()->get_clock_type()));
 }
 
+void Amcl3dNode::pollRelocalization()
+{
+  if (!relocalization_ || global_search_task_.running()) {
+    return;
+  }
+  std::optional<BackgroundRelocalization::Outcome> outcome;
+  try {
+    outcome = relocalization_->poll(*localizer_);
+  } catch (const std::exception & e) {
+    RCLCPP_ERROR(get_logger(), "relocalization search failed: %s", e.what());
+    return;
+  }
+  if (!outcome) {
+    return;
+  }
+  if (!outcome->restarted()) {
+    RCLCPP_INFO(get_logger(), "%s", outcome->description().c_str());
+    return;
+  }
+  RCLCPP_WARN(get_logger(), "%s", outcome->description().c_str());
+  onInitialized();
+  publishEstimate(rclcpp::Time(localizer_->stamp().nanoseconds, get_clock()->get_clock_type()));
+}
+
 bool Amcl3dNode::isAhead(const rclcpp::Time & stamp)
 {
   const rclcpp::Time clock = now();
@@ -554,7 +586,18 @@ void Amcl3dNode::onPointCloud(
       get_logger(), *get_clock(), kThrottleMs, "scan skipped: %s", toString(status));
     return;
   }
-  diagnostics_.onScan(localizer_->lastLikelihood().max, now().seconds());
+  const std::optional<double> inlier_ratio = localizer_->lastScanInlierRatio(sensor);
+  diagnostics_.onScan(inlier_ratio, localizer_->lastLikelihood().max, now().seconds());
+  if (
+    relocalization_ &&
+    relocalization_->onScan(
+      *localizer_, inlier_ratio, global_search_, scan,
+      gravity_.attitude().value_or(attitudeOf(localizer_->estimate().pose.orientation)))) {
+    RCLCPP_INFO(
+      get_logger(),
+      "scans fit poorly (%.0f %% of the points near the map): searching around the estimate",
+      inlier_ratio.value_or(0.0) * 100.0);
+  }
   if (localizer_->expansionResetCount() > reported_expansion_resets_) {
     reported_expansion_resets_ = localizer_->expansionResetCount();
     RCLCPP_WARN_THROTTLE(
@@ -639,6 +682,9 @@ void Amcl3dNode::onInitialized()
 {
   velocity_estimator_.reset();
   diagnostics_.reset();
+  if (relocalization_) {
+    relocalization_->reset();
+  }
   reported_expansion_resets_ = 0;
   reported_sensor_resets_ = 0;
   if (map_tiles_) {
