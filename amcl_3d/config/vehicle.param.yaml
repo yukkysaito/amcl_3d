@@ -2,8 +2,8 @@
 # Autoware's gyro_odometer, speed within 0.5 %). Load it after amcl_3d.param.yaml:
 #   ros2 launch amcl_3d amcl_3d.launch.py \
 #     extra_param_file:=$(ros2 pkg prefix amcl_3d)/share/amcl_3d/config/vehicle.param.yaml
-# On an Autoware rosbag (docs/evaluation.md): 0.105 -> 0.065 m RMSE, scan-to-scan jitter
-# 0.07 -> 0.013 m, update 5.2 -> 3.0 ms.
+# On an Autoware rosbag (docs/evaluation.md): 0.105 -> 0.053 m RMSE, scan-to-scan jitter
+# 0.07 -> 0.012 m.
 /**:
   ros__parameters:
     motion_model:
@@ -28,7 +28,16 @@
         vertical_noise_scale: 0.01   # [1/sqrt(s)] vertical slip per |v| (suspension, calibration)
         attitude_noise_scale: 0.002  # [rad/m*sqrt(s)] roll / pitch rate per |v|
     point_cloud_likelihood:
-      likelihood_field:
+      # NDT on an adaptive map: on the Autoware rosbags (docs/evaluation.md#adaptive-gaussian-map)
+      # as accurate as the likelihood field and better in height (Odaiba outside the tunnel
+      # 0.064 -> 0.059 m RMSE, height 0.048 -> 0.031 m; with 10 cars per scan and 30 % of the map
+      # changed 0.078 -> 0.064 m), at the same update time, with a 13x smaller map built 8x faster.
+      type: ndt
+      ndt:
+        resolution: 2.0      # [m] planes stay 2 m distributions
+        min_resolution: 1.0  # [m] the rest is split once (0.5 m: 15 % more memory, no gain)
+        sigma: 0.1           # [m] the distributions follow the surfaces (0.2, 1 m voxels: 0.070 m)
+      likelihood_field:  # with type: likelihood_field
         # Tighter than the generic 1.0 m: points of vehicles, vegetation and changed structures
         # stop pulling sooner. On the Autoware rosbags (docs/evaluation.md): 0.065 -> 0.058 m RMSE
         # and 0.077 -> 0.064 m at Odaiba outside the tunnel, height 0.05 -> 0.03 m, with 20 cars

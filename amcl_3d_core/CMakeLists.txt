@@ -55,6 +55,7 @@ add_library(${PROJECT_NAME} SHARED
   src/particle_set.cpp
   src/point_cloud_likelihood/likelihood_field.cpp
   src/point_cloud_likelihood/ndt_likelihood.cpp
+  src/point_cloud_likelihood/ndt_lookup.cpp
   src/point_cloud_likelihood/point_cloud_likelihood.cpp
   src/point_cloud_likelihood/point_cloud_likelihood_factory.cpp
   src/random.cpp
@@ -80,12 +81,14 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 )
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(AMCL3D_USE_CUDA)
-  target_sources(${PROJECT_NAME} PRIVATE src/map/cuda/device_distance_field.cu)
+  target_sources(${PROJECT_NAME} PRIVATE
+    src/map/cuda/device_distance_field.cu src/map/cuda/device_ndt.cu)
   target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)
   target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
 else()
-  target_sources(${PROJECT_NAME} PRIVATE src/map/cuda/device_distance_field_stub.cpp)
+  target_sources(${PROJECT_NAME} PRIVATE
+    src/map/cuda/device_distance_field_stub.cpp src/map/cuda/device_ndt_stub.cpp)
 endif()
 target_link_libraries(${PROJECT_NAME} PUBLIC Eigen3::Eigen ${PCL_LIBRARIES})
 if(OpenMP_CXX_FOUND)
@@ -124,6 +127,7 @@ set(TEST_SOURCES
   test/test_asynchronous_localizer.cpp
   test/test_localizer.cpp
   test/test_cuda_distance_field_map.cpp
+  test/test_cuda_ndt_likelihood.cpp
 )
 
 find_package(ament_cmake QUIET)

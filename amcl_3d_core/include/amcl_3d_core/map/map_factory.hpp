@@ -20,7 +20,7 @@ struct MapParams
   enum class Device
   {
     kCpu,
-    kCuda,  // distance field only; needs a CUDA build and device
+    kCuda,  // the distance field, or NdtLikelihood::Params; needs a CUDA build and device
   };
 
   Type type = Type::kDistanceField;

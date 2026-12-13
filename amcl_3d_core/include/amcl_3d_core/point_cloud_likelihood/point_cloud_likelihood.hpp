@@ -40,17 +40,18 @@ public:
   }
 
   /// The fraction of `points` (base frame) that the map explains at `pose`: within
-  /// `max_stddevs` standard deviations of the map (the model's own measure: the distance over
-  /// sigma for a likelihood field, the Mahalanobis distance for NDT). Points not in the map
+  /// `max_distance` [m] of the map (the model's own measure of it: the distance to the nearest
+  /// map point for a likelihood field, sigma times the Mahalanobis distance for NDT, the distance
+  /// to the surface of a planar distribution; at most the model's clipping). Points not in the map
   /// (objects, changes) and a wrong pose lower it, but unlike the likelihood it does not depend on
   /// how far off the other points are, which makes it a stable measure of how well the scan fits
   /// (the reliability of the estimate). nullopt if the model cannot tell.
   virtual std::optional<double> inlierRatio(
-    const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_stddevs) const
+    const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_distance) const
   {
     static_cast<void>(pose);
     static_cast<void>(points);
-    static_cast<void>(max_stddevs);
+    static_cast<void>(max_distance);
     return std::nullopt;
   }
 

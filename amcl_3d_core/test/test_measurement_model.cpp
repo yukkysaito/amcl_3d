@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -29,17 +31,26 @@ std::shared_ptr<const PointCloudMap> roomField(double max_distance)
   return std::make_shared<DistanceFieldMap>(
     *test::makeRoomMap(), DistanceFieldMap::Params{0.1, max_distance});
 }
-/// Points on the plane z = z0 spread over [x0, x0 + 1) x [y0, y0 + 1) (one 1 m voxel).
-PointCloud makePlanePatch(double x0, double y0, double z0)
+/// Points on the plane z = z0 spread over [x0, x0 + size) x [y0, y0 + size), 0.1 m apart.
+PointCloud makePlanePatch(double x0, double y0, double z0, double size = 1.0)
 {
   PointCloud cloud;
-  for (double x = 0.05; x < 1.0; x += 0.1) {
-    for (double y = 0.05; y < 1.0; y += 0.1) {
+  for (double x = 0.05; x < size; x += 0.1) {
+    for (double y = 0.05; y < size; y += 0.1) {
       cloud.push_back(pcl::PointXYZ(
         static_cast<float>(x0 + x), static_cast<float>(y0 + y), static_cast<float>(z0)));
     }
   }
   return cloud;
+}
+
+GaussianVoxelMap::Params voxelParams(double resolution, double min_resolution, size_t min_point_num)
+{
+  GaussianVoxelMap::Params params;
+  params.resolution = resolution;
+  params.min_resolution = min_resolution;
+  params.min_point_num = min_point_num;
+  return params;
 }
 }  // namespace
 
@@ -47,28 +58,57 @@ TEST(GaussianVoxelMap, EstimatesTheDistributionOfEachVoxel)
 {
   PointCloud cloud = makePlanePatch(0.0, 0.0, 0.5);
   cloud.push_back(pcl::PointXYZ(5.5f, 5.5f, 5.5f));  // a voxel with too few points
-  const GaussianVoxelMap map(cloud, GaussianVoxelMap::Params{1.0, 6});
+  const GaussianVoxelMap map(cloud, voxelParams(1.0, 1.0, 6));
   ASSERT_EQ(map.voxels().size(), 1u);
   const auto & voxel = map.voxels()[0];
-  EXPECT_EQ(voxel.coordinate, Eigen::Vector3i(0, 0, 0));
+  EXPECT_TRUE(voxel.corner.isZero());
+  EXPECT_EQ(voxel.size, 1.0);
   EXPECT_EQ(voxel.point_num, 100u);
   EXPECT_TRUE(voxel.mean.isApprox(Eigen::Vector3d(0.5, 0.5, 0.5), 1e-6));
   // uniform spacing of 0.1 m over 1 m: variance (1 - 0.1^2) / 12 in x and y, flat in z
   EXPECT_NEAR(voxel.covariance(0, 0), 0.99 / 12.0, 1e-6);
   EXPECT_NEAR(voxel.covariance(1, 1), 0.99 / 12.0, 1e-6);
   EXPECT_NEAR(voxel.covariance(2, 2), 0.0, 1e-9);
+}
 
-  EXPECT_EQ(map.find(Eigen::Vector3i(0, 0, 0)), 0);
-  EXPECT_EQ(map.find(Eigen::Vector3i(5, 5, 5)), -1);
-  EXPECT_EQ(map.find(map.voxelCoordinate(Eigen::Vector3d(1e12, 0.0, 0.0))), -1);
-  EXPECT_EQ(map.find(map.voxelCoordinate(Eigen::Vector3d::Constant(std::nan("")))), -1);
+TEST(GaussianVoxelMap, SplitsTheVoxelsThatAreNotOneSurface)
+{
+  // a 2 m floor and, over its first half, a wall at x = 0.95: the root voxel is neither planar
+  // nor linear; its octants are planes (or too sparse to split further)
+  PointCloud cloud = makePlanePatch(0.0, 0.0, 0.05, 2.0);
+  for (double y = 0.05; y < 2.0; y += 0.1) {
+    for (double z = 0.15; z < 1.0; z += 0.1) {
+      cloud.push_back(pcl::PointXYZ(0.95f, static_cast<float>(y), static_cast<float>(z)));
+    }
+  }
+  const GaussianVoxelMap fixed(cloud, voxelParams(2.0, 0.0, 6));  // 0: no split
+  ASSERT_EQ(fixed.voxels().size(), 1u);
+  EXPECT_EQ(fixed.params().min_resolution, 2.0);
+  const GaussianVoxelMap adaptive(cloud, voxelParams(2.0, 0.5, 6));
+  ASSERT_GT(adaptive.voxels().size(), 1u);
+  size_t point_num = 0;
+  for (const auto & voxel : adaptive.voxels()) {
+    EXPECT_LE(voxel.size, 1.0);
+    EXPECT_GE(voxel.size, 0.5);
+    EXPECT_TRUE((voxel.mean - voxel.corner).minCoeff() >= 0.0);
+    EXPECT_TRUE((voxel.mean - voxel.corner).maxCoeff() <= voxel.size);
+    // one surface, but at min_resolution (the corner, where floor and wall meet)
+    const Eigen::Vector3d l =
+      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(voxel.covariance).eigenvalues();
+    EXPECT_TRUE(l(0) <= 0.05 * l(1) + 1e-12 || voxel.size == 0.5);
+    point_num += voxel.point_num;
+  }
+  EXPECT_EQ(point_num, cloud.size());  // dense: no point dropped
+  // a plane alone stays one distribution
+  const GaussianVoxelMap plane(makePlanePatch(0.0, 0.0, 0.05, 2.0), voxelParams(2.0, 0.5, 6));
+  EXPECT_EQ(plane.voxels().size(), 1u);
 }
 
 TEST(GaussianVoxelMap, IsAccurateInLargeCoordinates)
 {
   // UTM-like coordinates (exactly representable in single precision at this spacing): no
   // cancellation in the covariance
-  const GaussianVoxelMap map(makePlanePatch(400000.0, 1000000.0, 30.5), GaussianVoxelMap::Params{});
+  const GaussianVoxelMap map(makePlanePatch(400000.0, 1000000.0, 30.5), voxelParams(1.0, 1.0, 6));
   ASSERT_EQ(map.voxels().size(), 1u);
   EXPECT_LT(map.voxels()[0].covariance(2, 2), 1e-9);
   // within the grid range up to the largest UTM northing
@@ -78,31 +118,34 @@ TEST(GaussianVoxelMap, IsAccurateInLargeCoordinates)
 TEST(GaussianVoxelMap, RejectsInvalidInputs)
 {
   EXPECT_THROW(
-    GaussianVoxelMap(makePlanePatch(0, 0, 0), GaussianVoxelMap::Params{0.0, 6}),
-    std::invalid_argument);
+    GaussianVoxelMap(makePlanePatch(0, 0, 0), voxelParams(0.0, 0.0, 6)), std::invalid_argument);
   EXPECT_THROW(
-    GaussianVoxelMap(makePlanePatch(0, 0, 0), GaussianVoxelMap::Params{1.0, 0}),
-    std::invalid_argument);
+    GaussianVoxelMap(makePlanePatch(0, 0, 0), voxelParams(1.0, 1.0, 0)), std::invalid_argument);
   EXPECT_THROW(
-    GaussianVoxelMap(makePlanePatch(0, 0, 0), GaussianVoxelMap::Params{1.0, 101}),
+    GaussianVoxelMap(makePlanePatch(0, 0, 0), voxelParams(1.0, 0.3, 6)),
+    std::invalid_argument);  // not resolution / 2^n
+  EXPECT_THROW(
+    GaussianVoxelMap(makePlanePatch(0, 0, 0), voxelParams(1.0, 2.0, 6)), std::invalid_argument);
+  EXPECT_THROW(
+    GaussianVoxelMap(makePlanePatch(0, 0, 0), voxelParams(1.0, 1.0, 101)),
     std::invalid_argument);  // no voxel left
   EXPECT_THROW(
-    GaussianVoxelMap(makePlanePatch(1e7, 0, 0), GaussianVoxelMap::Params{0.001, 1}),
+    GaussianVoxelMap(makePlanePatch(1e7, 0, 0), voxelParams(0.001, 0.001, 1)),
     std::invalid_argument);  // beyond the grid range
 }
 
 TEST(NdtLikelihood, ScoresTheMahalanobisDistanceToTheSurface)
 {
-  const auto map = std::make_shared<GaussianVoxelMap>(
-    makePlanePatch(0.0, 0.0, 0.5), GaussianVoxelMap::Params{1.0, 6});
+  const auto map =
+    std::make_shared<GaussianVoxelMap>(makePlanePatch(0.0, 0.0, 0.5), voxelParams(1.0, 1.0, 6));
   NdtLikelihood::Params params;
   params.sigma = 0.2;
   params.max_mahalanobis_distance = 5.0;
   const NdtLikelihood ndt(map, params);
 
-  EXPECT_NEAR(ndt.scorePoint(Eigen::Vector3d(0.5, 0.5, 0.5)), 0.0, 1e-12);
+  EXPECT_NEAR(ndt.scorePoint(Eigen::Vector3d(0.5, 0.5, 0.5)), 0.0, 1e-6);
   // 0.2 m off the plane: one standard deviation (the plane itself has no spread in z)
-  EXPECT_NEAR(ndt.scorePoint(Eigen::Vector3d(0.5, 0.5, 0.7)), 1.0, 1e-9);
+  EXPECT_NEAR(ndt.scorePoint(Eigen::Vector3d(0.5, 0.5, 0.7)), 1.0, 1e-5);
   // along the plane, the spread of the voxel makes the same offset much cheaper
   const double along = 0.2 * 0.2 / (0.99 / 12.0 + 0.2 * 0.2);
   EXPECT_NEAR(ndt.scorePoint(Eigen::Vector3d(0.7, 0.5, 0.5)), along, 1e-6);
@@ -110,23 +153,81 @@ TEST(NdtLikelihood, ScoresTheMahalanobisDistanceToTheSurface)
   EXPECT_DOUBLE_EQ(ndt.scorePoint(Eigen::Vector3d(0.5, 0.5, 3.0)), 25.0);
 }
 
-TEST(NdtLikelihood, NeighborSearchScoresPointsInAdjacentVoxels)
+/// What scorePoint() computes with its lookup, by brute force: the clipped minimum over the
+/// distributions whose voxel, grown by the clipping distance, meets the lookup cell of the point
+/// (half a voxel, at least the smallest one, aligned to the map's grid).
+double bruteForceScore(
+  const GaussianVoxelMap & map, const NdtLikelihood::Params & params, const Eigen::Vector3d & point)
 {
-  const PointCloud patch = makePlanePatch(0.0, 0.0, 0.95);
-  const Eigen::Vector3d above(0.5, 0.5, 1.05);  // in voxel (0, 0, 1), 0.1 m above the plane
-  const auto single =
-    std::make_shared<GaussianVoxelMap>(patch, GaussianVoxelMap::Params{1.0, 6, false});
-  EXPECT_TRUE(single->candidates(above).empty());
-  EXPECT_DOUBLE_EQ(NdtLikelihood(single, NdtLikelihood::Params{}).scorePoint(above), 25.0);
-  const auto neighbors =
-    std::make_shared<GaussianVoxelMap>(patch, GaussianVoxelMap::Params{1.0, 6, true});
-  EXPECT_NEAR(NdtLikelihood(neighbors, NdtLikelihood::Params{}).scorePoint(above), 0.25, 1e-6);
+  const double cell = std::max(map.params().min_resolution, map.params().resolution / 2.0);
+  const double margin = params.max_mahalanobis_distance * params.sigma;
+  const Eigen::Array3d point_cell = (point / cell).array().floor();
+  double best = params.max_mahalanobis_distance * params.max_mahalanobis_distance;
+  for (const auto & voxel : map.voxels()) {
+    const Eigen::Array3d low = ((voxel.corner.array() - margin) / cell).floor();
+    const Eigen::Array3d high = ((voxel.corner.array() + voxel.size + margin) / cell).floor();
+    if ((point_cell < low).any() || (point_cell > high).any()) {
+      continue;
+    }
+    const Eigen::Matrix3d covariance =
+      voxel.covariance + params.sigma * params.sigma * Eigen::Matrix3d::Identity();
+    const Eigen::Vector3d error = point - voxel.mean;
+    best = std::min(best, error.dot(covariance.inverse() * error));
+  }
+  return best;
+}
+
+TEST(NdtLikelihood, ScoresTheBestNearbyDistribution)
+{
+  // adaptive and fixed maps of the room, points all around it (inside, on the walls, outside):
+  // the lookup misses no distribution of the point's surroundings that scores it below the
+  // clipping
+  for (const double min_resolution : {1.0, 0.25}) {
+    const auto map =
+      std::make_shared<GaussianVoxelMap>(*test::makeRoomMap(), voxelParams(1.0, min_resolution, 6));
+    for (const double sigma : {0.05, 0.2}) {
+      NdtLikelihood::Params params;
+      params.sigma = sigma;
+      const NdtLikelihood ndt(map, params);
+      std::mt19937 rng(7);
+      std::uniform_real_distribution<double> coordinate(-2.0, 8.0);
+      for (int i = 0; i < 2000; ++i) {
+        const Eigen::Vector3d point(coordinate(rng), coordinate(rng), coordinate(rng) / 2.0);
+        const double expected = bruteForceScore(*map, params, point);
+        EXPECT_NEAR(ndt.scorePoint(point), expected, 1e-4 * std::max(1.0, expected));
+      }
+    }
+  }
+}
+
+TEST(NdtLikelihood, IsAccurateInLargeCoordinates)
+{
+  // the room 400 km from the origin (UTM-like): the distributions are stored in single
+  // precision relative to an origin in the map, so the scores keep their accuracy
+  const PointCloud::Ptr room = test::makeRoomMap();
+  const Eigen::Vector3d offset(400000.0, 4000000.0, 30.0);
+  PointCloud far;
+  for (const auto & p : *room) {
+    far.push_back(pcl::PointXYZ(
+      static_cast<float>(p.x + offset.x()), static_cast<float>(p.y + offset.y()),
+      static_cast<float>(p.z + offset.z())));
+  }
+  const auto map = std::make_shared<GaussianVoxelMap>(far, voxelParams(1.0, 0.5, 6));
+  const NdtLikelihood ndt(map, NdtLikelihood::Params{});
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<double> coordinate(0.0, 6.0);
+  for (int i = 0; i < 500; ++i) {
+    const Eigen::Vector3d point =
+      offset + Eigen::Vector3d(coordinate(rng), coordinate(rng), coordinate(rng) / 2.0);
+    const double expected = bruteForceScore(*map, NdtLikelihood::Params{}, point);
+    EXPECT_NEAR(ndt.scorePoint(point), expected, 1e-3 * std::max(1.0, expected));
+  }
 }
 
 TEST(NdtLikelihood, SumsThePointScoresOfEachParticle)
 {
   const auto map =
-    std::make_shared<GaussianVoxelMap>(*test::makeRoomMap(), GaussianVoxelMap::Params{});
+    std::make_shared<GaussianVoxelMap>(*test::makeRoomMap(), voxelParams(1.0, 0.5, 6));
   NdtLikelihood::Params params;
   params.thread_num = 1;
   const NdtLikelihood ndt(map, params);
@@ -141,7 +242,7 @@ TEST(NdtLikelihood, SumsThePointScoresOfEachParticle)
     for (const auto & p : points) {
       sum += ndt.scorePoint(pose.orientation * p + pose.position);
     }
-    EXPECT_NEAR(values(static_cast<Eigen::Index>(i)), -0.5 * sum, 1e-9 * sum);
+    EXPECT_NEAR(values(static_cast<Eigen::Index>(i)), -0.5 * sum, 1e-6 * sum);
   }
   EXPECT_LE(values.maxCoeff(), 0.0);
   params.thread_num = 3;
@@ -205,29 +306,33 @@ TEST(LikelihoodField, InlierRatioCountsThePointsNearTheMap)
   const std::vector<Eigen::Vector3d> points = test::makeRoomScanPoints();
   Pose pose;  // where the room scan was taken
   pose.position = Eigen::Vector3d(3.0, 2.0, 0.0);
-  EXPECT_NEAR(*likelihood.inlierRatio(pose, points, 2.5), 1.0, 1e-12);
+  EXPECT_NEAR(*likelihood.inlierRatio(pose, points, 0.5), 1.0, 1e-12);
   // half of the points 2 m away from everything: not in the map (objects, changes)
   std::vector<Eigen::Vector3d> cluttered = points;
   for (size_t k = 0; k < points.size(); ++k) {
     cluttered.push_back(Eigen::Vector3d(100.0, 100.0, 100.0));
   }
-  EXPECT_NEAR(*likelihood.inlierRatio(pose, cluttered, 2.5), 0.5, 1e-12);
+  EXPECT_NEAR(*likelihood.inlierRatio(pose, cluttered, 0.5), 0.5, 1e-12);
   // a pose 3 m off: few points land within 0.5 m of a wall, floor or ceiling
   pose.position = Eigen::Vector3d(3.0, 2.0, 3.0);
-  EXPECT_LT(*likelihood.inlierRatio(pose, points, 2.5), 0.5);
-  EXPECT_FALSE(likelihood.inlierRatio(pose, {}, 2.5));
+  EXPECT_LT(*likelihood.inlierRatio(pose, points, 0.5), 0.5);
+  EXPECT_FALSE(likelihood.inlierRatio(pose, {}, 0.5));
 }
 
 TEST(NdtLikelihood, InlierRatioCountsThePointsWithinTheMahalanobisDistance)
 {
-  const auto map = std::make_shared<GaussianVoxelMap>(
-    makePlanePatch(0.0, 0.0, 0.5), GaussianVoxelMap::Params{1.0, 6});
-  const NdtLikelihood ndt(map, NdtLikelihood::Params{});
-  // 0.1, 0.3 and 0.6 m above the plane: 0.5, 1.5 and 3 standard deviations of sigma 0.2
+  const auto map =
+    std::make_shared<GaussianVoxelMap>(makePlanePatch(0.0, 0.0, 0.5), voxelParams(1.0, 1.0, 6));
+  // 0.1, 0.3 and 0.6 m above the plane, measured in meters whatever sigma
   const std::vector<Eigen::Vector3d> points = {
     {0.5, 0.5, 0.6}, {0.5, 0.5, 0.8}, {0.5, 0.5, 1.1}, {0.5, 0.5, 0.5}};
-  EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 2.5), 0.75, 1e-12);
-  EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 1.0), 0.5, 1e-12);
+  for (const double sigma : {0.1, 0.2}) {
+    NdtLikelihood::Params params;
+    params.sigma = sigma;
+    const NdtLikelihood ndt(map, params);
+    EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 0.5), 0.75, 1e-12);
+    EXPECT_NEAR(*ndt.inlierRatio(Pose{}, points, 0.2), 0.5, 1e-12);
+  }
 }
 
 TEST(LikelihoodField, RejectsInconsistentParameters)

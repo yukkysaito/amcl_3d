@@ -427,6 +427,12 @@ PointCloudLikelihoodParams declarePointCloudLikelihoodParams(rclcpp::Node & node
   ndt.map.resolution = declare<double>(
     node, "point_cloud_likelihood.ndt.resolution", ndt_likelihood_defaults.map.resolution,
     "Voxel size of the normal distributions [m]");
+  ndt.map.min_resolution = declare<double>(
+    node, "point_cloud_likelihood.ndt.min_resolution", ndt_likelihood_defaults.map.min_resolution,
+    "Smallest voxel of the adaptive split, resolution / 2^n; 0: no split [m]");
+  ndt.map.max_flatness = declare<double>(
+    node, "point_cloud_likelihood.ndt.max_flatness", ndt_likelihood_defaults.map.max_flatness,
+    "Voxels flatter than this (eigenvalue ratio, planar or linear) are not split");
   ndt.map.min_point_num = declareCount(
     node, "point_cloud_likelihood.ndt.min_point_num", ndt_likelihood_defaults.map.min_point_num,
     "Voxels with fewer map points are dropped");
@@ -437,10 +443,9 @@ PointCloudLikelihoodParams declarePointCloudLikelihoodParams(rclcpp::Node & node
     node, "point_cloud_likelihood.ndt.max_mahalanobis_distance",
     ndt_likelihood_defaults.model.max_mahalanobis_distance,
     "Per-point clipping of the Mahalanobis distance [std dev]");
-  ndt.map.search_neighbors = declare<bool>(
-    node, "point_cloud_likelihood.ndt.search_neighbors",
-    ndt_likelihood_defaults.map.search_neighbors,
-    "Also match with the 6 face-neighboring voxels (wider basin, more accurate)");
+  ndt.model.device = toMapDevice(declare<std::string>(
+    node, "point_cloud_likelihood.ndt.device", "cpu",
+    "'cpu' or 'cuda' (likelihood on the GPU, needs a CUDA build)"));
 
   validate(likelihood);  // fail at startup, not when the map arrives
   return likelihood;

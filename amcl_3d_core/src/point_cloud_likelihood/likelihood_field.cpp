@@ -55,12 +55,12 @@ bool LikelihoodField::logLikelihoodDerivatives(
 }
 
 std::optional<double> LikelihoodField::inlierRatio(
-  const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_stddevs) const
+  const Pose & pose, const std::vector<Eigen::Vector3d> & points, double max_distance) const
 {
   if (points.empty()) {
     return std::nullopt;
   }
-  const double distance = std::min(max_stddevs * params_.sigma, params_.max_distance);
+  const double distance = std::min(max_distance, params_.max_distance);
   const double squared_distance = distance * distance;
   const Eigen::Matrix3d rotation = pose.orientation.toRotationMatrix();
   size_t inliers = 0;
