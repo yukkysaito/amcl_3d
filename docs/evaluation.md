@@ -750,9 +750,17 @@ with every likelihood.
   the field; 5 m off at the start: 0.99 m RMSE over the drive against 1.74 m with the field.
 - On a CUDA GPU (`ndt.device: cuda`) the update takes as long as the field's: 1.3 ms on 11-17
   (500 particles), 3.8 against 3.5 ms with 2000 particles.
-- Not measured here: KITTI (the generic default stays the likelihood field; the KITTI rows of
-  [Scan likelihoods](#scan-likelihoods) are with the face neighbors), and a replay through
-  Autoware's nodes with this preset.
+- Through Autoware's nodes (the full Odaiba rosbag played in real time into the map loader's
+  differential loading, pose_initializer and `autoware_amcl_3d`, initialized from GNSS; outside
+  the tunnel against the recorded EKF):
+
+  | likelihood | RMSE | p95 | max | height | output gaps > 40 ms |
+  |---|---|---|---|---|---|
+  | likelihood field | 0.065 m | 0.129 m | 0.32 m | 0.049 m | 254 (max 80 ms) |
+  | **adaptive NDT (preset)** | **0.061 m** | **0.123 m** | 0.33 m | **0.029 m** | **22** (max 90 ms) |
+
+  The map around the estimate (150 m, rebuilt every 50 m) takes 17-28 MB with NDT; building it
+  is light enough that the output rarely waits for the map swap.
 
 ## KITTI 07: map representations and particle counts
 
