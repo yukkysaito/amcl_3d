@@ -47,10 +47,10 @@ public:
   bool logLikelihoodDerivatives(
     const ParticleSet & particles, const std::vector<Eigen::Vector3d> & points,
     LogLikelihoodDerivatives & derivatives) const override;
-  /// Within max_stddevs * sigma of the nearest map point (at most max_distance).
+  /// Within max_distance of the nearest map point (at most Params::max_distance).
   std::optional<double> inlierRatio(
     const Pose & pose, const std::vector<Eigen::Vector3d> & points,
-    double max_stddevs) const override;
+    double max_distance) const override;
   std::string description() const override;
 
   const Params & params() const { return params_; }

@@ -22,6 +22,7 @@ refinement until `c419cb6` (PR #32), and can be restored from there.
 | NDT scan matching (`NdtScanMatcher`, PCL) | `scan_matching.type: ndt`, `scan_matching.ndt.*` | GICP refinement | KITTI 07 with the cm-level configuration: 0.041-0.042 m against GICP 0.038-0.040 m; from offset ground truth poses PCL's NDT stayed ~0.25 m off, GICP within 2 cm ([Centimeter-level accuracy](#centimeter-level-accuracy)) |
 | scan matching feedback | `scan_matching.feedback`, `feedback_stddev` | - | fused the scan a second time as a pose observation, which makes the filter overconfident by construction; tempered SMC keeps the particles where the scan fits without it |
 | GICP refinement of the published pose (`ScanMatcher`, `GicpScanMatcher`) | `scan_matching.*`, `tools/config/kitti_accurate.yaml` | the particle estimate with the motion noise matched to the odometry | Autoware rosbag (real odometry, Autoware's 1500-point scans): the GICP pose jumps by 0.10-0.12 m from one scan to the next, so it replaced a smooth estimate by a noisy one: 0.067 -> 0.150 m RMSE, scan-to-scan jitter 0.019 -> 0.112 m (motion noise / 10, 20 effective points, seed 1; with the previous defaults 0.133 -> 0.156 m). It needs dense scans: on KITTI's (~7500 points) it gave 0.038-0.040 m ([Autoware rosbag](#autoware-rosbag-real-odometry), [Centimeter-level accuracy](#centimeter-level-accuracy)) |
+| NDT candidates of the 7 face-neighboring voxels | `point_cloud_likelihood.ndt.search_neighbors` | the distributions whose ellipsoid and grown voxel meet the point's cell | missed distributions across edges and corners: 1 m voxels, sigma 0.2, Odaiba 0.074 -> 0.070 m outside the tunnel; it also allows the adaptive map and its smaller sigma ([Adaptive Gaussian map](#adaptive-gaussian-map)) |
 | reweighting late measurements (retroactive particle filter) | `scan_delayed_fusion: reweight`, `DelayedFusion` | replay | needs particles that are copies of their ancestors, so every state updated with MCMC moves fell back to replay: with tempered SMC (the default) it never applied. On KITTI (importance updates) reweighted late scans were no more accurate than dropped ones: 0.138 / 0.138 / 0.135 m against 0.133 m dropped and 0.126-0.133 m replayed ([Delayed measurements](#delayed-measurements)) |
 
 Kept although rarely needed: the k-d tree map (the exact reference of the distance field in the
@@ -34,7 +35,8 @@ A 6 min urban drive (Tokyo waterfront, up to 11 m/s) of a large vehicle running 
 with [`autoware_evaluation`](../amcl_3d_core/tools/autoware_evaluation.cpp) on a dataset extracted
 by [`extract_autoware_dataset.py`](../amcl_3d_core/tools/extract_autoware_dataset.py). The tool's
 defaults follow the vehicle preset; the sections up to "Scan fit: the inlier ratio" were measured
-with the clipping distance of 1.0 m that the preset had then (`max_distance=1.0` reproduces them):
+with the clipping distance of 1.0 m that the preset had then (`max_distance=1.0` reproduces them),
+and those up to "Adaptive Gaussian map" with the likelihood field (`likelihood=field`):
 
 - scans: `/localization/util/downsample/pointcloud`, the input of Autoware's NDT (cropped,
   voxelized and randomly downsampled to 1500 points, ground included), all 3605 at 10 Hz
@@ -685,6 +687,73 @@ False restarts while localized: none.
   distance (0.0022 with 0.7 m): with the vehicle preset it never fires. Relocalization does not
   depend on it.
 
+### Adaptive Gaussian map
+
+NDT on a map whose distributions follow the surfaces (`point_cloud_likelihood.type: ndt`,
+`GaussianVoxelMap::Params::min_resolution`): a voxel whose points are neither planar nor linear
+(eigenvalue ratio above `max_flatness` 0.05) is split into octants, down to `min_resolution`, as
+the adaptive Gaussian maps for LiDAR localization (e.g. "Memory-efficient mapping based on
+geometry-aware adaptive Gaussian control", Sensors 2026) and VoxelMap. Roads and walls stay 2 m
+distributions, curbs, wall bases and poles get small or thin ones. Since the distributions follow
+the surfaces, `sigma` (the noise added to each) can be smaller. Two changes of the likelihood came
+with it:
+
+- Lookup: each distribution is listed in the cells (half the largest voxel, at least the
+  smallest: 1 m here) that its ellipsoid of the clipping (5 standard deviations) and its voxel
+  grown by the clipping distance (5 sigma) both meet, and a point is compared with every
+  distribution of its cell. It replaces the 7 face-neighboring
+  voxels (`search_neighbors`, removed), which missed distributions across edges and corners. The
+  ellipsoid alone (exact within the clipping) scored the same at 492 MB and 5.8 ms on Odaiba (2 m
+  to 0.5 m): the tails of large planes past their edges only cost time.
+- Inlier ratio in meters (`Localizer::kInlierDistance` 0.5 m; for NDT sigma times the Mahalanobis
+  distance, the distance to a plane): in standard deviations, sigma 0.1 halved the distance and
+  right poses scored lower (5th percentile 0.44 instead of 0.58 at Odaiba); a 6 m jump then
+  triggered 10 searches instead of 1. In meters: 0.63 (median 0.88), 1 search, recovered in 0.7 s.
+
+Vehicle preset otherwise, 500 particles; Odaiba outside the tunnel (seeds 1-3 where a range is
+given), CPU update with 4 threads on a shared machine (back-to-back runs compare, absolute values
+vary by ~10 %):
+
+| Odaiba | RMSE [m] | p95 [m] | lateral [m] | height [m] | map | build | update CPU / GPU [ms] |
+|---|---|---|---|---|---|---|---|
+| likelihood field (0.2 m) | 0.064-0.065 | 0.125-0.127 | 0.047-0.048 | 0.048 | 3220 MB | 50 s | 3.9 / 1.4 |
+| NDT 1 m, sigma 0.2, 7 face neighbors (before) | 0.074 | 0.149 | | 0.094 | 358 MB | 10 s | |
+| NDT 1 m, sigma 0.2 | 0.070 | 0.144 | 0.055 | 0.094 | 513 MB | 13 s | 5.8 |
+| NDT 1 m, sigma 0.1 | 0.059 | 0.118 | 0.040 | 0.030 | 275 MB | 9 s | 4.4 |
+| NDT 2 m, sigma 0.1 | 0.059 | 0.121-0.122 | 0.043 | 0.036-0.037 | **72 MB** | **4 s** | 4.2-4.4 |
+| **NDT 2 m to 1 m, sigma 0.1 (preset)** | **0.058-0.060** | 0.117-0.125 | **0.040-0.042** | **0.031-0.032** | 253 MB | 6 s | **3.9-4.1** |
+| NDT 2 m to 0.5 m, sigma 0.1 | 0.059-0.060 | 0.115-0.123 | 0.040-0.041 | 0.030-0.031 | 293 MB | 7 s | 4.7-5.2 / 1.5 |
+
+The tunnel (an unconstrained direction, see below) stays as it was: 3.3-3.5 m behind at 480 s
+with every likelihood.
+
+| 11-17 (3 seeds) | RMSE [m] | height [m] | map | update [ms] | 10 cars per scan, 30 % of the map changed |
+|---|---|---|---|---|---|
+| likelihood field | 0.053-0.059 | 0.029-0.031 | 1244 MB | 3.6-3.7 | 0.078 (height 0.22) |
+| NDT 1 m, sigma 0.2 | 0.065-0.067 | 0.055-0.056 | 138 MB | 4.7 | |
+| NDT 2 m, sigma 0.1 | 0.054-0.056 | 0.015-0.016 | 30 MB | 3.9-4.0 | 0.072 (0.18) |
+| **NDT 2 m to 1 m, sigma 0.1** | **0.052-0.054** | **0.015** | 101 MB | **3.5-3.7** | **0.064** (0.17) |
+| NDT 2 m to 0.5 m, sigma 0.1 | 0.053-0.054 | 0.014-0.015 | 101 MB | 3.7-3.8 | 0.067 (0.17) |
+
+- Most of the gain comes from the smaller sigma, which NDT allows and the likelihood field does
+  not (sigma 0.1 with the field: 0.066 m on 11-17 against 0.057 m with 0.2): a distribution
+  measures the distance to its surface, the field the distance to the nearest of the map's points,
+  0.1-0.2 m apart. The split adds the height (0.036 -> 0.031 m at Odaiba against fixed 2 m voxels)
+  and robustness to objects not in the map (0.072 -> 0.064 m); one level (2 m to 1 m) is enough.
+- Larger roots, toward fewer and larger distributions (4 m or 8 m, split down to 1 m): the map
+  shrinks (Odaiba 253 -> 88 / 43 MB), but mostly through the larger lookup cells (half the root)
+  with more candidates each, and most distributions stay 1 m. Updates take longer (Odaiba 3.9 ->
+  5.0 / 7.9 ms), and objects not in the map pull more (11-17 with cars and 30 % of the map changed
+  0.064 -> 0.071 / 0.080 m; Odaiba height 0.031 -> 0.033 / 0.051 m). With the map loaded around
+  the estimate (map tiles, Autoware) only a fraction of it is in memory anyway.
+- The same 6 m jump at 200 s on 11-17 with relocalization: 1 search, recovered in 0.7 s, as with
+  the field; 5 m off at the start: 0.99 m RMSE over the drive against 1.74 m with the field.
+- On a CUDA GPU (`ndt.device: cuda`) the update takes as long as the field's: 1.3 ms on 11-17
+  (500 particles), 3.8 against 3.5 ms with 2000 particles.
+- Not measured here: KITTI (the generic default stays the likelihood field; the KITTI rows of
+  [Scan likelihoods](#scan-likelihoods) are with the face neighbors), and a replay through
+  Autoware's nodes with this preset.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with
@@ -953,11 +1022,13 @@ Same protocol and defaults (500 particles), 3 seeds:
 | `point_cloud_likelihood.type` | translation RMSE [m] | yaw RMSE [deg] | max [m] | update mean / p95 [ms] | map memory |
 |---|---|---|---|---|---|
 | `likelihood_field` (distance field 0.2 m, default) | **0.092-0.105** | **0.12** | 0.41 | **1.8 / 2.1** | 227 MB |
-| `ndt` (1 m, 7 voxels, default) | 0.111-0.114 | 0.13-0.14 | 0.34 | 2.7 / 3.0 | **20 MB** |
+| `ndt` (1 m, 7 voxels, default then) | 0.111-0.114 | 0.13-0.14 | 0.34 | 2.7 / 3.0 | **20 MB** |
 | `ndt` (1 m, `search_neighbors: false`) | 0.141-0.156 | 0.17-0.18 | 0.60 | 2.0 / 2.2 | 15 MB |
 | `gicp` (1 m, 7 voxels, 10 neighbors; removed) | 0.114-0.118 | 0.12-0.13 | 0.33 | 4.0 / 4.5 | 20 MB |
 
-NDT trades ~10 % of accuracy for a 10x smaller map, whose size depends on the mapped surface
+Measured with the 7 face-neighboring voxels as candidates (removed since, see [Adaptive Gaussian
+map](#adaptive-gaussian-map); not re-measured on KITTI). NDT trades ~10 % of accuracy for a 10x
+smaller map, whose size depends on the mapped surface
 rather than on the volume around it. Other NDT settings were less accurate before tempering:
 0.5 m voxels 0.183, 2 m 0.193, `sigma` 0.1 0.188 and 0.3 0.185 vs 0.177 (seed 1). Scoring with
 the face-neighboring voxels widens the basin beyond one voxel and removes the jumps at voxel

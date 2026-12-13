@@ -166,8 +166,10 @@
     # how well a scan fits the map at each particle (see docs/evaluation.md)
     point_cloud_likelihood:
       # likelihood_field: distance from each point to the nearest map point; most accurate
-      # ndt: Mahalanobis distance to the normal distribution of the map points in each voxel;
-      #   ~10x less memory than the distance field, ~10 % more error on KITTI 07
+      # ndt: Mahalanobis distance to the normal distributions of the map points in voxels; ~10x
+      #   less memory than the distance field. Adaptive (min_resolution) with sigma 0.1 (the vehicle
+      #   preset): as accurate on the Autoware rosbags, half the height error. Not re-measured on
+      #   KITTI 07 since its lookup changed (before: ~10 % more error there).
       type: likelihood_field
       likelihood_field:
         max_distance: 1.0  # [m] point-to-map distance is clipped here (robust to dynamic objects)
@@ -183,10 +185,14 @@
           device: cpu
       ndt:
         resolution: 1.0                # [m] voxel size
+        # [m] adaptive split: voxels whose points are neither planar nor linear are split into
+        # octants down to this size (resolution / 2^n); 0: no split
+        min_resolution: 0.0
+        max_flatness: 0.05             # eigenvalue ratio below which a voxel is one surface
         min_point_num: 6               # voxels with fewer map points are dropped
         sigma: 0.2                     # [m] measurement noise added to every distribution
         max_mahalanobis_distance: 5.0  # per-point clipping [std dev]
-        search_neighbors: true         # also match with the 6 face neighbors (wider basin)
+        device: cpu                    # cpu, or cuda (as likelihood_field.map.device)
 
     resampling:
       type: systematic          # systematic | kld

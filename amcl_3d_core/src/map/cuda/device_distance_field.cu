@@ -1,8 +1,6 @@
 #include <cuda_runtime.h>
 
-#include <stdexcept>
-#include <string>
-
+#include "cuda_helpers.cuh"
 #include "device_distance_field.hpp"
 
 namespace amcl_3d
@@ -14,42 +12,6 @@ namespace
 constexpr int kThreadsPerParticle = 128;  // one CUDA block per particle
 constexpr int kWarpSize = 32;
 constexpr int8_t kNoSite = -128;  // same marker as DistanceFieldMap
-
-void check(cudaError_t error, const char * what)
-{
-  if (error != cudaSuccess) {
-    throw std::runtime_error(std::string("CUDA ") + what + ": " + cudaGetErrorString(error));
-  }
-}
-
-/// Device buffer that only grows, reused between calls.
-template <typename T>
-class Buffer
-{
-public:
-  Buffer() = default;
-  Buffer(const Buffer &) = delete;
-  Buffer & operator=(const Buffer &) = delete;
-  ~Buffer() { cudaFree(data_); }
-
-  void reserve(size_t size)
-  {
-    if (size <= capacity_) {
-      return;
-    }
-    cudaFree(data_);
-    data_ = nullptr;
-    capacity_ = 0;
-    check(cudaMalloc(&data_, size * sizeof(T)), "malloc");
-    capacity_ = size;
-  }
-  T * data() const { return data_; }
-  size_t bytes() const { return capacity_ * sizeof(T); }
-
-private:
-  T * data_ = nullptr;
-  size_t capacity_ = 0;
-};
 
 __device__ int floorDiv(int a, int b)  // b > 0
 {

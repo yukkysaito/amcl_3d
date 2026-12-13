@@ -10,6 +10,8 @@
 #include <mutex>
 #include <vector>
 
+#include "device_common.hpp"
+
 namespace amcl_3d
 {
 namespace cuda
@@ -24,16 +26,6 @@ struct FieldLayout
   int block_size;      // voxels per block edge
   int block_dims[3];   // lookup grid size, x fastest
 };
-
-/// Rigid transform of one particle: row-major rotation, then translation.
-struct Transform
-{
-  float rotation[9];
-  float translation[3];
-};
-
-/// Number of CUDA devices; 0 without CUDA.
-int deviceCount();
 
 class DeviceDistanceField
 {

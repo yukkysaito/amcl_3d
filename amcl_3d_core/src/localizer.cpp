@@ -295,14 +295,14 @@ std::optional<Matrix6d> Localizer::lastScanConstraints(SensorId sensor) const
   return scanConstraints(last_scans_[sensor], params_.scan_constraints.params);
 }
 
-std::optional<double> Localizer::lastScanInlierRatio(SensorId sensor, double max_stddevs) const
+std::optional<double> Localizer::lastScanInlierRatio(SensorId sensor, double max_distance) const
 {
   if (
     !initialized_ || !point_cloud_likelihood_ || sensor >= last_scans_.size() ||
     last_scans_[sensor].empty()) {
     return std::nullopt;
   }
-  return point_cloud_likelihood_->inlierRatio(estimate().pose, last_scans_[sensor], max_stddevs);
+  return point_cloud_likelihood_->inlierRatio(estimate().pose, last_scans_[sensor], max_distance);
 }
 
 LocalizerStatus Localizer::updateWithPose(

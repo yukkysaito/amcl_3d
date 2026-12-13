@@ -39,7 +39,8 @@ With the CUDA toolkit (tested with 12.8), the likelihood of the distance field c
 colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DAMCL3D_USE_CUDA=ON
 ```
 
-then set `point_cloud_likelihood.likelihood_field.map.device: cuda`. `CMAKE_CUDA_ARCHITECTURES` defaults to the GPU of the build machine
+then set `point_cloud_likelihood.likelihood_field.map.device: cuda` (or `ndt.device: cuda`).
+`CMAKE_CUDA_ARCHITECTURES` defaults to the GPU of the build machine
 (`native`); set it explicitly (e.g. `"86;89"`) when building elsewhere. Without CUDA, the node
 reports the `cuda` device as an error at startup.
 
@@ -111,12 +112,19 @@ needs about 10 times less: load the preset
     - `distance_field` (default): precomputed sparse field of nearest map points, ~12x faster
       updates than `kdtree` with the same accuracy on KITTI, or
     - `kdtree`: exact nearest neighbor search
-  - `ndt`: Mahalanobis distance to the normal distributions of the map points in 1 m voxels;
-    a 10x smaller map than the distance field, at ~10 % more error on KITTI
+  - `ndt`: Mahalanobis distance to the normal distributions of the map points in voxels, a 10x
+    smaller map than the distance field. Adaptive (`min_resolution`): voxels that are not one
+    surface are split into octants, so that the distributions follow planes, edges and poles;
+    with it and a tighter `sigma` (the vehicle preset) it is as accurate as the likelihood field
+    horizontally (slightly better) with 35-50 % less height error on the Autoware rosbags, at the
+    same update time, with a 13x smaller map built 8x faster
+    ([evaluation](docs/evaluation.md#adaptive-gaussian-map)). Each point is
+    compared with the distributions around it, so the voxel boundaries do not show in the score,
+    on the CPU or a CUDA GPU
   - tempered: a scan counts as at most `scan_max_effective_points` independent points, since
     its points are strongly correlated
   - particles are evaluated in parallel on `thread_num` CPU threads (OpenMP), or on a CUDA
-    GPU (`device: cuda`, likelihood field), which affords 10-100x more particles
+    GPU (`device: cuda`), which affords 10-100x more particles
 - **Absolute pose inputs** (`pose_inputs`): GNSS, motion capture, another localizer, a compass,
   ..., each a sensor of its own using some of the pose components (e.g. x and y of a GNSS fix, the
   yaw of a dual antenna GNSS) with their covariance (or a fixed std dev for drivers that report
@@ -244,19 +252,21 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 | directory | contents |
 |---|---|
 | `.` | `Localizer`, `ParticleFilter`, `ParticleSet`, `ScanFilter`, value types, math, random |
-| `map/` | `PointCloudMap` and its implementations, `map_factory`; `src/map/cuda/` holds the CUDA code |
+| `map/` | `PointCloudMap` and its implementations, `map_factory`; `src/map/cuda/` holds the CUDA code (also NDT's) |
 | `measurement_model/`, `point_cloud_likelihood/`, `motion_model/`, `resampler/`, `pose_sampler/` | one interface and its implementations each |
 | `tools/` | KITTI and Autoware rosbag evaluations (`kitti_dataset`, `autoware_dataset`, `statistics`) and the likelihood benchmark |
 
 ## Evaluation
 
 On a real vehicle with Autoware (a 6 min urban drive, real wheel and gyro odometry, Autoware's
-1500-point NDT input scans and its point cloud map; the bag's EKF output as ground truth), 5 seeds,
-the node with the vehicle preset:
+1500-point NDT input scans and its point cloud map; the bag's EKF output as ground truth), the
+node's configuration with the vehicle preset:
 
 | | horizontal RMSE [m] | p95 [m] | scan-to-scan jitter lon / lat [m], yaw [deg] | update [ms] |
 |---|---|---|---|---|
-| vehicle preset | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
+| vehicle preset (adaptive NDT), 3 seeds | 0.052-0.054 | 0.093-0.104 | 0.012 / 0.011, 0.036 | 3.6 |
+| ... with the likelihood field (clipping 0.7 m), 3 seeds | 0.053-0.059 | 0.097-0.106 | 0.010 / 0.009, 0.030 | 3.6 |
+| ... with the likelihood field, clipping 1.0 m (the preset before), 5 seeds | 0.065 | 0.119 | 0.013 / 0.012, 0.038 | 3.0 |
 | motion noise for simulated odometry (the generic defaults), 100 effective points | 0.135 | 0.251 | 0.117 / 0.099, 0.129 | 11.0 |
 | Autoware's NDT, against the same reference (which fuses it) | 0.058 | 0.111 | 0.034 / 0.026, 0.033 | |
 

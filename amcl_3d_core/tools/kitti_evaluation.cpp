@@ -16,8 +16,8 @@
 // Options (defaults in Config), also read from config=<file> with one `key: value` per line
 // (command line options take precedence):
 // likelihood=likelihood_field|ndt sigma=<m>
-// map=distance_field|kdtree device=cpu|cuda resolution=<m> (likelihood field)
-// voxel_resolution=<m> voxel_neighbors=0|1 (NDT)
+// map=distance_field|kdtree resolution=<m> (likelihood field) device=cpu|cuda (either)
+// voxel_resolution=<m> voxel_min_resolution=<m> (NDT, adaptive below voxel_resolution)
 // effective=<n> (max effective scan points, 0: no tempering) max_delay=<s>
 // late_every=<n> late_by=<scans> (every n-th scan arrives after the next `late_by` scans)
 // estimate=cluster|mean
@@ -68,9 +68,9 @@ namespace
 struct Config
 {
   std::string likelihood = "likelihood_field";
-  double sigma = 0.2;             // [m] of the selected likelihood
-  double voxel_resolution = 1.0;  // NDT
-  bool voxel_neighbors = true;
+  double sigma = 0.2;                 // [m] of the selected likelihood
+  double voxel_resolution = 1.0;      // NDT
+  double voxel_min_resolution = 0.0;  // 0: no split
   std::string map_type = "distance_field";
   std::string device = "cpu";  // cuda: likelihood of the distance field on the GPU
   double map_resolution = 0.2;
@@ -165,7 +165,7 @@ Config parseConfig(int argc, char ** argv)
   take("likelihood", c.likelihood);
   take("sigma", c.sigma);
   take("voxel_resolution", c.voxel_resolution);
-  take("voxel_neighbors", c.voxel_neighbors);
+  take("voxel_min_resolution", c.voxel_min_resolution);
   take("map", c.map_type);
   take("resolution", c.map_resolution);
   take("threads", c.threads);
@@ -301,7 +301,8 @@ int main(int argc, char ** argv)
   field.model.sigma = config.sigma;
   auto & ndt = likelihood_params.ndt;
   ndt.map.resolution = config.voxel_resolution;
-  ndt.map.search_neighbors = config.voxel_neighbors;
+  ndt.map.min_resolution = config.voxel_min_resolution;
+  ndt.model.device = field.map.device;
   ndt.model.sigma = config.sigma;
   const auto likelihood = createPointCloudLikelihood(map, likelihood_params);
   localizer.setPointCloudLikelihood(likelihood);

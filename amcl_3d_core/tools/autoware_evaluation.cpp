@@ -27,7 +27,9 @@
 //   linear=estimate angular=estimate no odometry at all)
 // update=tsmc|importance kernel=rwm|gn cess=<r> max_stages=<n> mcmc_steps=<n>
 // particles=<n> sample=<n> effective=<n> voxel=<m> sigma=<m> max_distance=<m> resolution=<m>
-//   device=cpu|cuda
+//   device=cpu|cuda (likelihood field or NDT)
+// likelihood=field|ndt ndt_resolution=<m> ndt_min_resolution=<m> ndt_flatness= ndt_sigma=<m>
+//   ndt_max_mahalanobis=
 // motion=twist|vehicle
 //   speed_noise_scale= speed_noise_bias= yaw_rate_noise_scale= yaw_rate_noise_bias=
 //   lateral_noise_scale= vertical_noise_scale= attitude_noise_scale= (vehicle)
@@ -113,7 +115,19 @@ struct Config
   size_t effective = 10;
   double voxel = 0.5;  // [m] scan filter
   double sigma = 0.2;
-  double max_distance = 0.7;  // the vehicle preset
+  double max_distance = 0.7;       // the vehicle preset
+  std::string likelihood = "ndt";  // field|ndt, the vehicle preset's
+  GaussianVoxelMap::Params ndt_map = [] {
+    GaussianVoxelMap::Params p;
+    p.resolution = 2.0;
+    p.min_resolution = 1.0;
+    return p;
+  }();
+  NdtLikelihood::Params ndt = [] {
+    NdtLikelihood::Params p;
+    p.sigma = 0.1;
+    return p;
+  }();
   double resolution = 0.2;
   std::string device = "cpu";
   std::string motion = "twist";
@@ -204,6 +218,12 @@ Config parseConfig(int argc, char ** argv)
   take("voxel", c.voxel);
   take("sigma", c.sigma);
   take("max_distance", c.max_distance);
+  take("likelihood", c.likelihood);
+  take("ndt_resolution", c.ndt_map.resolution);
+  take("ndt_min_resolution", c.ndt_map.min_resolution);
+  take("ndt_flatness", c.ndt_map.max_flatness);
+  take("ndt_sigma", c.ndt.sigma);
+  take("ndt_max_mahalanobis", c.ndt.max_mahalanobis_distance);
   take("resolution", c.resolution);
   take("device", c.device);
   take("motion", c.motion);
@@ -505,6 +525,13 @@ int main(int argc, char ** argv)
   likelihood_params.likelihood_field.map.device = toMapDevice(config.device);
   likelihood_params.likelihood_field.model.sigma = config.sigma;
   likelihood_params.likelihood_field.model.max_distance = config.max_distance;
+  if (config.likelihood == "ndt") {
+    likelihood_params.type = PointCloudLikelihoodParams::Type::kNdt;
+    likelihood_params.ndt.map = config.ndt_map;
+    likelihood_params.ndt.model = config.ndt;
+    likelihood_params.ndt.model.thread_num = config.threads;
+    likelihood_params.ndt.model.device = toMapDevice(config.device);
+  }
   const auto likelihood = createPointCloudLikelihood(map, likelihood_params);
   localizer.setPointCloudLikelihood(likelihood);
   std::unique_ptr<BranchAndBoundSearch> search;
