@@ -786,6 +786,38 @@ with every likelihood.
   The map around the estimate (150 m, rebuilt every 50 m) takes 17-28 MB with NDT; building it
   is light enough that the output rarely waits for the map swap.
 
+### Dense scans and distribution-to-distribution matching
+
+The scans above are Autoware's localization input: the concatenated cloud cropped to 100 m and
+reduced to one centroid per 3 m voxel (~1500 points). To test whether denser scans or scans as
+distributions do better, the concatenated cloud
+(`/sensing/lidar/concatenated/pointcloud`, ~200 000 points) was rebuilt by playing the bag's
+packets through Autoware's sensing pipeline (with the bag's vehicle calibration) and stored at
+0.1 m (12 of 12 439 scans missing, predicted only). The tool changes for these runs were not kept.
+
+D2D (as NDT-MCL, Saarinen et al., IROS 2013, with D2D-NDT, Stoyanov et al., IJRR 2012): the scan
+is reduced to one distribution per voxel (at least 6 points), and each is scored against the map's
+candidates with the two covariances added, the scan's rotated per particle
+(m = d^T (Sigma_map + sigma^2 I + R C R^T)^-1 d). Vehicle preset, Odaiba outside the tunnel,
+seeds 1 and 2, CPU with 4 threads:
+
+| scans | RMSE [m] | p95 [m] | max [m] | height [m] | update [ms] |
+|---|---|---|---|---|---|
+| **Autoware's, points (P2D)** | **0.060 / 0.061** | 0.121 / 0.127 | 0.30 / 0.29 | **0.031** | **3.5-3.9** |
+| dense, 3 m voxels as Autoware, points | 0.065 / 0.064 | 0.134 / 0.130 | 0.34 | 0.034 | 5.8-6.0 |
+| dense, 3 m distributions (D2D) | 0.101 / 0.099 | 0.183 / 0.184 | 0.72 / 0.65 | 0.141 / 0.144 | 22-25 |
+
+- The rebuilt cloud reduced as Autoware does scores as Autoware's scans: the rebuild is right.
+- D2D is worse (1.6x the error, 4.5x the height error, 6x the time; not kept): a 3 m voxel of a
+  scan holds the road with walls or curbs, not one Gaussian, and its mean lies between them.
+  Smaller voxels (1-2 m) put most distributions on the road near the vehicle and leave the
+  horizontal directions weakly constrained (first 2 minutes: 0.200 / 0.157 / 0.128 m at 1 / 2 /
+  3 m against 0.118 m with Autoware's scans). The literature credits D2D with a wider basin of
+  convergence rather than precision.
+- Finer voxels with the same random 200 points did worse too (0.5 m: 0.161 m over the first 2
+  minutes): most points are on the road near the vehicle. How the points spread over the scene
+  matters more than how many there are.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with
