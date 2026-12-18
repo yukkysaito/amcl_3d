@@ -845,6 +845,34 @@ and through `autoware_amcl_3d` (vehicle preset), with the same map (prd_jt 2578)
   Its iterations grow where the scans are degenerate (in the bag, the tunnel: 12.8 on average, up
   to 30); amcl_3d's cost depends on the particles and points only.
 
+### Scan points: voxels and sampling
+
+The scan filter's voxel grid makes the density uniform before `scan_sample_num` points are drawn
+at random. On a car's concatenated cloud (`/sensing/lidar/concatenated/pointcloud`, the default
+input of `autoware_amcl_3d`, rebuilt as above), Odaiba outside the tunnel, seeds 1 and 2:
+
+| scan points | RMSE [m] | p95 [m] | height [m] | update [ms] |
+|---|---|---|---|---|
+| 0.5 m voxels (centroids), 200 at random (generic default) | 0.076 / 0.076 | 0.165 | 0.070 / 0.076 | 9.3 |
+| **3 m voxels (centroids), 200 at random (vehicle preset)** | **0.065 / 0.064** | **0.130-0.134** | **0.034** | 6 |
+| 3 m voxels, the first point of each (pickup) | 0.070 / 0.070 | 0.146-0.147 | 0.050 | |
+| 0.5 m voxels, 200 spread evenly (below) | 0.081 / 0.082 | 0.167 | 0.043 | 12 |
+| Autoware's scans (3 m centroids), 200 at random | 0.060 / 0.061 | 0.121-0.127 | 0.031 | 3.9 |
+
+- With 0.5 m voxels a third of the sampled points are within 10 m or on the road (the median
+  range 35 m against 50 m with 3 m voxels). 3 m voxels are Autoware's own reduction for NDT;
+  on Autoware's already reduced scans they change nothing (Odaiba 0.060 / 0.060 m, 11-17
+  0.057 / 0.055 against 0.054 / 0.055 m). `autoware_evaluation`'s default follows the preset
+  since; the tables above were run with 0.5 m, which on these scans gives the same.
+- A centroid averages the points of its voxel, so it is less noisy than one point of them: the
+  pickup filter (one point per voxel, as Autoware's `pickup_based_voxel_grid_downsample_filter`)
+  is less accurate here, mostly in height.
+- Spread evenly (cells of the largest size that leaves `scan_sample_num` occupied, one random
+  point of each): uniform in space is uniform in volume, so most points end up far (median range
+  62-75 m, two thirds beyond 50 m), where a small angle error moves them most and the scans are
+  sparse. Worse on every input (Autoware's scans 0.070 m, 11-17 0.066-0.067 m against 0.054-0.055
+  m); not kept.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with
