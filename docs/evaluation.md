@@ -818,6 +818,33 @@ seeds 1 and 2, CPU with 4 threads:
   minutes): most points are on the road near the vehicle. How the points spread over the scene
   matters more than how many there are.
 
+### Against Autoware's localization
+
+The Odaiba rosbag played in real time on one machine (Ryzen 9 5900X) through Autoware's own
+localization (ndt_scan_matcher, gyro_odometer, ekf_localizer, stop_filter, twist2accel; pilot-auto)
+and through `autoware_amcl_3d` (vehicle preset), with the same map (prd_jt 2578), the same inputs
+(Autoware's downsampled scans, twist, IMU, GNSS) and the same map loader and pose_initializer:
+
+| | Autoware | amcl_3d |
+|---|---|---|
+| tunnel, forward error (RMSE / max) | 0.65 / 1.61 m | **0.19 / 0.48 m** |
+| CPU while driving (70-280 s), OpenMP default | 62 % of a core | 63 % |
+| CPU while driving, `OMP_WAIT_POLICY=passive` | 61 % | **39 %** |
+| scan matching per scan: mean / p99 / max | 9.2 / 34 / 74 ms (NDT, 4 threads) | 3.6-3.8 / - / 6-8 ms |
+
+- The tunnel's reference is the one above (the odometry between 345 and 510 s); on it the bag's
+  own EKF gives 1.89 / 3.60 m. Replayed on this map Autoware drifts less, but 3x more than amcl_3d.
+- Outside the tunnel the reference is the bag's EKF, so Autoware replayed agrees with it by
+  construction (0.043 m against 0.061 m for amcl_3d over the drive); it does not rank them.
+- CPU: Autoware's sum is NDT 37 %, the EKF 13 %, gyro_odometer 5 %, stop_filter and twist2accel
+  3 % each. With OpenMP's default waiting, idle threads of amcl_3d spin between the many short
+  parallel loops (each scan's stages, the predictions): passive waiting saves 40 % of its CPU and
+  changes no estimate (offline: the same results, the update 3.6 -> 3.8 ms, 220 -> 175 CPU
+  seconds over the drive). The launch files set it. Autoware's NDT does not change with it.
+- NDT's time on this machine matches the vehicle's (9.0 ms mean in the bag's `exe_time_ms`).
+  Its iterations grow where the scans are degenerate (in the bag, the tunnel: 12.8 on average, up
+  to 30); amcl_3d's cost depends on the particles and points only.
+
 ## KITTI 07: map representations and particle counts
 
 KITTI odometry sequence 07 (695 m, urban), evaluated with

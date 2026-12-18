@@ -112,7 +112,8 @@
     max_measurement_delay: 1.0
     random_seed: -1       # -1: random
     # CPU threads of the filter; 0 uses every hardware thread, which was slower than 4-16 threads on
-    # a 32 thread CPU (idle OpenMP threads spin on the cores the rest of the update runs on)
+    # a 32 thread CPU (idle OpenMP threads spin on the cores the rest of the update runs on; the
+    # launch files set OMP_WAIT_POLICY=passive so that they sleep)
     thread_num: 4
 
     motion_model:
