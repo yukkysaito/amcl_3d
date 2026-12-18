@@ -28,7 +28,6 @@
   <depend>tf2_eigen</depend>
   <depend>tf2_ros</depend>
 
-  <exec_depend>autoware_automatic_pose_initializer</exec_depend>
   <exec_depend>autoware_localization_error_monitor</exec_depend>
   <exec_depend>autoware_pose_initializer</exec_depend>
   <exec_depend>autoware_pose_instability_detector</exec_depend>

@@ -14,7 +14,8 @@ takes the place of six. They have the same outputs and the same initialization:
 
 Kept from Autoware:
 - pose_initializer, the initialization (GNSS, the API).
-- automatic_pose_initializer.
+- pose_initialization_requester (automatic_pose_initializer in older Autoware), to initialize
+  automatically.
 - localization_error_monitor: Autoware's diagnostic graph reads its accuracy status.
 - pose_instability_detector, off by default.
 
@@ -43,6 +44,7 @@ The arguments of `localization.launch.xml`:
 | `input_imu` | `/sensing/imu/imu_data` | |
 | `sub_gnss_pose_cov` | `/sensing/gnss/pose_with_covariance` | for pose_initializer |
 | `initial_pose`, `gnss_enabled`, `system_run_mode` | | as Autoware's localization launch |
+| `automatic_pose_initializer` | `pose_initialization_requester` | with `gnss_enabled`; `automatic_pose_initializer` for Autoware before the rename |
 | `launch_localization_error_monitor` | `true` | |
 | `launch_pose_instability_detector` | `false` | |
 | `*_param_path` | the packages' own | |
