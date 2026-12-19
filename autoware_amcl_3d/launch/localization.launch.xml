@@ -15,6 +15,11 @@
   <arg name="system_run_mode" default="online" description="online or logging_simulation: pose_initializer checks the standstill only online"/>
   <arg name="initial_pose" default="[]" description="initial pose (x, y, z, quat_x, quat_y, quat_z, quat_w), empty: from GNSS or the API"/>
   <arg name="gnss_enabled" default="true" description="initialize automatically from GNSS (automatic_pose_initializer)"/>
+  <arg
+    name="automatic_pose_initializer"
+    default="pose_initialization_requester"
+    description="the node that asks for the initialization: pose_initialization_requester (newer Autoware) or automatic_pose_initializer (older Autoware)"
+  />
   <arg name="input_pointcloud" default="/sensing/lidar/concatenated/pointcloud"/>
   <arg name="input_twist" default="/sensing/vehicle_velocity_converter/twist_with_covariance"/>
   <arg name="input_imu" default="/sensing/imu/imu_data"/>
@@ -62,7 +67,10 @@
         <arg name="stop_check_enabled" value="$(var stop_check_enabled)"/>
         <arg name="sub_gnss_pose_cov" value="$(var sub_gnss_pose_cov)"/>
       </include>
-      <group if="$(var gnss_enabled)">
+      <group if="$(eval &quot;'$(var gnss_enabled)'=='true' and '$(var automatic_pose_initializer)'=='pose_initialization_requester'&quot;)">
+        <include file="$(find-pkg-share autoware_pose_initialization_requester)/launch/pose_initialization_requester.launch.xml"/>
+      </group>
+      <group if="$(eval &quot;'$(var gnss_enabled)'=='true' and '$(var automatic_pose_initializer)'=='automatic_pose_initializer'&quot;)">
         <include file="$(find-pkg-share autoware_automatic_pose_initializer)/launch/automatic_pose_initializer.launch.xml"/>
       </group>
     </group>
