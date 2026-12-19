@@ -46,3 +46,9 @@
         # exp(-max_distance^2 / (2 sigma^2)) (0.0022 here) to ever fire; relocalization does not
         # depend on it.
         max_distance: 0.7  # [m]
+    scan_filter:
+      # As Autoware's localization input (3 m voxels): on a car's concatenated cloud (~200 000
+      # points) 0.5 m voxels left the sampled points on the road near the vehicle (Odaiba outside
+      # the tunnel 0.076 -> 0.065 m RMSE, height 0.073 -> 0.034 m, the update 9 -> 6 ms); on scans
+      # already reduced by Autoware the same. See docs/evaluation.md#scan-points-voxels-and-sampling.
+      voxel_size: 3.0  # [m]

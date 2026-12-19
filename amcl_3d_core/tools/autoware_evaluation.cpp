@@ -113,7 +113,7 @@ struct Config
   size_t particles = 500;
   size_t sample = 200;
   size_t effective = 10;
-  double voxel = 0.5;  // [m] scan filter
+  double voxel = 3.0;  // [m] scan filter
   double sigma = 0.2;
   double max_distance = 0.7;       // the vehicle preset
   std::string likelihood = "ndt";  // field|ndt, the vehicle preset's
