@@ -275,11 +275,83 @@ TileMapStatistics writeTileMap(
   const TileMapParams & params, const std::unordered_map<int, Pose> * poses,
   const std::function<bool(const Eigen::Vector3d &)> & keep)
 {
+  Eigen::Vector3d origin;
+  const std::vector<SubmapInfo> submaps = readSubmaps(submap_directory, &origin);
+  std::vector<Pose> at;
+  for (const auto & submap : submaps) {
+    at.push_back(submap.origin);
+    if (poses != nullptr) {
+      const auto found = poses->find(submap.id);
+      if (found != poses->end()) {
+        at.back() = found->second;
+      }
+    }
+  }
+  std::function<bool(size_t, const Eigen::Vector3d &)> keep_point;
+  if (keep) {
+    keep_point = [&keep](size_t, const Eigen::Vector3d & p) { return keep(p); };
+  }
+  return writeTileMap(
+    {{submap_directory, submaps}}, at, origin, output_directory, params, nullptr, keep_point);
+}
+
+namespace
+{
+TileIndex tileOf(const Eigen::Vector3d & absolute, double tile_size)
+{
+  return {
+    static_cast<int64_t>(std::floor(absolute.x() / tile_size)),
+    static_cast<int64_t>(std::floor(absolute.y() / tile_size))};
+}
+
+std::string tileName(const TileIndex & tile, const TileMapParams & params)
+{
+  return params.prefix + "_" +
+         std::to_string(static_cast<int64_t>(std::llround(tile.first * params.tile_size))) + "_" +
+         std::to_string(static_cast<int64_t>(std::llround(tile.second * params.tile_size))) +
+         ".pcd";
+}
+
+/// Whether a submap at `pose` may reach a tile: its origin within `reach` of the tile.
+bool reaches(
+  const Pose & pose, const Eigen::Vector3d & origin, const TileIndex & tile, double tile_size,
+  double reach)
+{
+  const Eigen::Vector2d p = (pose.position + origin).head<2>();
+  const Eigen::Vector2d low(tile.first * tile_size, tile.second * tile_size);
+  const Eigen::Vector2d nearest =
+    p.cwiseMax(low).cwiseMin(low + Eigen::Vector2d::Constant(tile_size));
+  return (p - nearest).norm() <= reach;
+}
+}  // namespace
+
+std::set<TileIndex> submapTiles(
+  const std::string & directory, int id, const Pose & pose, const Eigen::Vector3d & origin,
+  double tile_size)
+{
+  std::set<TileIndex> tiles;
+  for (const auto & p : readSubmapPoints(directory, id)) {
+    tiles.insert(tileOf(pose.position + pose.orientation * p.cast<double>() + origin, tile_size));
+  }
+  return tiles;
+}
+
+TileMapStatistics writeTileMap(
+  const std::vector<SubmapDirectory> & sessions, const std::vector<Pose> & poses,
+  const Eigen::Vector3d & origin, const std::string & output_directory,
+  const TileMapParams & params, const std::set<TileIndex> * tiles,
+  const std::function<bool(size_t, const Eigen::Vector3d &)> & keep)
+{
   if (!(params.tile_size > 0.0) || !(params.voxel_size > 0.0)) {
     throw std::invalid_argument("writeTileMap: tile_size and voxel_size must be positive");
   }
-  Eigen::Vector3d origin;
-  const std::vector<SubmapInfo> submaps = readSubmaps(submap_directory, &origin);
+  size_t submap_num = 0;
+  for (const auto & session : sessions) {
+    submap_num += session.submaps.size();
+  }
+  if (poses.size() != submap_num) {
+    throw std::invalid_argument("writeTileMap: a pose per submap expected");
+  }
   const std::string tile_directory = output_directory + "/pointcloud_map.pcd";
   const std::string scratch = output_directory + "/.tiles";
   fs::create_directories(tile_directory);
@@ -287,58 +359,67 @@ TileMapStatistics writeTileMap(
 
   // pass 1: the points of every submap, in the map frame, into a file per tile (absolute tile
   // index, so that the tiles align with the map coordinates as Autoware's)
-  using TileKey = std::pair<int64_t, int64_t>;
-  std::map<TileKey, std::vector<float>> buffers;
+  std::map<TileIndex, std::vector<float>> buffers;
+  if (tiles != nullptr) {
+    for (const auto & tile : *tiles) {
+      buffers[tile];  // written (or removed) even if no point falls in it
+    }
+  }
   size_t buffered = 0;
+  auto scratchPath = [&](const TileIndex & tile) {
+    return scratch + "/" + std::to_string(tile.first) + "_" + std::to_string(tile.second) + ".bin";
+  };
   auto flush = [&]() {
     for (auto & [tile, values] : buffers) {
       if (!values.empty()) {
-        writeFloats(
-          scratch + "/" + std::to_string(tile.first) + "_" + std::to_string(tile.second) + ".bin",
-          values, true);
+        writeFloats(scratchPath(tile), values, true);
         std::vector<float>().swap(values);  // release: a map has many tiles
       }
     }
     buffered = 0;
   };
-  for (const auto & submap : submaps) {
-    Pose pose = submap.origin;
-    if (poses != nullptr) {
-      const auto found = poses->find(submap.id);
-      if (found != poses->end()) {
-        pose = found->second;
-      }
-    }
-    for (const auto & p : readSubmapPoints(submap_directory, submap.id)) {
-      const Eigen::Vector3d q = pose.position + pose.orientation * p.cast<double>();
-      if (keep && !keep(q)) {
+  size_t index = 0;
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    const auto & session = sessions[s];
+    for (const auto & submap : session.submaps) {
+      const Pose & pose = poses[index++];
+      if (tiles != nullptr && std::none_of(tiles->begin(), tiles->end(), [&](const auto & tile) {
+            return reaches(pose, origin, tile, params.tile_size, params.submap_reach);
+          })) {
         continue;
       }
-      const Eigen::Vector3d absolute = q + origin;
-      const TileKey tile{
-        static_cast<int64_t>(std::floor(absolute.x() / params.tile_size)),
-        static_cast<int64_t>(std::floor(absolute.y() / params.tile_size))};
-      auto & values = buffers[tile];
-      values.push_back(static_cast<float>(q.x()));
-      values.push_back(static_cast<float>(q.y()));
-      values.push_back(static_cast<float>(q.z()));
-      buffered += 3;
-    }
-    if (buffered > (size_t{64} << 20) / sizeof(float)) {
-      flush();
+      for (const auto & p : readSubmapPoints(session.path, submap.id)) {
+        const Eigen::Vector3d q = pose.position + pose.orientation * p.cast<double>();
+        if (keep && !keep(s, q)) {
+          continue;
+        }
+        const TileIndex tile = tileOf(q + origin, params.tile_size);
+        if (tiles != nullptr && tiles->count(tile) == 0) {
+          continue;
+        }
+        auto & values = buffers[tile];
+        values.push_back(static_cast<float>(q.x()));
+        values.push_back(static_cast<float>(q.y()));
+        values.push_back(static_cast<float>(q.z()));
+        buffered += 3;
+      }
+      if (buffered > (size_t{64} << 20) / sizeof(float)) {
+        flush();
+      }
     }
   }
   flush();
 
   // pass 2: each tile: centroids of its voxels, absolute coordinates, binary PCD
   TileMapStatistics statistics;
-  std::ostringstream metadata;
-  metadata << "x_resolution: " << params.tile_size << "\ny_resolution: " << params.tile_size
-           << '\n';
   for (const auto & [tile, unused] : buffers) {
     static_cast<void>(unused);
-    const std::string path =
-      scratch + "/" + std::to_string(tile.first) + "_" + std::to_string(tile.second) + ".bin";
+    const std::string path = scratchPath(tile);
+    const std::string pcd = tile_directory + "/" + tileName(tile, params);
+    if (!fs::exists(path)) {
+      fs::remove(pcd);  // a tile to rewrite that no point falls in any more
+      continue;
+    }
     const std::vector<float> values = readFloats(path);
     std::unordered_map<Eigen::Vector3i, VoxelSum, VoxelKeyHash> cells;
     for (size_t i = 0; i + 2 < values.size(); i += 3) {
@@ -361,17 +442,32 @@ TileMapStatistics writeTileMap(
       const auto & cell = cells[key];
       points.push_back(cell.sum / static_cast<double>(cell.count) + origin);
     }
-    const auto x = static_cast<int64_t>(std::llround(tile.first * params.tile_size));
-    const auto y = static_cast<int64_t>(std::llround(tile.second * params.tile_size));
-    const std::string name =
-      params.prefix + "_" + std::to_string(x) + "_" + std::to_string(y) + ".pcd";
-    writePcd(tile_directory + "/" + name, points);
-    metadata << name << ": [" << x << ", " << y << "]\n";
+    writePcd(pcd, points);
     fs::remove(path);
     ++statistics.tile_num;
     statistics.point_num += keys.size();
   }
   fs::remove_all(scratch);
+
+  // the metadata: every tile of the directory
+  std::map<TileIndex, std::string> listed;
+  for (const auto & entry : fs::directory_iterator(tile_directory)) {
+    const std::string name = entry.path().filename().string();
+    long long x = 0;
+    long long y = 0;
+    char rest = 0;
+    if (
+      name.rfind(params.prefix + "_", 0) == 0 &&
+      std::sscanf(name.c_str() + params.prefix.size() + 1, "%lld_%lld.pc%c", &x, &y, &rest) == 3) {
+      listed[{x, y}] = name;
+    }
+  }
+  std::ostringstream metadata;
+  metadata << "x_resolution: " << params.tile_size << "\ny_resolution: " << params.tile_size
+           << '\n';
+  for (const auto & [corner, name] : listed) {
+    metadata << name << ": [" << corner.first << ", " << corner.second << "]\n";
+  }
   std::ofstream file(output_directory + "/pointcloud_map_metadata.yaml");
   file << metadata.str();
   if (!file) {

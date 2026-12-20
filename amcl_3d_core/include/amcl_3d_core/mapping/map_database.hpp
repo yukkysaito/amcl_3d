@@ -1,0 +1,156 @@
+// A map built from many drives (sessions) and kept up to date as drives are added: the sessions'
+// submaps, the loops among them and the optimized poses on disk, so that adding a drive aligns
+// and optimizes it with the others without redoing what was done for them.
+#pragma once
+
+#include <Eigen/Core>
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "amcl_3d_core/mapping/loop_closure.hpp"
+#include "amcl_3d_core/mapping/map_change.hpp"
+#include "amcl_3d_core/mapping/submap_optimization.hpp"
+#include "amcl_3d_core/mapping/submap_store.hpp"
+#include "amcl_3d_core/types.hpp"
+
+namespace amcl_3d
+{
+namespace mapping
+{
+/// Layout of a map database directory:
+///   map_origin.csv               the map frame's origin (the first session's)
+///   sessions.csv                 name, submap directory (a row per session, in the order added)
+///   sessions/<name>/gnss.csv     stamp [ns], x, y, z, covariance (9 values); map frame
+///   sessions/<name>/gravity.csv  submap (index in the session), up x, y, z, samples
+///   sessions/<name>/removed.csv  submap (index over the sessions), x, y, z: the centres of the
+///                                voxels the session's scans saw through, in that submap's frame
+///   loops.csv                    from, to (submap indices over the sessions, those of the first
+///                                session, then of the second, ...), x, y, z, qx, qy, qz, qw,
+///                                information (36 values), score, inlier ratio
+///   poses.csv                    the optimized origin of each submap: x, y, z, qx, qy, qz, qw
+///   state.csv                    the GNSS offset x, y, z and the accelerometer's alignment qx,
+///                                qy, qz, qw, as last estimated with all the sessions
+///   keyframes.csv                session, stamp [ns], submap id, x, y, z, qx, qy, qz, qw: the
+///                                keyframes moved with their submaps
+///   map/                         the tile map (writeTileMap) and map/poses.csv, the poses of the
+///                                submaps it was written at
+/// The submap directories (autoware_mapping's) stay where they are.
+///
+/// The map is the points of all the sessions, less what a session's scans saw through
+/// (MapChangeDetector, as for moving objects: hit by few of the scans that saw it): a point of a
+/// session is left out where that session or a later one saw through. So what moved through a
+/// drive and what went away since are left out, and what a later drive saw there again is kept.
+class MapDatabase
+{
+public:
+  struct Params
+  {
+    SubmapOptimizationParams optimization;
+    LoopDetector::Params loops;
+    TileMapParams map;
+    /// Loop detection (the added session's submaps against all earlier ones) and optimization,
+    /// repeated while the loops found change, at most this many times.
+    int rounds = 3;
+    /// [m] Adding a session optimizes its submaps and those within this distance of them; the
+    /// others, the GNSS offset and the accelerometer's alignment are held (optimizeAll() frees
+    /// them). 0: all, each time.
+    double local_radius = 500.0;
+    /// A submap moved this much since the map was written has its tiles rewritten.
+    double moved_translation = 0.02;  // [m]
+    double moved_rotation = 2e-4;     // [rad]
+    /// What a session's scans see through, region by region (detectByRegion).
+    MapChangeDetector::Params changes;
+    double region = 500.0;  // [m]
+    Params()
+    {
+      loops.max_candidates = 3;
+      changes.voxel_size = 0.25;
+      changes.max_removed_occupancy = 0.2;
+    }
+  };
+
+  /// A drive to add: its submap directory and its measurements, positions in that directory's
+  /// frame (relative to its map_origin.csv).
+  struct SessionInput
+  {
+    std::string name;  // unique in the database
+    std::string directory;
+    std::vector<GnssMeasurement> gnss;
+    std::vector<SubmapGravity> gravity;
+    /// The scan of each keyframe (keyframes.csv's order), body frame, and the rays' origin in the
+    /// body frame (the LiDARs'), for what the session sees through. Without: nothing is left out.
+    std::function<std::vector<Eigen::Vector3d>(size_t keyframe)> scans;
+    Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
+  };
+
+  struct AddStatistics
+  {
+    size_t submap_num = 0;   // of the session
+    size_t loop_num = 0;     // found for the session
+    size_t cross_loops = 0;  // of them, to other sessions
+    size_t free_num = 0;     // submaps optimized (the session's and those within local_radius)
+    SubmapOptimizationResult optimization;  // of all the sessions, the last round
+    double loop_seconds = 0.0;
+    double optimization_seconds = 0.0;
+    size_t removed_voxels = 0;  // that the session's scans saw through
+    double change_seconds = 0.0;
+  };
+
+  struct MapStatistics
+  {
+    size_t moved_submaps = 0;  // new or moved since the map was written
+    TileMapStatistics tiles;   // rewritten
+    double seconds = 0.0;
+  };
+
+  /// Opens the database in `directory`, created if absent. Throws std::runtime_error.
+  MapDatabase(const std::string & directory, const Params & params);
+
+  /// Adds a session: finds its loops to the earlier submaps (its own and the other sessions'),
+  /// optimizes the submaps within local_radius of it from their last poses and saves the result.
+  /// Throws std::invalid_argument for a name already used, std::runtime_error.
+  AddStatistics add(const SessionInput & input);
+  /// Optimizes all the submaps, the GNSS offset and the accelerometer's alignment with the loops
+  /// found so far (e.g. after many sessions were added) and saves the result.
+  SubmapOptimizationResult optimizeAll();
+  /// Rewrites the tiles of the submaps added or moved since the last write (all at the first).
+  MapStatistics writeMap();
+
+  size_t sessionNum() const { return names_.size(); }
+  const std::vector<Pose> & poses() const { return poses_; }
+  const Eigen::Vector3d & origin() const { return origin_; }
+
+private:
+  /// A session's submaps and keyframes from its directory, in the map frame; `shift`: from the
+  /// directory's frame to the map's.
+  Session load(const std::string & directory, Eigen::Vector3d * shift) const;
+  std::vector<SubmapDirectory> directories() const;
+  /// The voxels that the scans of the session just added see through, at the optimized poses.
+  void findRemovals(const SessionInput & input, AddStatistics & statistics);
+  /// The optimization parameters with the shared variables held at their last estimate.
+  SubmapOptimizationParams heldParams() const;
+  void save() const;
+
+  std::string directory_;
+  Params params_;
+  Eigen::Vector3d origin_ = Eigen::Vector3d::Zero();
+  std::vector<std::string> names_;
+  std::vector<std::string> submap_directories_;
+  std::vector<Session> sessions_;
+  std::vector<Loop> loops_;
+  std::vector<Pose> poses_;
+  /// A voxel a session saw through: its centre in the frame of a submap of the session.
+  struct Removal
+  {
+    size_t submap = 0;  // index over the sessions
+    Eigen::Vector3d point = Eigen::Vector3d::Zero();
+  };
+  std::vector<std::vector<Removal>> removals_;  // per session
+  Eigen::Vector3d gnss_bias_ = Eigen::Vector3d::Zero();
+  Eigen::Quaterniond gravity_alignment_ = Eigen::Quaterniond::Identity();
+};
+
+}  // namespace mapping
+}  // namespace amcl_3d

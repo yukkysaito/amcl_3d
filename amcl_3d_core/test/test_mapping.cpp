@@ -16,12 +16,14 @@
 #include "amcl_3d_core/mapping/lidar_odometry.hpp"
 #include "amcl_3d_core/mapping/loop_closure.hpp"
 #include "amcl_3d_core/mapping/map_change.hpp"
+#include "amcl_3d_core/mapping/map_database.hpp"
 #include "amcl_3d_core/mapping/pose_graph.hpp"
 #include "amcl_3d_core/mapping/scan_registration.hpp"
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
 #include "amcl_3d_core/mapping/voxel_moments_map.hpp"
 #include "amcl_3d_core/math.hpp"
+#include "amcl_3d_core/pcd_io.hpp"
 
 using amcl_3d::Pose;
 using amcl_3d::Vector6d;
@@ -657,7 +659,7 @@ void expectLoop(const Vector6d & drift, bool searched)
   poses.back() = amcl_3d::retract(poses.back(), drift);
   mapping::LoopDetector detector(directory, submaps, mapping::LoopDetector::Params{});
   mapping::LoopDetector::Statistics statistics;
-  const auto loops = detector.detect(poses, &statistics);
+  const auto loops = detector.detect(poses, 0, &statistics);
   ASSERT_EQ(loops.size(), 1u);
   EXPECT_EQ(loops[0].from, 0u);
   EXPECT_EQ(loops[0].to, submaps.size() - 1);
@@ -682,6 +684,177 @@ TEST(LoopClosure, SearchesARevisitFarFromTheEstimate)
   Vector6d drift;
   drift << 8.0, 5.0, 0.0, 0.0, 0.0, 0.5;
   expectLoop(drift, true);
+}
+
+// A session held fixed stays where it is; the other moves to its loop.
+TEST(SubmapOptimization, HoldsTheFixedSessions)
+{
+  auto chain = [](double x) {
+    mapping::Session session;
+    for (int i = 0; i < 2; ++i) {
+      mapping::SubmapInfo submap;
+      submap.id = i;
+      submap.origin.position = Eigen::Vector3d(x + 20.0 * i, 0.0, 0.0);
+      session.submaps.push_back(submap);
+    }
+    return session;
+  };
+  const std::vector<mapping::Session> sessions{chain(0.0), chain(3.0)};
+  mapping::Loop loop;  // the second session's first submap 1 m beyond the first's second
+  loop.from = 1;
+  loop.to = 2;
+  loop.relative.position = Eigen::Vector3d(1.0, 0.0, 0.0);
+  loop.information = amcl_3d::Matrix6d::Identity() * 1e4;
+  std::vector<Pose> initial;
+  for (const auto & session : sessions) {
+    for (const auto & submap : session.submaps) {
+      initial.push_back(submap.origin);
+    }
+  }
+  initial[1].position.y() = 0.3;  // held there
+  const std::vector<bool> fixed{true, true, false, false};
+  const auto result = mapping::optimizeSessions(
+    sessions, {loop}, mapping::SubmapOptimizationParams{}, &initial, &fixed);
+  ASSERT_EQ(result.poses.size(), 4u);
+  for (size_t i = 0; i < 2; ++i) {
+    EXPECT_EQ(result.poses[i].position, initial[i].position);
+  }
+  EXPECT_NEAR(result.poses[2].position.x(), 21.0, 0.01);
+  EXPECT_NEAR(result.poses[2].position.y(), 0.3, 0.01);
+  EXPECT_NEAR(result.poses[3].position.x(), 41.0, 0.01);
+}
+
+// Two drives through the boxes added one after the other: the second, started 5 m and 0.2 rad
+// off, is aligned to the first by a loop across the sessions; the database reopens as saved and
+// rewrites no tile that did not change.
+TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database";
+  std::filesystem::remove_all(root);
+  const auto scene = boxes();
+  Pose second;
+  second.position = Eigen::Vector3d(3.0, -2.0, 0.0);
+  second.orientation = Eigen::AngleAxisd(1.2, Eigen::Vector3d::UnitZ());
+  Pose start = second;  // where the second drive's own start put it
+  start.position += Eigen::Vector3d(4.0, 3.0, 0.0);
+  start.orientation = Eigen::AngleAxisd(0.2, Eigen::Vector3d::UnitZ()) * second.orientation;
+  auto writeSession = [&](const std::string & name, const Pose & truth, const Pose & estimate) {
+    const std::string directory = (root / name).string();
+    mapping::SubmapWriter writer({}, directory, Eigen::Vector3d::Zero());
+    writer.add(0, estimate, scanAt(scene, truth));
+    writer.finish();
+    return directory;
+  };
+  const std::string first_directory = writeSession("first", Pose(), Pose());
+  const std::string second_directory = writeSession("second", second, start);
+
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  {
+    mapping::MapDatabase database(directory, params);
+    database.add({"first", first_directory, {}, {}});
+    const auto added = database.add({"second", second_directory, {}, {}});
+    EXPECT_EQ(added.loop_num, 1u);
+    EXPECT_EQ(added.cross_loops, 1u);
+    EXPECT_THROW(database.add({"second", second_directory, {}, {}}), std::invalid_argument);
+    ASSERT_EQ(database.poses().size(), 2u);
+    const Pose relative =
+      amcl_3d::compose(amcl_3d::inverse(database.poses()[0]), database.poses()[1]);
+    EXPECT_LT((relative.position - second.position).norm(), 0.05);
+    EXPECT_LT(relative.orientation.angularDistance(second.orientation), 0.005);
+    EXPECT_GT(database.writeMap().tiles.tile_num, 0u);
+  }
+  mapping::MapDatabase reopened(directory, params);
+  EXPECT_EQ(reopened.sessionNum(), 2u);
+  ASSERT_EQ(reopened.poses().size(), 2u);
+  const auto map = reopened.writeMap();
+  EXPECT_EQ(map.moved_submaps, 0u);
+  EXPECT_EQ(map.tiles.tile_num, 0u);
+  std::filesystem::remove_all(root);
+}
+
+// A box of the first drive that the second sees through is left out of the map; a box that only
+// the second drive saw (the first saw through where it stands later) is kept: the latest wins.
+TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_changes";
+  std::filesystem::remove_all(root);
+  auto box = [](double cx, double cy) {
+    std::vector<Eigen::Vector3d> points;
+    for (double z = 0.0; z <= 3.0; z += 0.1) {
+      for (double t = -1.0; t <= 1.0; t += 0.1) {
+        points.emplace_back(cx + t, cy - 1.0, z);
+        points.emplace_back(cx + t, cy + 1.0, z);
+        points.emplace_back(cx - 1.0, cy + t, z);
+        points.emplace_back(cx + 1.0, cy + t, z);
+      }
+    }
+    return points;
+  };
+  std::vector<Eigen::Vector3d> scene;  // ground and walls behind the boxes
+  for (double x = -40.0; x <= 40.0; x += 0.25) {
+    for (double y = -30.0; y <= 30.0; y += 0.25) {
+      scene.emplace_back(x, y, 0.0);
+    }
+    for (double z = 0.0; z <= 6.0; z += 0.25) {
+      scene.emplace_back(x, 30.0, z);
+      scene.emplace_back(x, -30.0, z);
+    }
+  }
+  const auto gone = box(0.0, 15.0);   // in the first drive only
+  const auto come = box(0.0, -15.0);  // in the second drive only
+  auto withBox = [&](const std::vector<Eigen::Vector3d> & b) {
+    auto points = scene;
+    points.insert(points.end(), b.begin(), b.end());
+    return points;
+  };
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase database(directory, params);
+  for (const auto & [name, points] :
+       {std::make_pair(std::string("first"), withBox(gone)),
+        std::make_pair(std::string("second"), withBox(come))}) {
+    const std::string submaps = (root / name).string();
+    std::vector<Pose> poses;
+    {
+      mapping::SubmapWriter writer({}, submaps, Eigen::Vector3d::Zero());
+      for (int i = 0; i < 9; ++i) {
+        Pose pose;
+        pose.position = Eigen::Vector3d(-12.0 + 3.0 * i, 0.0, 2.0);
+        poses.push_back(pose);
+        writer.add(i, pose, scanAt(points, pose));
+      }
+      writer.finish();
+    }
+    mapping::MapDatabase::SessionInput input{name, submaps, {}, {}};
+    input.scans = [&](size_t i) {
+      std::vector<Eigen::Vector3d> scan;
+      for (const auto & p : scanAt(points, poses.at(i))) {
+        scan.emplace_back(p.x, p.y, p.z);
+      }
+      return scan;
+    };
+    input.sensor = Eigen::Vector3d::Zero();
+    database.add(input);
+  }
+  database.writeMap();
+  size_t gone_points = 0, come_points = 0, total = 0;
+  for (const auto & entry :
+       std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
+    for (const auto & p : amcl_3d::readPcd(entry.path().string())) {
+      ++total;
+      if (p.z() > 0.5 && std::abs(p.x()) < 1.2) {
+        gone_points += std::abs(p.y() - 15.0) < 1.2 ? 1 : 0;
+        come_points += std::abs(p.y() + 15.0) < 1.2 ? 1 : 0;
+      }
+    }
+  }
+  EXPECT_GT(total, 10000u);
+  EXPECT_LT(gone_points, 20u);  // of about 200 (0.2 m voxels) before
+  EXPECT_GT(come_points, 150u);
+  std::filesystem::remove_all(root);
 }
 
 namespace

@@ -43,8 +43,6 @@
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
 #include "amcl_3d_core/math.hpp"
-#include "amcl_3d_core/scan_deskew.hpp"
-#include "amcl_3d_core/twist_history.hpp"
 #include "autoware_dataset.hpp"
 #include "trajectory_metrics.hpp"
 
@@ -176,14 +174,8 @@ public:
   KeyframeRays(
     const autoware_dataset::Dataset & dataset, const std::vector<mapping::Keyframe> & keyframes,
     const Eigen::Vector3d & sensor, const std::string & scans)
-  : dataset_(dataset), keyframes_(keyframes), sensor_(sensor), scans_(scans)
+  : keyframes_(keyframes), sensor_(sensor), scans_(dataset, scans == "raw")
   {
-    if (scans == "raw" && dataset.raw_sweeps.empty()) {
-      throw std::runtime_error("no decoded LiDAR sweeps (raw_lidar/) in " + dataset.directory);
-    }
-    for (const auto & [stamp, twist] : dataset.twists) {
-      twists_.insert(amcl_3d::Time{stamp}, twist);
-    }
   }
 
   size_t size() const { return keyframes_.size(); }
@@ -200,15 +192,7 @@ public:
   mapping::ScanRays operator()(size_t i) const
   {
     const Pose & pose = keyframes_[i].pose;
-    const int64_t stamp = keyframes_[i].stamp;
-    amcl_3d::PointCloud points;
-    if (scans_ == "autoware") {
-      points = autoware_dataset::loadScan(dataset_, stamp);
-    } else {
-      const auto raw = autoware_dataset::loadRawScan(dataset_, stamp);
-      points = amcl_3d::deskewScan(
-        raw.points, raw.times, amcl_3d::Time{stamp}, twists_, Eigen::Vector3d::Zero());
-    }
+    const amcl_3d::PointCloud points = scans_(keyframes_[i].stamp);
     mapping::ScanRays rays;
     rays.origin = pose.position + pose.orientation * sensor_;
     rays.points.reserve(points.size());
@@ -219,11 +203,9 @@ public:
   }
 
 private:
-  const autoware_dataset::Dataset & dataset_;
   const std::vector<mapping::Keyframe> & keyframes_;
   Eigen::Vector3d sensor_;
-  std::string scans_;
-  amcl_3d::TwistHistory twists_;
+  autoware_dataset::ScanReader scans_;
 };
 
 double secondsSince(const std::chrono::steady_clock::time_point & start)

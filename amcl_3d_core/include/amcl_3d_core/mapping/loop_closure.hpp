@@ -32,7 +32,9 @@ struct Loop
 
 /// Finds loops among submaps at their current poses: for each submap, the nearest earlier one
 /// within candidate_distance that lies at least min_path_gap back along the path (nearer ones
-/// the odometry relates already). The points of the later one (source_voxel_size centroids) are
+/// the odometry relates already). With the submaps of several sessions (drives) indexed one after
+/// another, the nearest of each earlier session (any distance along the paths) and of its own,
+/// the nearest max_candidates of them. The points of the later one (source_voxel_size centroids) are
 /// aligned to the distributions of the earlier one by SubmapAligner, from their current relative
 /// pose, in the earlier one's frame levelled by its roll and pitch. Robust factors (graduated
 /// non-convexity) in the pose graph reject the false loops that pass. A loop verified before,
@@ -46,6 +48,7 @@ public:
     double min_path_gap = 100.0;       // [m] along the path
     double source_voxel_size = 0.5;    // [m]
     size_t cache_size = 256;           // submaps kept prepared (least recently used dropped)
+    size_t max_candidates = 1;         // per submap, of different sessions
     VoxelMomentsMap::Params target_map;
     SubmapAligner::Params alignment;
   };
@@ -62,13 +65,17 @@ public:
   /// invalid parameters.
   LoopDetector(
     const std::string & directory, const std::vector<SubmapInfo> & submaps, const Params & params);
+  /// The submaps of several sessions, those of the first, then of the second, ...
+  LoopDetector(const std::vector<SubmapDirectory> & sessions, const Params & params);
   ~LoopDetector();
   LoopDetector(const LoopDetector &) = delete;
   LoopDetector & operator=(const LoopDetector &) = delete;
 
-  /// The loops at `poses` (of the submaps' origins, in their order). Throws std::runtime_error if
-  /// a submap cannot be read.
-  std::vector<Loop> detect(const std::vector<Pose> & poses, Statistics * statistics = nullptr);
+  /// The loops at `poses` (of the submaps' origins, in their order) of the submaps from `first`
+  /// on to earlier ones (`first`: those of a session added to a map). Throws std::runtime_error
+  /// if a submap cannot be read.
+  std::vector<Loop> detect(
+    const std::vector<Pose> & poses, size_t first = 0, Statistics * statistics = nullptr);
 
 private:
   struct Submap
@@ -77,9 +84,14 @@ private:
     AlignmentTarget target;
   };
   std::shared_ptr<const Submap> submap(size_t index);
+  /// Aligns submap `to` to `from`; adds the loop if accepted.
+  void align(
+    size_t from, size_t to, const std::vector<Pose> & poses, Statistics & stats,
+    std::vector<Loop> & loops);
 
-  std::string directory_;
+  std::vector<std::string> directories_;  // of the sessions
   std::vector<SubmapInfo> submaps_;
+  std::vector<size_t> session_;  // of each submap
   Params params_;
   SubmapAligner aligner_;
   std::list<size_t> recent_;  // the cached submaps, most recently used first

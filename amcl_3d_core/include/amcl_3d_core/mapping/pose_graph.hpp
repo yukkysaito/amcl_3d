@@ -80,9 +80,11 @@ public:
   void addGravity(
     size_t node, const Eigen::Vector3d & up, const Eigen::Matrix3d & information,
     bool robust = true);
-  /// The gravity alignment's prior: the identity with a standard deviation per axis of the body
-  /// frame [rad]; an axis of deviation 0 is fixed. By default the alignment is the identity.
-  void setGravityAlignment(const Eigen::Vector3d & sigma);
+  /// The gravity alignment's prior: `mean` with a standard deviation per axis of the body frame
+  /// [rad]; an axis of deviation 0 is fixed. By default the alignment is the identity.
+  void setGravityAlignment(
+    const Eigen::Vector3d & sigma,
+    const Eigen::Quaterniond & mean = Eigen::Quaterniond::Identity());
 
   /// Optimizes from the current estimate. Throws std::invalid_argument for a factor's node out of
   /// range.
