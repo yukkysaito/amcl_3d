@@ -254,6 +254,7 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 | `.` | `Localizer`, `ParticleFilter`, `ParticleSet`, `ScanFilter`, value types, math, random |
 | `map/` | `PointCloudMap` and its implementations, `map_factory`; `src/map/cuda/` holds the CUDA code (also NDT's) |
 | `measurement_model/`, `point_cloud_likelihood/`, `motion_model/`, `resampler/`, `pose_sampler/` | one interface and its implementations each |
+| `mapping/` | the `amcl_3d_mapping` library: offline map building ([docs/mapping.md](docs/mapping.md)) |
 | `tools/` | KITTI and Autoware rosbag evaluations (`kitti_dataset`, `autoware_dataset`, `statistics`) and the likelihood benchmark |
 
 ## Evaluation
@@ -310,6 +311,12 @@ extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
 attitude_reference.py <dataset_dir> trajectory.csv
 reference_check.py <dataset_dir> <map_dir> --trajectory trajectory.csv
 ```
+
+## Mapping
+
+Offline map building, in progress: LiDAR odometry aided by the wheel speed and IMU, submaps on
+disk and an Autoware divided point cloud map (`autoware_mapping`); GNSS, loop closure and map
+updates follow. See [docs/mapping.md](docs/mapping.md).
 
 ## Limitations
 

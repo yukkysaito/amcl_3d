@@ -246,10 +246,11 @@ Odometry toOdometry(const std::string & name)
   throw std::invalid_argument("odometry must be gyro_odometer, wheel_imu or wheel: " + name);
 }
 
-Dataset load(const std::string & directory, Odometry odometry)
+Dataset load(const std::string & directory, Odometry odometry, const std::string & scans)
 {
   Dataset dataset;
   dataset.directory = directory;
+  dataset.scan_directory = scans;
   const std::vector<Row> ground_truth = loadRows(directory, "gt");
   if (ground_truth.empty()) {
     throw std::runtime_error("no ground truth (gt_*.csv) in " + directory);
@@ -263,12 +264,12 @@ Dataset load(const std::string & directory, Odometry odometry)
   for (const auto & row : loadRows(directory, "ndt")) {
     dataset.ndt.add(row.stamp, toPose(row.values, dataset.origin));
   }
-  for (const auto & name : listDirectory(directory + "/scans")) {
+  for (const auto & name : listDirectory(directory + "/" + scans)) {
     dataset.scan_stamps.push_back(std::stoll(name.substr(0, name.find('.'))));
   }
   std::sort(dataset.scan_stamps.begin(), dataset.scan_stamps.end());
   if (dataset.scan_stamps.empty()) {
-    throw std::runtime_error("no scans in " + directory + "/scans");
+    throw std::runtime_error("no scans in " + directory + "/" + scans);
   }
   dataset.twists = loadTwists(directory, odometry);
   for (const auto & row : loadRows(directory, "gnss")) {
@@ -326,7 +327,8 @@ RawScan loadRawScan(const Dataset & dataset, int64_t stamp)
 
 amcl_3d::PointCloud loadScan(const Dataset & dataset, int64_t stamp)
 {
-  const std::string path = dataset.directory + "/scans/" + std::to_string(stamp) + ".bin";
+  const std::string path =
+    dataset.directory + "/" + dataset.scan_directory + "/" + std::to_string(stamp) + ".bin";
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in) {
     throw std::runtime_error("cannot read " + path);
