@@ -315,8 +315,9 @@ reference_check.py <dataset_dir> <map_dir> --trajectory trajectory.csv
 ## Mapping
 
 Offline map building, in progress: LiDAR odometry aided by the wheel speed and IMU, submaps on
-disk and an Autoware divided point cloud map (`autoware_mapping`); GNSS, loop closure and map
-updates follow. See [docs/mapping.md](docs/mapping.md).
+disk and an Autoware divided point cloud map (`autoware_mapping`), a pose graph of the submaps
+with GNSS (`autoware_map_optimization`); loop closure and map updates follow. See
+[docs/mapping.md](docs/mapping.md).
 
 ## Limitations
 

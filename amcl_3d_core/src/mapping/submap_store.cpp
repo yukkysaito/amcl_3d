@@ -242,6 +242,31 @@ std::vector<SubmapInfo> readSubmaps(const std::string & directory, Eigen::Vector
   return submaps;
 }
 
+std::vector<Keyframe> readKeyframes(const std::string & directory)
+{
+  std::ifstream file(directory + "/keyframes.csv");
+  if (!file) {
+    throw std::runtime_error("cannot read " + directory + "/keyframes.csv");
+  }
+  std::vector<Keyframe> keyframes;
+  std::string line;
+  while (std::getline(file, line)) {
+    const auto v = splitRow(line);
+    if (v.size() != 9) {
+      throw std::runtime_error("malformed row in " + directory + "/keyframes.csv: " + line);
+    }
+    Keyframe k;
+    k.stamp = std::stoll(v[0]);
+    k.submap = std::stoi(v[1]);
+    k.pose.position = Eigen::Vector3d(std::stod(v[2]), std::stod(v[3]), std::stod(v[4]));
+    k.pose.orientation =
+      Eigen::Quaterniond(std::stod(v[8]), std::stod(v[5]), std::stod(v[6]), std::stod(v[7]))
+        .normalized();
+    keyframes.push_back(k);
+  }
+  return keyframes;
+}
+
 std::vector<Eigen::Vector3f> readSubmapPoints(const std::string & directory, int id)
 {
   const std::vector<float> values = readFloats(submapPath(directory, id));

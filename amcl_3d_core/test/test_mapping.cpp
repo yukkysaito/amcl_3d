@@ -12,7 +12,9 @@
 
 #include "amcl_3d_core/map/cuda_distance_field_map.hpp"
 #include "amcl_3d_core/mapping/lidar_odometry.hpp"
+#include "amcl_3d_core/mapping/pose_graph.hpp"
 #include "amcl_3d_core/mapping/scan_registration.hpp"
+#include "amcl_3d_core/mapping/submap_optimization.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
 #include "amcl_3d_core/mapping/voxel_moments_map.hpp"
 #include "amcl_3d_core/math.hpp"
@@ -282,4 +284,194 @@ TEST(SubmapStore, WritesTheTileMap)
   std::string text((std::istreambuf_iterator<char>(metadata)), std::istreambuf_iterator<char>());
   EXPECT_NE(text.find("amcl_3d_80000_40000.pcd: [80000, 40000]"), std::string::npos);
   std::filesystem::remove_all(directory);
+}
+
+namespace
+{
+/// Poses along a curve climbing a slope, 20 m apart, turning and rolling.
+std::vector<Pose> curve(size_t n)
+{
+  std::vector<Pose> poses;
+  for (size_t i = 0; i < n; ++i) {
+    const double a = 0.05 * static_cast<double>(i);
+    Pose p;
+    p.position = Eigen::Vector3d(200.0 * std::sin(a), 200.0 * (1.0 - std::cos(a)), 0.5 * i);
+    p.orientation = Eigen::AngleAxisd(a, Eigen::Vector3d::UnitZ()) *
+                    Eigen::AngleAxisd(0.02 * std::sin(a), Eigen::Vector3d::UnitX());
+    poses.push_back(p);
+  }
+  return poses;
+}
+
+Pose relative(const Pose & from, const Pose & to)
+{
+  return amcl_3d::retract(Pose{}, amcl_3d::localDifference(to, from));
+}
+
+amcl_3d::Matrix6d information(double translation_sigma, double rotation_sigma)
+{
+  Vector6d d;
+  d << Eigen::Vector3d::Constant(1.0 / (translation_sigma * translation_sigma)),
+    Eigen::Vector3d::Constant(1.0 / (rotation_sigma * rotation_sigma));
+  return d.asDiagonal();
+}
+
+/// The poses perturbed by a drift: each relative pose off by `step`.
+std::vector<Pose> drifted(const std::vector<Pose> & truth, const Vector6d & step)
+{
+  std::vector<Pose> poses{truth.front()};
+  for (size_t i = 1; i < truth.size(); ++i) {
+    poses.push_back(
+      amcl_3d::compose(poses.back(), amcl_3d::retract(relative(truth[i - 1], truth[i]), step)));
+  }
+  return poses;
+}
+
+double largestError(const mapping::PoseGraph & graph, const std::vector<Pose> & truth)
+{
+  double error = 0.0;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    error = std::max(error, (graph.pose(i).position - truth[i].position).norm());
+    error = std::max(error, truth[i].orientation.angularDistance(graph.pose(i).orientation));
+  }
+  return error;
+}
+}  // namespace
+
+// Exact relative poses from a drifted start: the optimum is the truth, reached in a few
+// iterations if the Jacobians are right.
+TEST(PoseGraph, RecoversAChainFromItsRelativePoses)
+{
+  const auto truth = curve(40);
+  Vector6d step;
+  step << 0.3, -0.2, 0.1, 0.002, -0.003, 0.004;
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  for (const auto & p : drifted(truth, step)) {
+    graph.addNode(p);
+  }
+  graph.addPrior(0, truth[0], information(0.01, 0.001));
+  for (size_t i = 1; i < truth.size(); ++i) {
+    graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.1, 0.01));
+  }
+  const auto summary = graph.optimize();
+  EXPECT_LT(largestError(graph, truth), 1e-6);
+  EXPECT_LE(summary.iterations, 8);
+}
+
+// Positions with gross outliers: graduated non-convexity drops them though the start is off by
+// more than the outliers' error.
+TEST(PoseGraph, DropsOutlyingPositions)
+{
+  const auto truth = curve(60);
+  Vector6d step;
+  step << 0.2, 0.0, 0.0, 0.0, 0.0, 0.004;
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  for (const auto & p : drifted(truth, step)) {
+    graph.addNode(p);
+  }
+  for (size_t i = 1; i < truth.size(); ++i) {
+    graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.05, 0.001));
+  }
+  std::mt19937 random(3);
+  std::normal_distribution<double> noise(0.0, 0.5);
+  std::vector<bool> outlier;
+  const Eigen::Vector3d offset(0.0, 1.0, 1.5);  // the antenna, in the node frame
+  for (size_t i = 0; i < truth.size(); ++i) {
+    Eigen::Vector3d measured = truth[i].position + truth[i].orientation * offset +
+                               Eigen::Vector3d(noise(random), noise(random), noise(random));
+    outlier.push_back(i % 5 == 2);
+    if (outlier.back()) {
+      measured += Eigen::Vector3d(20.0, -15.0, 5.0);
+    }
+    graph.addPosition(i, offset, measured, Eigen::Matrix3d::Identity() * 4.0);
+  }
+  const auto summary = graph.optimize();
+  // every outlier dropped; of the inliers (chi-square, 3 dof) about 3 % beyond the threshold
+  const auto inliers = graph.positionInliers();
+  for (size_t i = 0; i < truth.size(); ++i) {
+    if (outlier[i]) {
+      EXPECT_FALSE(inliers[i]) << i;
+    }
+  }
+  EXPECT_GE(summary.robust_inliers, 45u);
+  for (size_t i = 0; i < truth.size(); ++i) {
+    EXPECT_LT((graph.pose(i).position - truth[i].position).norm(), 0.5) << i;
+  }
+}
+
+TEST(PoseGraph, EstimatesThePositionBias)
+{
+  const auto truth = curve(30);
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  for (const auto & p : truth) {
+    graph.addNode(p);
+  }
+  graph.addPrior(0, truth[0], information(0.01, 0.001));
+  for (size_t i = 1; i < truth.size(); ++i) {
+    graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.05, 0.001));
+  }
+  const Eigen::Vector3d bias(0.7, -0.4, 36.5);
+  for (size_t i = 0; i < truth.size(); ++i) {
+    graph.addPosition(
+      i, Eigen::Vector3d::Zero(), truth[i].position + bias, Eigen::Matrix3d::Identity());
+  }
+  // x fixed (deviation 0), y and z estimated from a prior mean off
+  graph.setPositionBias(Eigen::Vector3d(0.7, 0.0, 30.0), Eigen::Vector3d(0.0, 10.0, 100.0));
+  graph.optimize();
+  EXPECT_EQ(graph.positionBias().x(), 0.7);
+  EXPECT_NEAR(graph.positionBias().y(), -0.4, 0.01);
+  EXPECT_NEAR(graph.positionBias().z(), 36.5, 0.01);
+  EXPECT_LT(largestError(graph, truth), 0.05);
+}
+
+TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
+{
+  const auto truth = curve(30);
+  Vector6d step;
+  // about the drift the odometry model expects (0.6 % and 0.25 mrad per m in tilt, 10 m apart)
+  step << 0.05, 0.02, 0.0, 0.002, -0.002, 0.0008;
+  const auto odometry = drifted(truth, step);
+  std::vector<mapping::SubmapInfo> submaps;
+  std::vector<mapping::Keyframe> keyframes;
+  std::vector<mapping::GnssMeasurement> gnss;
+  const int64_t second = 1000000000;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    mapping::SubmapInfo s;
+    s.id = static_cast<int>(i);
+    s.origin = odometry[i];
+    s.first_stamp = static_cast<int64_t>(i) * 2 * second;
+    s.last_stamp = s.first_stamp + second;
+    submaps.push_back(s);
+    // two keyframes per submap: the origin and 10 m ahead
+    Pose ahead;
+    ahead.position = Eigen::Vector3d(10.0, 0.0, 0.0);
+    keyframes.push_back({s.first_stamp, s.id, odometry[i]});
+    keyframes.push_back({s.last_stamp, s.id, amcl_3d::compose(odometry[i], ahead)});
+    // GNSS between the two, 1.5 s apart: 5 m ahead of the origin
+    ahead.position.x() = 5.0;
+    mapping::GnssMeasurement g;
+    g.stamp = s.first_stamp + second / 2;
+    g.position = amcl_3d::compose(truth[i], ahead).position + Eigen::Vector3d(0.0, 0.0, 36.0);
+    g.covariance = Eigen::Matrix3d::Identity() * 0.01;
+    gnss.push_back(g);
+  }
+  mapping::SubmapOptimizationParams params;
+  params.gnss_interval = 1.5;
+  params.gnss_bias_sigma = Eigen::Vector3d(0.0, 0.0, 100.0);
+  const auto result = mapping::optimizeSubmaps(submaps, keyframes, gnss, params);
+  EXPECT_EQ(result.gnss_num, truth.size());
+  EXPECT_EQ(result.gnss_inliers, truth.size());
+  EXPECT_NEAR(result.gnss_bias.z(), 36.0, 0.05);
+  double drift = 0.0;
+  double error = 0.0;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    drift = std::max(drift, (odometry[i].position - truth[i].position).norm());
+    error = std::max(error, (result.poses[i].position - truth[i].position).norm());
+  }
+  EXPECT_GT(drift, 5.0);
+  EXPECT_LT(error, 0.2);
+  // the keyframes move with their submaps
+  const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
+  EXPECT_LT((moved[0].pose.position - result.poses[0].position).norm(), 1e-9);
+  EXPECT_NEAR((moved[1].pose.position - result.poses[0].position).norm(), 10.0, 1e-9);
 }
