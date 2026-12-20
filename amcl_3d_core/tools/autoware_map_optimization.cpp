@@ -11,6 +11,7 @@
 //   backend=cpu          cpu | cuda (the loops' alignments)
 //   anchor=true          hold the first submap at its pose
 //   moving=false         remove moving objects from the new map (mapping::MapChangeDetector)
+//   region=500           [m] moving runs region by region (mapping::detectByRegion)
 //   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs'), for moving
 //   scans=autoware       autoware | raw: the scans of the rays (raw: the LiDAR sweeps decoded
 //                        from the packets, raw_lidar/, deskewed with the dataset's twists;
@@ -60,6 +61,7 @@ struct Config
   std::string backend = "cpu";
   bool anchor = true;
   bool moving = false;
+  double region = 500.0;
   Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
   std::string scans = "autoware";
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
@@ -102,6 +104,8 @@ Config parseConfig(int argc, char ** argv)
       config.backend = value;
     } else if (key == "anchor") {
       config.anchor = value == "true";
+    } else if (key == "region") {
+      config.region = std::stod(value);
     } else if (key == "moving") {
       config.moving = value == "true";
     } else if (key == "scans") {
@@ -184,6 +188,15 @@ public:
 
   size_t size() const { return keyframes_.size(); }
 
+  std::vector<Eigen::Vector3d> origins() const
+  {
+    std::vector<Eigen::Vector3d> origins;
+    for (const auto & k : keyframes_) {
+      origins.push_back(k.pose.position + k.pose.orientation * sensor_);
+    }
+    return origins;
+  }
+
   mapping::ScanRays operator()(size_t i) const
   {
     const Pose & pose = keyframes_[i].pose;
@@ -218,38 +231,59 @@ double secondsSince(const std::chrono::steady_clock::time_point & start)
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-/// The new map of the submaps at `poses`, without what the rays see through (moving objects).
+/// The new map of the submaps at `poses`; with `rays`, without what they see through (moving
+/// objects), region by region.
 void writeMap(
   const std::string & submap_directory, const std::vector<mapping::SubmapInfo> & submaps,
-  const std::vector<Pose> & poses, const KeyframeRays * rays, const std::string & output)
+  const std::vector<Pose> & poses, const KeyframeRays * rays, double region_size,
+  const std::string & output)
 {
   const auto start = std::chrono::steady_clock::now();
   std::unordered_map<int, Pose> by_id;
   for (size_t i = 0; i < submaps.size(); ++i) {
     by_id[submaps[i].id] = poses[i];
   }
-  std::function<bool(const Eigen::Vector3d &)> keep;
-  std::unique_ptr<mapping::MapChangeDetector> detector;
+  mapping::MapChangeDetector::Params params;
+  params.voxel_size = 0.25;
+  params.max_removed_occupancy = 0.2;
+  const mapping::MapChangeDetector voxels(params);
   std::unordered_set<Eigen::Vector3i, mapping::VoxelKeyHash> removed;
   if (rays != nullptr) {
-    mapping::MapChangeDetector::Params params;
-    params.voxel_size = 0.25;
-    params.max_removed_occupancy = 0.2;
-    detector = std::make_unique<mapping::MapChangeDetector>(params);
-    for (size_t i = 0; i < submaps.size(); ++i) {
+    auto pointsOf = [&](size_t i) {
       std::vector<Eigen::Vector3d> points;
       for (const auto & p : mapping::readSubmapPoints(submap_directory, submaps[i].id)) {
         points.push_back(poses[i].position + poses[i].orientation * p.cast<double>());
       }
-      detector->addMap(points);
+      return points;
+    };
+    std::vector<Eigen::AlignedBox2d> extents(submaps.size());  // of each submap's points
+    for (size_t i = 0; i < submaps.size(); ++i) {
+      for (const auto & p : pointsOf(i)) {
+        extents[i].extend(p.head<2>());
+      }
     }
-    const auto changes = detector->detect(rays->size(), *rays);
+    auto points = [&](const Eigen::AlignedBox2d & box) {
+      std::vector<Eigen::Vector3d> points;
+      for (size_t i = 0; i < submaps.size(); ++i) {
+        if (extents[i].intersects(box)) {
+          for (const auto & p : pointsOf(i)) {
+            if (box.contains(p.head<2>())) {
+              points.push_back(p);
+            }
+          }
+        }
+      }
+      return points;
+    };
+    const auto changes =
+      mapping::detectByRegion(params, region_size, rays->origins(), points, *rays);
     removed.insert(changes.removed.begin(), changes.removed.end());
-    keep = [&](const Eigen::Vector3d & p) { return removed.count(detector->voxelOf(p)) == 0; };
     std::printf("moving: %zu voxels removed, %.1f s\n", removed.size(), secondsSince(start));
   }
-  const auto map =
-    mapping::writeTileMap(submap_directory, output, mapping::TileMapParams{}, &by_id, keep);
+  auto keep = [&](const Eigen::Vector3d & p) { return removed.count(voxels.voxelOf(p)) == 0; };
+  const auto map = mapping::writeTileMap(
+    submap_directory, output, mapping::TileMapParams{}, &by_id,
+    removed.empty() ? std::function<bool(const Eigen::Vector3d &)>() : keep);
   std::printf(
     "map: %zu tiles, %zu points, %.1f s\n", map.tile_num, map.point_num, secondsSince(start));
 }
@@ -355,7 +389,7 @@ int main(int argc, char ** argv)
       if (config.moving) {
         rays = std::make_unique<KeyframeRays>(dataset, moved, config.sensor, config.scans);
       }
-      writeMap(submap_directory, submaps, result.poses, rays.get(), output + "/map");
+      writeMap(submap_directory, submaps, result.poses, rays.get(), config.region, output + "/map");
     }
   } catch (const std::exception & e) {
     std::cerr << "error: " << e.what() << '\n';

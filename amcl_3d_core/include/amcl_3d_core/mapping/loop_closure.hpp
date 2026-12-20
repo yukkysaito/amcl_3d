@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -44,6 +45,7 @@ public:
     double candidate_distance = 30.0;  // [m] horizontally, between the origins
     double min_path_gap = 100.0;       // [m] along the path
     double source_voxel_size = 0.5;    // [m]
+    size_t cache_size = 256;           // submaps kept prepared (least recently used dropped)
     VoxelMomentsMap::Params target_map;
     SubmapAligner::Params alignment;
   };
@@ -74,13 +76,15 @@ private:
     AlignmentSource source;
     AlignmentTarget target;
   };
-  const Submap & submap(size_t index);
+  std::shared_ptr<const Submap> submap(size_t index);
 
   std::string directory_;
   std::vector<SubmapInfo> submaps_;
   Params params_;
   SubmapAligner aligner_;
-  std::unordered_map<size_t, std::unique_ptr<Submap>> cache_;
+  std::list<size_t> recent_;  // the cached submaps, most recently used first
+  std::unordered_map<size_t, std::pair<std::shared_ptr<const Submap>, std::list<size_t>::iterator>>
+    cache_;
   std::map<std::pair<size_t, size_t>, Loop> verified_;  // by (from, to)
 };
 

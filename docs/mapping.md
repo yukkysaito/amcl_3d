@@ -10,7 +10,7 @@ It is built in phases, each evaluated before the next:
 | P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
 | P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | |
-| P5 | removal of moving objects (this document); scale tests (10 km x 10 km) | in progress |
+| P5 | removal of moving objects; scale (10 km x 10 km) | this document |
 
 Odometry drifts (below, mostly in roll and pitch, which turn into height); P1 makes each submap
 locally consistent, and the later phases make the map globally consistent.
@@ -260,17 +260,27 @@ the azimuth made the drift worse in either direction of the sweep.
 
 ### Results (P3)
 
-KITTI 06 (1101 scans, 1.2 km, the road driven out, back on the other side and out again):
+KITTI 06 (1101 scans, 1.2 km, the road driven out, back on the other side and out again), 05
+(2761 scans, 2.2 km) and 00 (4541 scans, 3.7 km, many revisits). ATE both from the same first
+pose, and after the best rigid alignment (Umeyama, as SLAM benchmarks report it):
 
-| keyframes against the ground truth | ATE rmse / max | drift over 100 m | over 400 m |
-|---|---|---|---|
-| odometry | 1.70 / 4.2 m | 0.47 %, 0.13 deg | 0.22 %, 0.08 deg |
-| + loops | 1.21 / 2.5 m | 0.51 %, 0.13 deg | 0.29 %, 0.07 deg |
+| keyframes against the ground truth | ATE rmse / max | ATE aligned | drift over 100 m | over 400 m |
+|---|---|---|---|---|
+| 06 odometry | 1.70 / 4.2 m | 0.41 m | 0.47 %, 0.13 deg | 0.22 %, 0.08 deg |
+| 06 + loops (33, all inliers) | 1.21 / 2.5 m | **0.26 m** | 0.51 %, 0.13 deg | 0.29 %, 0.07 deg |
+| 05 odometry | 4.02 / 8.6 m | 1.68 m | 0.43 %, 0.19 deg | 0.21 %, 0.12 deg |
+| 05 + loops (24, all inliers) | 0.87 / 1.5 m | **0.24 m** | 0.49 %, 0.16 deg | 0.31 %, 0.05 deg |
+| 00 odometry | 9.64 / 18.7 m | 4.97 m | 0.75 %, 0.36 deg | 0.43 %, 0.16 deg |
+| 00 + loops (40, 39 inliers) | 6.06 / 10.8 m | **0.79 m** | 0.81 %, 0.34 deg | 0.56 %, 0.11 deg |
 
 - 33 loops, all inliers, aligned to 0.1 m and 0.1 deg of the ground truth (both directions of
   the road, 6-18 m apart). The search took 18 s in all (0.5 s per candidate in the first round).
-- The remaining error is a heading 0.43 deg off from the start on (y grows with x): the loops
-  make the map consistent with itself but cannot observe the heading of the first stretch.
+- The remaining error from the first pose is the attitude of the first stretch (06: a heading
+  0.43 deg off; 00: a tilt, 4.3 m of height at the far end): the loops make the map consistent
+  with itself but cannot observe it. Aligned, it is gone.
+- 00's one rejected loop matched the road in the opposite direction, rotated 180 deg and 11 m
+  off; graduated non-convexity dropped it. The others are within 0.2-1.8 m and 1 deg of the
+  ground truth's relative poses (KITTI's ground truth itself is off by decimetres at revisits).
 - Odaiba: one revisit (a crossing), found and kept; no false loop. GNSS already bounds the drift
   there.
 
@@ -328,5 +338,30 @@ too, more than with the dense map above: a sparse map's points stand for few hit
 114 s for the removal (1542 keyframes, 20 threads), 0.3 s to write the tiles.
 
 - The removal needs the dense scans (`scans=raw`).
-- The detector holds the whole map's voxels: 0.25 m voxels of 1.3 M points here, too many for a
-  10 km x 10 km map at once; it will run per region with the scale work.
+- It runs region by region (below, Scale), so the memory does not grow with the map.
+
+## Scale (P5)
+
+What grows with the map, and how it is bounded for 10 km x 10 km (500 km of road, 25 000
+submaps):
+
+- **Pose graph**: one sparse factorization, 17 s with 5 000 loops on the synthetic grid (P2's
+  Scale); 100 000 submaps took 174 s and 1 GB.
+- **Odometry and submaps**: the local map is the last 100 m; submaps are written to disk.
+- **Loop closure**: the candidates from a grid of the submap origins (not every earlier submap
+  per submap); at most 256 submaps kept prepared for the alignment (least recently used dropped,
+  `LoopDetector::Params::cache_size`). KITTI 00 and 05 found the same loops as before.
+- **Moving objects**: `detectByRegion` runs the change detector per square region
+  (`region=500` m): a region reads the map's points within it and a margin of two voxels, and the
+  scans that reach it; the removals are the same as at once (a test, and the drive below:
+  identical tiles). A scan is read by each region it reaches (more often with small
+  regions).
+- **Tiles**: written out of core (per-tile files), as before.
+
+| November drive (1.9 km) | time | peak memory |
+|---|---|---|
+| moving objects, all at once | 94 s | 0.70 GB |
+| moving objects, region 500 m | 90 s | 0.60 GB |
+
+The removed voxels are kept for the whole map until the tiles are written: a small fraction of
+the map (8 % of the voxels on this drive).

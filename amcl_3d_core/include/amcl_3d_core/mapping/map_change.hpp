@@ -2,8 +2,10 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -58,8 +60,12 @@ public:
     std::vector<Eigen::Vector3i> removed;  // map voxels
   };
 
-  /// Throws std::invalid_argument for invalid parameters.
-  explicit MapChangeDetector(const Params & params);
+  /// Only the voxels within `bounds` (xy, map frame) are counted (detectByRegion). Throws
+  /// std::invalid_argument for invalid parameters.
+  explicit MapChangeDetector(
+    const Params & params, const Eigen::AlignedBox2d & bounds = Eigen::AlignedBox2d(
+                             Eigen::Vector2d::Constant(-std::numeric_limits<double>::infinity()),
+                             Eigen::Vector2d::Constant(std::numeric_limits<double>::infinity())));
 
   /// The map's points (map frame).
   void addMap(const std::vector<Eigen::Vector3d> & points);
@@ -84,8 +90,20 @@ private:
     Visit && visit) const;
 
   Params params_;
+  Eigen::AlignedBox2d bounds_;
   VoxelTable map_;
 };
+
+/// MapChangeDetector region by region, squares of region_size (xy): the same changes, the
+/// memory bounded by a region's voxels instead of the whole map's. A region reads the map's points
+/// within its square and a margin of two voxels (`map(box)`, map frame; the margin's voxels are
+/// the neighbours of the erosion) and the scans whose origins (`origins`) are within max_range of
+/// it; a scan is read by each region it reaches.
+MapChangeDetector::Changes detectByRegion(
+  const MapChangeDetector::Params & params, double region_size,
+  const std::vector<Eigen::Vector3d> & origins,
+  const std::function<std::vector<Eigen::Vector3d>(const Eigen::AlignedBox2d &)> & map,
+  const std::function<ScanRays(size_t)> & scan);
 
 }  // namespace mapping
 }  // namespace amcl_3d

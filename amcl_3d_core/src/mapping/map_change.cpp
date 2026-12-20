@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -16,7 +17,8 @@ namespace
 using VoxelSet = std::unordered_set<Eigen::Vector3i, VoxelKeyHash>;
 }  // namespace
 
-MapChangeDetector::MapChangeDetector(const Params & params) : params_(params)
+MapChangeDetector::MapChangeDetector(const Params & params, const Eigen::AlignedBox2d & bounds)
+: params_(params), bounds_(bounds)
 {
   if (
     !(params.voxel_size > 0.0) || !(params.max_range > 0.0) || !(params.end_margin >= 0.0) ||
@@ -33,7 +35,9 @@ Eigen::Vector3i MapChangeDetector::voxelOf(const Eigen::Vector3d & point) const
 void MapChangeDetector::addMap(const std::vector<Eigen::Vector3d> & points)
 {
   for (const auto & p : points) {
-    map_.emplace(voxelOf(p), map_.size());
+    if (bounds_.contains(p.head<2>())) {
+      map_.emplace(voxelOf(p), map_.size());
+    }
   }
 }
 
@@ -114,7 +118,7 @@ MapChangeDetector::Changes MapChangeDetector::detect(
     const ScanRays rays = scan(i);
     VoxelSet hit;
     for (const auto & p : rays.points) {
-      if ((p - rays.origin).squaredNorm() > range_squared) {
+      if ((p - rays.origin).squaredNorm() > range_squared || !bounds_.contains(p.head<2>())) {
         continue;
       }
       const Eigen::Vector3i voxel = voxelOf(p);
@@ -168,6 +172,54 @@ MapChangeDetector::Changes MapChangeDetector::detect(
     });
     if (free) {
       changes.removed.push_back(voxel);
+    }
+  }
+  return changes;
+}
+
+MapChangeDetector::Changes detectByRegion(
+  const MapChangeDetector::Params & params, double region_size,
+  const std::vector<Eigen::Vector3d> & origins,
+  const std::function<std::vector<Eigen::Vector3d>(const Eigen::AlignedBox2d &)> & map,
+  const std::function<ScanRays(size_t)> & scan)
+{
+  if (!(region_size > 0.0)) {
+    throw std::invalid_argument("detectByRegion: region_size must be positive");
+  }
+  // the regions the scans reach, in order
+  using RegionKey = std::pair<int64_t, int64_t>;
+  std::map<RegionKey, std::vector<size_t>> regions;  // -> the scans that reach it or its margin
+  const double margin = 2.0 * params.voxel_size;
+  const double reach = params.max_range + margin;
+  for (size_t i = 0; i < origins.size(); ++i) {
+    const Eigen::Vector2d o = origins[i].head<2>();
+    const auto lower = ((o.array() - reach) / region_size).floor().cast<int64_t>();
+    const auto upper = ((o.array() + reach) / region_size).floor().cast<int64_t>();
+    for (int64_t x = lower.x(); x <= upper.x(); ++x) {
+      for (int64_t y = lower.y(); y <= upper.y(); ++y) {
+        regions[{x, y}].push_back(i);
+      }
+    }
+  }
+  MapChangeDetector::Changes changes;
+  for (const auto & [key, scans] : regions) {
+    const Eigen::AlignedBox2d region(
+      Eigen::Vector2d(key.first, key.second) * region_size,
+      Eigen::Vector2d(key.first + 1, key.second + 1) * region_size);
+    const Eigen::AlignedBox2d bounds(region.min().array() - margin, region.max().array() + margin);
+    MapChangeDetector detector(params, bounds);
+    detector.addMap(map(bounds));
+    const auto found = detector.detect(scans.size(), [&](size_t i) { return scan(scans[i]); });
+    // the region's own voxels (a voxel by its lower corner, as voxelOf)
+    auto inRegion = [&](const Eigen::Vector3i & v) {
+      const Eigen::Vector2d corner = v.head<2>().cast<double>() * params.voxel_size;
+      return (corner.array() >= region.min().array() - 1e-9).all() &&
+             (corner.array() < region.max().array() - 1e-9).all();
+    };
+    for (const auto & v : found.removed) {
+      if (inRegion(v)) {
+        changes.removed.push_back(v);
+      }
     }
   }
   return changes;

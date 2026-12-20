@@ -832,3 +832,52 @@ TEST(MapChange, RemovesWhatMovedThroughTheMapOfTheScans)
   EXPECT_GT(vehicle_removed, vehicle_points * 7 / 10)
     << vehicle_removed << " of " << vehicle_points;
 }
+
+// Region by region, the same changes as at once.
+TEST(MapChange, FindsTheSameChangesRegionByRegion)
+{
+  const Box wall{{-30.0, 15.0, 0.0}, {30.0, 15.5, 5.0}};
+  const Box gone{{4.0, -7.0, 0.0}, {6.0, -5.0, 2.0}};
+  const Box fresh{{-6.0, -7.0, 0.0}, {-4.0, -5.0, 2.0}};
+  std::vector<Eigen::Vector3d> map = surface(wall, 0.1);
+  const auto gone_points = surface(gone, 0.1);
+  map.insert(map.end(), gone_points.begin(), gone_points.end());
+  for (double x = -80.0; x <= 80.0; x += 0.2) {
+    for (double y = -60.0; y <= 60.0; y += 0.2) {
+      map.emplace_back(x, y, 0.0);
+    }
+  }
+  std::vector<mapping::ScanRays> scans;
+  std::vector<Eigen::Vector3d> origins;
+  for (size_t i = 0; i < 21; ++i) {
+    scans.push_back(raycast(Eigen::Vector3d(-20.0 + 2.0 * i, 0.0, 2.0), {wall, fresh}));
+    origins.push_back(scans.back().origin);
+  }
+  const mapping::MapChangeDetector::Params params;
+  mapping::MapChangeDetector detector(params);
+  detector.addMap(map);
+  auto scan = [&](size_t i) { return scans[i]; };
+  const auto at_once = detector.detect(scans.size(), scan);
+  const auto by_region = mapping::detectByRegion(
+    params, 7.0, origins,  // not a multiple of the voxels
+    [&](const Eigen::AlignedBox2d & box) {
+      std::vector<Eigen::Vector3d> inside;
+      for (const auto & p : map) {
+        if (box.contains(p.head<2>())) {
+          inside.push_back(p);
+        }
+      }
+      return inside;
+    },
+    scan);
+  auto sorted = [](std::vector<Eigen::Vector3i> voxels) {
+    std::vector<std::array<int, 3>> keys;
+    for (const auto & v : voxels) {
+      keys.push_back({v.x(), v.y(), v.z()});
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+  };
+  ASSERT_FALSE(at_once.removed.empty());
+  EXPECT_EQ(sorted(by_region.removed), sorted(at_once.removed));
+}

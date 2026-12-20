@@ -1,6 +1,8 @@
 #include "amcl_3d_core/mapping/loop_closure.hpp"
 
 #include <chrono>
+#include <cmath>
+#include <map>
 #include <stdexcept>
 
 #include "amcl_3d_core/global_search/gravity_attitude.hpp"
@@ -16,26 +18,34 @@ LoopDetector::LoopDetector(
 {
   if (
     !(params.candidate_distance > 0.0) || !(params.min_path_gap >= 0.0) ||
-    !(params.source_voxel_size > 0.0)) {
+    !(params.source_voxel_size > 0.0) || params.cache_size < 2) {
     throw std::invalid_argument("LoopDetector: invalid parameters");
   }
 }
 
 LoopDetector::~LoopDetector() = default;
 
-const LoopDetector::Submap & LoopDetector::submap(size_t index)
+std::shared_ptr<const LoopDetector::Submap> LoopDetector::submap(size_t index)
 {
-  auto & entry = cache_[index];
-  if (!entry) {
-    std::vector<Eigen::Vector3d> points;
-    for (const auto & p : readSubmapPoints(directory_, submaps_[index].id)) {
-      points.push_back(p.cast<double>());
-    }
-    entry = std::make_unique<Submap>(Submap{
-      AlignmentSource(points, params_.source_voxel_size),
-      AlignmentTarget(points, params_.target_map)});
+  const auto found = cache_.find(index);
+  if (found != cache_.end()) {
+    recent_.splice(recent_.begin(), recent_, found->second.second);
+    return found->second.first;
   }
-  return *entry;
+  std::vector<Eigen::Vector3d> points;
+  for (const auto & p : readSubmapPoints(directory_, submaps_[index].id)) {
+    points.push_back(p.cast<double>());
+  }
+  auto prepared = std::make_shared<const Submap>(Submap{
+    AlignmentSource(points, params_.source_voxel_size),
+    AlignmentTarget(points, params_.target_map)});
+  if (cache_.size() >= params_.cache_size) {
+    cache_.erase(recent_.back());
+    recent_.pop_back();
+  }
+  recent_.push_front(index);
+  cache_.emplace(index, std::make_pair(prepared, recent_.begin()));
+  return prepared;
 }
 
 std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statistics * statistics)
@@ -51,15 +61,39 @@ std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statisti
     path[i] = path[i - 1] + (poses[i].position - poses[i - 1].position).norm();
   }
 
+  // the origins in cells of candidate_distance, for the nearest earlier one
+  using CellKey = std::pair<int64_t, int64_t>;
+  auto cellOf = [&](const Pose & pose) {
+    return CellKey{
+      static_cast<int64_t>(std::floor(pose.position.x() / params_.candidate_distance)),
+      static_cast<int64_t>(std::floor(pose.position.y() / params_.candidate_distance))};
+  };
+  std::map<CellKey, std::vector<size_t>> cells;
+  for (size_t i = 0; i < poses.size(); ++i) {
+    cells[cellOf(poses[i])].push_back(i);
+  }
+
   std::vector<Loop> loops;
   for (size_t to = 0; to < poses.size(); ++to) {
     size_t from = to;
     double nearest = params_.candidate_distance;
-    for (size_t i = 0; i < to && path[to] - path[i] >= params_.min_path_gap; ++i) {
-      const double d = (poses[i].position - poses[to].position).head<2>().norm();
-      if (d < nearest) {
-        nearest = d;
-        from = i;
+    const CellKey cell = cellOf(poses[to]);
+    for (int64_t dx = -1; dx <= 1; ++dx) {
+      for (int64_t dy = -1; dy <= 1; ++dy) {
+        const auto found = cells.find({cell.first + dx, cell.second + dy});
+        if (found == cells.end()) {
+          continue;
+        }
+        for (const size_t i : found->second) {  // in order: the earliest of equals, as before
+          if (i >= to || path[to] - path[i] < params_.min_path_gap) {
+            break;
+          }
+          const double d = (poses[i].position - poses[to].position).head<2>().norm();
+          if (d < nearest || (d == nearest && i < from)) {
+            nearest = d;
+            from = i;
+          }
+        }
       }
     }
     if (from == to) {
@@ -67,8 +101,10 @@ std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statisti
     }
     ++stats.candidates;
     const auto verified = verified_.find({from, to});
+    const auto target = submap(from);
+    const auto source = submap(to);
     const auto result = aligner_.align(
-      submap(from).target, attitudeOf(poses[from].orientation), submap(to).source,
+      target->target, attitudeOf(poses[from].orientation), source->source,
       compose(inverse(poses[from]), poses[to]),
       verified != verified_.end() ? &verified->second.relative : nullptr);
     if (!result.accepted) {
