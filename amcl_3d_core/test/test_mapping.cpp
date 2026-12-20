@@ -12,6 +12,7 @@
 
 #include "amcl_3d_core/map/cuda_distance_field_map.hpp"
 #include "amcl_3d_core/mapping/lidar_odometry.hpp"
+#include "amcl_3d_core/mapping/loop_closure.hpp"
 #include "amcl_3d_core/mapping/pose_graph.hpp"
 #include "amcl_3d_core/mapping/scan_registration.hpp"
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
@@ -545,4 +546,137 @@ TEST(SubmapOptimization, MeasuresGravityWhileTurning)
   EXPECT_EQ(gravity[0].sample_num, imu.size());
   const Eigen::Vector3d expected = submap.origin.orientation.conjugate() * Eigen::Vector3d::UnitZ();
   EXPECT_LT((gravity[0].up - expected).norm(), 1e-9);
+}
+
+TEST(LoopClosure, FloorCovarianceBoundsTheInformation)
+{
+  Vector6d sigma;
+  sigma << 0.05, 0.05, 0.05, 0.002, 0.002, 0.002;
+  // a huge information becomes the floor's; an unconstrained direction stays unconstrained
+  Vector6d huge;
+  huge << 1e12, 1e12, 0.0, 1e12, 1e12, 1e12;
+  const amcl_3d::Matrix6d floored = mapping::floorCovariance(huge.asDiagonal(), sigma);
+  EXPECT_NEAR(floored(0, 0), 1.0 / (0.05 * 0.05), 1e-3);
+  EXPECT_NEAR(floored(2, 2), 0.0, 1e-9);
+  EXPECT_NEAR(floored(5, 5), 1.0 / (0.002 * 0.002), 1.0);
+  // a small information is kept
+  const amcl_3d::Matrix6d small = amcl_3d::Matrix6d::Identity() * 1e-2;
+  EXPECT_LT((mapping::floorCovariance(small, sigma) - small).norm(), 1e-6);
+}
+
+namespace
+{
+/// Boxes of different sizes on a ground plane: a place that fits only where it is.
+std::vector<Eigen::Vector3d> boxes()
+{
+  std::vector<Eigen::Vector3d> points;
+  std::mt19937 random(5);
+  std::uniform_real_distribution<double> position(-45.0, 45.0);
+  std::uniform_real_distribution<double> size(1.5, 6.0);
+  std::uniform_real_distribution<double> height(2.0, 8.0);
+  for (double x = -50.0; x <= 50.0; x += 0.25) {  // dense enough for 1 m distributions
+    for (double y = -50.0; y <= 50.0; y += 0.25) {
+      points.emplace_back(x, y, 0.0);
+    }
+  }
+  for (int b = 0; b < 40; ++b) {
+    const double cx = position(random), cy = position(random);
+    const double sx = size(random), sy = size(random), h = height(random);
+    for (double z = 0.0; z <= h; z += 0.25) {
+      for (double t = -0.5; t <= 0.5; t += 0.25 / std::max(sx, sy)) {
+        points.emplace_back(cx + t * sx, cy - 0.5 * sy, z);
+        points.emplace_back(cx + t * sx, cy + 0.5 * sy, z);
+        points.emplace_back(cx - 0.5 * sx, cy + t * sy, z);
+        points.emplace_back(cx + 0.5 * sx, cy + t * sy, z);
+      }
+    }
+  }
+  return points;
+}
+
+/// The scene within 50 m of `pose`, in its frame.
+amcl_3d::PointCloud scanAt(const std::vector<Eigen::Vector3d> & scene, const Pose & pose)
+{
+  amcl_3d::PointCloud scan;
+  for (const auto & p : scene) {
+    const Eigen::Vector3d q = pose.orientation.conjugate() * (p - pose.position);
+    if (q.norm() < 50.0) {
+      scan.push_back(pcl::PointXYZ(
+        static_cast<float>(q.x()), static_cast<float>(q.y()), static_cast<float>(q.z())));
+    }
+  }
+  return scan;
+}
+
+/// Two passes through the boxes: a submap at `first`, 300 m of path elsewhere (empty scans), a
+/// submap at `second`. Returns the submaps.
+std::vector<mapping::SubmapInfo> twoPasses(
+  const std::string & directory, const Pose & first, const Pose & second)
+{
+  const auto scene = boxes();
+  {
+    mapping::SubmapWriter writer({}, directory, Eigen::Vector3d::Zero());
+    int64_t stamp = 0;
+    writer.add(stamp++, first, scanAt(scene, first));
+    for (int i = 1; i <= 15; ++i) {
+      Pose away = first;
+      away.position.x() += 20.0 * i;
+      writer.add(stamp++, away, amcl_3d::PointCloud());
+    }
+    for (int i = 15; i >= 1; --i) {
+      Pose back = second;
+      back.position.y() += 20.0 * i;
+      writer.add(stamp++, back, amcl_3d::PointCloud());
+    }
+    writer.add(stamp++, second, scanAt(scene, second));
+    writer.finish();
+  }
+  return mapping::readSubmaps(directory, nullptr);
+}
+
+/// The loop between the first and the last submap at the poses of `submaps` with the last one's
+/// moved by `drift`; its error against the truth.
+void expectLoop(const Vector6d & drift, bool searched)
+{
+  const std::string directory =
+    (std::filesystem::temp_directory_path() / "amcl_3d_test_loops").string();
+  std::filesystem::remove_all(directory);
+  Pose first;
+  Pose second;
+  second.position = Eigen::Vector3d(3.0, -2.0, 0.0);
+  second.orientation = Eigen::AngleAxisd(1.2, Eigen::Vector3d::UnitZ());
+  const auto submaps = twoPasses(directory, first, second);
+  ASSERT_GE(submaps.size(), 3u);
+  std::vector<Pose> poses;
+  for (const auto & s : submaps) {
+    poses.push_back(s.origin);
+  }
+  poses.back() = amcl_3d::retract(poses.back(), drift);
+  mapping::LoopDetector detector(directory, submaps, mapping::LoopDetector::Params{});
+  mapping::LoopDetector::Statistics statistics;
+  const auto loops = detector.detect(poses, &statistics);
+  ASSERT_EQ(loops.size(), 1u);
+  EXPECT_EQ(loops[0].from, 0u);
+  EXPECT_EQ(loops[0].to, submaps.size() - 1);
+  EXPECT_EQ(statistics.searched, searched ? 1u : 0u);
+  const Pose truth = amcl_3d::compose(amcl_3d::inverse(first), second);
+  EXPECT_LT((loops[0].relative.position - truth.position).norm(), 0.05);
+  EXPECT_LT(loops[0].relative.orientation.angularDistance(truth.orientation), 0.005);
+  std::filesystem::remove_all(directory);
+}
+}  // namespace
+
+TEST(LoopClosure, AlignsARevisitFromTheEstimate)
+{
+  Vector6d drift;
+  drift << 0.5, -0.3, 0.1, 0.0, 0.0, 0.03;
+  expectLoop(drift, false);
+}
+
+// Beyond what the alignment converges from: the global search finds the start.
+TEST(LoopClosure, SearchesARevisitFarFromTheEstimate)
+{
+  Vector6d drift;
+  drift << 8.0, 5.0, 0.0, 0.0, 0.0, 0.5;
+  expectLoop(drift, true);
 }

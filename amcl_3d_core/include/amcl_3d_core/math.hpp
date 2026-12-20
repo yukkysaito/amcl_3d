@@ -30,6 +30,8 @@ Pose retract(const Pose & pose, const Eigen::Matrix<double, 6, 1> & eps);
 Eigen::Matrix<double, 6, 1> localDifference(const Pose & pose, const Pose & reference);
 /// pose * increment (the increment expressed in the frame of `pose`).
 Pose compose(const Pose & pose, const Pose & increment);
+/// pose^-1: compose(inverse(pose), pose) is the identity.
+Pose inverse(const Pose & pose);
 
 /// Weighted average of unit quaternions (Markley et al., 2007): the eigenvector of
 /// sum(w_i * q_i * q_i^T) with the largest eigenvalue. Free from Euler angle wrapping issues.

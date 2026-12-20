@@ -14,14 +14,6 @@ namespace mapping
 {
 namespace
 {
-Pose inverse(const Pose & pose)
-{
-  Pose result;
-  result.orientation = pose.orientation.conjugate();
-  result.position = -(result.orientation * pose.position);
-  return result;
-}
-
 Matrix6d diagonalInformation(double translation_sigma, double tilt_sigma, double yaw_sigma)
 {
   Vector6d sigma;
@@ -175,6 +167,10 @@ SubmapOptimizationResult optimizeSubmaps(
     ++result.gnss_num;
   }
 
+  for (const auto & loop : measurements.loops) {
+    graph.addBetween(loop.from, loop.to, loop.relative, loop.information, true);
+  }
+  const size_t first_loop = submaps.size() - 1;  // the betweens: the odometry's, then the loops'
   if (params.gravity) {
     graph.setGravityAlignment(params.gravity_alignment_sigma);
     const Eigen::Matrix3d information =
@@ -198,6 +194,39 @@ SubmapOptimizationResult optimizeSubmaps(
     result.gravity_inliers += inlier ? 1 : 0;
   }
   result.gravity_alignment = graph.gravityAlignment();
+  const auto between_inliers = graph.betweenInliers();
+  for (size_t i = first_loop; i < between_inliers.size(); ++i) {
+    ++result.loop_num;
+    result.loop_inliers += between_inliers[i] ? 1 : 0;
+  }
+  return result;
+}
+
+SubmapOptimizationResult optimizeSubmapsWithLoops(
+  const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
+  SubmapMeasurements measurements, const SubmapOptimizationParams & params, LoopDetector & detector,
+  int rounds, std::vector<Loop> * loops)
+{
+  const std::vector<Loop> given = measurements.loops;
+  auto result = optimizeSubmaps(submaps, keyframes, measurements, params);
+  std::vector<std::pair<size_t, size_t>> pairs;
+  for (int round = 0; round < rounds; ++round) {
+    std::vector<Loop> found = detector.detect(result.poses);
+    std::vector<std::pair<size_t, size_t>> found_pairs;
+    for (const auto & loop : found) {
+      found_pairs.emplace_back(loop.from, loop.to);
+    }
+    measurements.loops = given;
+    measurements.loops.insert(measurements.loops.end(), found.begin(), found.end());
+    result = optimizeSubmaps(submaps, keyframes, measurements, params);
+    if (loops != nullptr) {
+      *loops = found;
+    }
+    if (found_pairs == pairs) {
+      break;
+    }
+    pairs = found_pairs;
+  }
   return result;
 }
 

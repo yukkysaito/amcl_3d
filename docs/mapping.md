@@ -8,7 +8,7 @@ optional CUDA backend). It is built in phases, each evaluated before the next:
 |---|---|---|
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
 | P2 | pose graph of the submaps with GNSS and gravity | this document |
-| P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | planned |
+| P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
 | P4 | update of an existing map: changed regions found by the localizer, rebuilt tiles only | planned |
 | P5 | removal of moving objects, scale tests (10 km x 10 km) | planned |
 
@@ -213,3 +213,62 @@ The rest of the pipeline at that scale (the odometry over 500 km of drive, at 5x
 hours, so the solve stays on the CPU: a GPU solver (preconditioned conjugate gradients) would
 shorten seconds of an hours-long run. The GPU is for P3's registration between overlapping
 submaps, which dominates there.
+
+## Loop closure (P3)
+
+```
+optimized poses ──> candidates ──> align (from the estimate) ──> global search for a better fit
+      ^                                                                 │
+      └──── optimizeSubmaps (loops as robust relative poses) <── verify ┘   (repeat while the
+                                                                             loops change)
+```
+
+- **Candidates** ([`LoopDetector`](../amcl_3d_core/include/amcl_3d_core/mapping/loop_closure.hpp)):
+  for each submap, the nearest earlier one within 30 m (horizontally, at the current estimate)
+  and at least 100 m back along the path; nearer ones the odometry relates already.
+- **Alignment**: the points of the later submap (0.5 m voxel centroids) to the distributions of
+  the earlier one (1 m), `ScanRegistration` as the odometry's (on the CPU or CUDA), from the
+  current relative pose.
+- **Global search**: `BranchAndBoundSearch` (the localizer's 3D-BBS-like search) over 15 m and
+  every yaw, in the earlier submap's frame levelled by its roll and pitch, with the roll and pitch
+  of the later one from the poses. It runs for every candidate, with the alignment's score as the
+  bar (which prunes most of the search): from a start too far off, the alignment converges to a
+  wrong place, and its inlier ratio does not tell, since the ground fits anywhere (a test with
+  8 m and 0.5 rad of drift accepted a pose 9 m off before). If the search finds a pose that fits
+  better, the alignment from there replaces it.
+- **Verification**: the alignment keeps at least half of the points, stays within 2 m of its
+  start, and scores at least 0.5 (the fraction of points in occupied 1 m voxels). In the graph
+  the loops are robust factors, weighted by graduated non-convexity as GNSS.
+- **Information**: the alignment's Hessian claims millimetres (thousands of points, as if
+  independent), which would let one loop override the odometry; its covariance gets a floor of
+  0.05 m and 2 mrad (`floorCovariance`: H^-1 + S^2, also for a singular H).
+- **Rounds**: optimize, find loops at the optimized poses, optimize with them; repeat while the
+  loops change (at most 3 rounds). A loop verified before and aligned again within 0.5 m of where
+  it was is not searched again.
+
+```bash
+./kitti_mapping <kitti_dataset_dir> 06 <output_dir> backend=cuda
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100 backend=cuda
+```
+
+`kitti_mapping` runs the whole pipeline on a KITTI odometry sequence (no wheel speed, IMU or GNSS):
+the odometry predicts with the previous scan's motion (constant velocity), and the scans' vertical
+angle error is corrected (0.205 deg, as KISS-ICP does; without it the rotation drifted 0.56 deg
+per 100 m instead of 0.13). The scans are motion compensated already: deskewing them again from
+the azimuth made the drift worse in either direction of the sweep.
+
+### Results (P3)
+
+KITTI 06 (1101 scans, 1.2 km, the road driven out, back on the other side and out again):
+
+| keyframes against the ground truth | ATE rmse / max | drift over 100 m | over 400 m |
+|---|---|---|---|
+| odometry | 1.70 / 4.2 m | 0.47 %, 0.13 deg | 0.22 %, 0.08 deg |
+| + loops | 1.21 / 2.5 m | 0.51 %, 0.13 deg | 0.29 %, 0.07 deg |
+
+- 33 loops, all inliers, aligned to 0.1 m and 0.1 deg of the ground truth (both directions of
+  the road, 6-18 m apart). The search took 18 s in all (0.5 s per candidate in the first round).
+- The remaining error is a heading 0.43 deg off from the start on (y grows with x): the loops
+  make the map consistent with itself but cannot observe the heading of the first stretch.
+- Odaiba: one revisit (a crossing), found and kept; no false loop. GNSS already bounds the drift
+  there.

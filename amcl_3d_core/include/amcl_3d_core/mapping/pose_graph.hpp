@@ -95,7 +95,8 @@ public:
   /// Whether each position factor (in the order added) is an inlier: within robust_threshold at
   /// the estimate (always for a non-robust one).
   std::vector<bool> positionInliers() const;
-  /// The same for the gravity factors.
+  /// The same for the between factors and the gravity factors.
+  std::vector<bool> betweenInliers() const;
   std::vector<bool> gravityInliers() const;
 
 private:

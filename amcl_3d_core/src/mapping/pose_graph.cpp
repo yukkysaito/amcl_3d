@@ -466,6 +466,7 @@ const Eigen::Vector3d & PoseGraph::positionBias() const { return impl_->bias; }
 const Eigen::Quaterniond & PoseGraph::gravityAlignment() const { return impl_->alignment; }
 
 std::vector<bool> PoseGraph::positionInliers() const { return inliers(impl_->positions); }
+std::vector<bool> PoseGraph::betweenInliers() const { return inliers(impl_->betweens); }
 std::vector<bool> PoseGraph::gravityInliers() const { return inliers(impl_->gravities); }
 
 template <typename Factors>

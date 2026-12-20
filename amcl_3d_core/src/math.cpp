@@ -111,6 +111,14 @@ Eigen::Matrix<double, 6, 1> localDifference(const Pose & pose, const Pose & refe
   return eps;
 }
 
+Pose inverse(const Pose & pose)
+{
+  Pose result;
+  result.orientation = pose.orientation.conjugate();
+  result.position = -(result.orientation * pose.position);
+  return result;
+}
+
 Pose compose(const Pose & pose, const Pose & increment)
 {
   Pose result;
