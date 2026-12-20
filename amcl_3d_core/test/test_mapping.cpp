@@ -458,7 +458,9 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
   mapping::SubmapOptimizationParams params;
   params.gnss_interval = 1.5;
   params.gnss_bias_sigma = Eigen::Vector3d(0.0, 0.0, 100.0);
-  const auto result = mapping::optimizeSubmaps(submaps, keyframes, gnss, params);
+  mapping::SubmapMeasurements measurements;
+  measurements.gnss = gnss;
+  const auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
   EXPECT_EQ(result.gnss_num, truth.size());
   EXPECT_EQ(result.gnss_inliers, truth.size());
   EXPECT_NEAR(result.gnss_bias.z(), 36.0, 0.05);
@@ -474,4 +476,73 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
   const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
   EXPECT_LT((moved[0].pose.position - result.poses[0].position).norm(), 1e-9);
   EXPECT_NEAR((moved[1].pose.position - result.poses[0].position).norm(), 10.0, 1e-9);
+}
+
+// Positions do not observe roll on a straight road; gravity does, through an accelerometer
+// mounted with an unknown offset, which is estimated with the poses.
+TEST(PoseGraph, GravityObservesRollThroughTheAlignment)
+{
+  std::vector<Pose> truth;
+  for (size_t i = 0; i < 30; ++i) {
+    Pose p;
+    p.position = Eigen::Vector3d(20.0 * i, 0.0, 0.0);
+    p.orientation = Eigen::AngleAxisd(0.03 * std::sin(0.3 * i), Eigen::Vector3d::UnitX());
+    truth.push_back(p);
+  }
+  Vector6d step;
+  step << 0.0, 0.0, 0.0, 0.004, 0.0, 0.0;  // roll drift
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  for (const auto & p : drifted(truth, step)) {
+    graph.addNode(p);
+  }
+  graph.addPrior(0, truth[0], information(0.01, 1e-4));
+  for (size_t i = 1; i < truth.size(); ++i) {
+    graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.05, 0.005));
+    graph.addPosition(i, Eigen::Vector3d::Zero(), truth[i].position, Eigen::Matrix3d::Identity());
+  }
+  // the accelerometer reads up rotated by its mounting: 1.5 deg of pitch
+  const Eigen::Quaterniond mounting(Eigen::AngleAxisd(0.026, Eigen::Vector3d::UnitY()));
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const Eigen::Vector3d up = truth[i].orientation.conjugate() * Eigen::Vector3d::UnitZ();
+    graph.addGravity(i, mounting * up, Eigen::Matrix3d::Identity() * 1e4);
+  }
+  // a loose prior, not to pull the estimate off the exact measurements
+  graph.setGravityAlignment(Eigen::Vector3d(1.0, 1.0, 0.0));
+  const auto summary = graph.optimize();
+  EXPECT_EQ(summary.robust_inliers, summary.robust_num);
+  EXPECT_LT(graph.gravityAlignment().angularDistance(mounting.conjugate()), 1e-4);
+  EXPECT_LT(largestError(graph, truth), 1e-4);
+}
+
+// A turn at constant speed: the centripetal acceleration is removed, the up direction is the
+// submap's.
+TEST(SubmapOptimization, MeasuresGravityWhileTurning)
+{
+  mapping::SubmapInfo submap;
+  submap.origin.orientation = Eigen::AngleAxisd(0.5, Eigen::Vector3d::UnitZ()) *
+                              Eigen::AngleAxisd(0.04, Eigen::Vector3d::UnitX());
+  submap.first_stamp = 0;
+  submap.last_stamp = 2000000000;
+  // the second keyframe turned by 0.1 rad about the body's z
+  Pose turned = submap.origin;
+  turned.orientation = submap.origin.orientation * Eigen::AngleAxisd(0.1, Eigen::Vector3d::UnitZ());
+  const std::vector<mapping::Keyframe> keyframes{{0, 0, submap.origin}, {1000000000, 0, turned}};
+  const double speed = 10.0;
+  const double yaw_rate = 0.1;
+  std::vector<mapping::ImuSample> imu;
+  for (int64_t t = 0; t <= submap.last_stamp; t += 10000000) {
+    const Pose & body = t < 1000000000 ? submap.origin : turned;
+    mapping::ImuSample s;
+    s.stamp = t;
+    s.angular_velocity = Eigen::Vector3d(0.0, 0.0, yaw_rate);
+    s.linear_acceleration = body.orientation.conjugate() * Eigen::Vector3d(0.0, 0.0, 9.81) +
+                            Eigen::Vector3d(0.0, speed * yaw_rate, 0.0);
+    imu.push_back(s);
+  }
+  const std::vector<mapping::SpeedSample> speeds{{-1000000000, speed}, {3000000000, speed}};
+  const auto gravity = mapping::measureGravity({submap}, keyframes, imu, speeds);
+  ASSERT_EQ(gravity.size(), 1u);
+  EXPECT_EQ(gravity[0].sample_num, imu.size());
+  const Eigen::Vector3d expected = submap.origin.orientation.conjugate() * Eigen::Vector3d::UnitZ();
+  EXPECT_LT((gravity[0].up - expected).norm(), 1e-9);
 }

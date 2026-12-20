@@ -62,6 +62,15 @@ struct Between
   double weight = 1.0;
 };
 
+struct Gravity
+{
+  size_t node;
+  Eigen::Vector3d up;  // measured, node frame
+  Eigen::Matrix3d information;
+  bool robust;
+  double weight = 1.0;
+};
+
 struct Position
 {
   size_t node;
@@ -109,12 +118,16 @@ struct PoseGraph::Impl
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();  // 0: fixed
+  Eigen::Quaterniond alignment = Eigen::Quaterniond::Identity();
+  Eigen::Vector3d alignment_sigma = Eigen::Vector3d::Zero();  // 0: fixed
   std::vector<Prior> priors;
   std::vector<Between> betweens;
   std::vector<Position> positions;
+  std::vector<Gravity> gravities;
 
-  // The normal equations: variables are the nodes (6 each) then the bias (3). Dense blocks of the
-  // lower triangle, written into a sparse matrix of fixed pattern.
+  // The normal equations: variables are the nodes (6 each), then the position bias (3) and the
+  // gravity alignment (3). Dense blocks of the lower triangle, written into a sparse matrix of
+  // fixed pattern.
   struct Block
   {
     size_t row;  // variable
@@ -127,10 +140,15 @@ struct PoseGraph::Impl
   Eigen::SparseMatrix<double> hessian;
   Eigen::VectorXd gradient;
 
-  size_t variableNum() const { return poses.size() + 1; }
+  size_t variableNum() const { return poses.size() + 2; }
   size_t biasVariable() const { return poses.size(); }
-  size_t dimension(size_t variable) const { return variable == biasVariable() ? 3 : 6; }
-  Eigen::Index offset(size_t variable) const { return static_cast<Eigen::Index>(variable * 6); }
+  size_t alignmentVariable() const { return poses.size() + 1; }
+  size_t dimension(size_t variable) const { return variable < poses.size() ? 6 : 3; }
+  Eigen::Index offset(size_t variable) const
+  {
+    const size_t n = poses.size();
+    return static_cast<Eigen::Index>(variable <= n ? variable * 6 : n * 6 + (variable - n) * 3);
+  }
 
   Block & block(size_t a, size_t b)
   {
@@ -156,6 +174,9 @@ struct PoseGraph::Impl
     for (const auto & f : positions) {
       use(f.node, biasVariable());
     }
+    for (const auto & f : gravities) {
+      use(f.node, alignmentVariable());
+    }
     std::vector<Eigen::Triplet<double>> triplets;
     for (const auto & b : blocks) {
       for (size_t c = 0; c < dimension(b.column); ++c) {
@@ -168,7 +189,7 @@ struct PoseGraph::Impl
         }
       }
     }
-    const Eigen::Index n = offset(biasVariable()) + 3;
+    const Eigen::Index n = offset(alignmentVariable()) + 3;
     hessian.resize(n, n);
     hessian.setFromTriplets(triplets.begin(), triplets.end());
     hessian.makeCompressed();
@@ -200,6 +221,35 @@ struct PoseGraph::Impl
     } else {
       block_ab.value.topLeftCorner<B, A>() += jb.transpose() * omega_w * ja;
     }
+  }
+
+  /// The prior of a shared variable (deviation `residual` from its mean, Jacobian the identity):
+  /// adds its terms and returns its cost; an axis of sigma 0 is held (its row and column those of
+  /// the identity, no gradient).
+  double sharedPrior(
+    size_t variable, const Eigen::Vector3d & residual, const Eigen::Vector3d & sigma)
+  {
+    double cost = 0.0;
+    Block & diagonal = block(variable, variable);
+    for (int axis = 0; axis < 3; ++axis) {
+      const Eigen::Index index = offset(variable) + axis;
+      if (sigma[axis] > 0.0) {
+        const double information = 1.0 / (sigma[axis] * sigma[axis]);
+        diagonal.value(axis, axis) += information;
+        gradient[index] += information * residual[axis];
+        cost += 0.5 * information * residual[axis] * residual[axis];
+      } else {
+        for (auto & b : blocks) {
+          if (b.row == variable) {
+            b.value.row(axis).setZero();
+          }
+        }
+        diagonal.value.col(axis).setZero();
+        diagonal.value(axis, axis) = 1.0;
+        gradient[index] = 0.0;
+      }
+    }
+    return cost;
   }
 
   /// Linearizes every factor at the current estimate: fills `hessian` and `gradient`; returns the
@@ -251,26 +301,22 @@ struct PoseGraph::Impl
       gradient.segment<3>(offset(biasVariable())) += omega * r;
       cost += 0.5 * r.dot(omega * r);
     }
-    // the bias: its prior, and its fixed axes held (rows and columns of the identity)
-    Block & bias_block = block(biasVariable(), biasVariable());
-    for (int axis = 0; axis < 3; ++axis) {
-      if (bias_sigma[axis] > 0.0) {
-        const double information = 1.0 / (bias_sigma[axis] * bias_sigma[axis]);
-        const double r = bias[axis] - bias_mean[axis];
-        bias_block.value(axis, axis) += information;
-        gradient[offset(biasVariable()) + axis] += information * r;
-        cost += 0.5 * information * r * r;
-      } else {
-        for (auto & b : blocks) {
-          if (b.row == biasVariable()) {
-            b.value.row(axis).setZero();
-          }
-        }
-        bias_block.value.col(axis).setZero();
-        bias_block.value(axis, axis) = 1.0;
-        gradient[offset(biasVariable()) + axis] = 0.0;
-      }
+    for (const auto & f : gravities) {
+      Eigen::Vector3d h, m;
+      const Eigen::Vector3d r = gravityResidual(f, h, m);
+      Eigen::Matrix<double, 3, 6> j = Eigen::Matrix<double, 3, 6>::Zero();
+      j.block<3, 3>(0, 3) = skew(h);                // h = R^T e_z, R <- R Exp(w): dh = h x w
+      const Eigen::Matrix3d j_alignment = skew(m);  // m = A u, A <- Exp(d) A: dm = -m x d
+      const Eigen::Matrix3d omega = f.weight * f.information;
+      addTerm<3, 6, 6>(f.node, j, f.node, j, omega);
+      addTerm<3, 3, 6>(alignmentVariable(), j_alignment, f.node, j, omega);
+      addTerm<3, 3, 3>(alignmentVariable(), j_alignment, alignmentVariable(), j_alignment, omega);
+      gradient.segment<6>(offset(f.node)) += j.transpose() * omega * r;
+      gradient.segment<3>(offset(alignmentVariable())) += j_alignment.transpose() * omega * r;
+      cost += 0.5 * r.dot(omega * r);
     }
+    cost += sharedPrior(biasVariable(), bias - bias_mean, bias_sigma);
+    cost += sharedPrior(alignmentVariable(), logMap(alignment), alignment_sigma);
     double * values = hessian.valuePtr();
     for (const auto & b : blocks) {
       for (size_t c = 0; c < dimension(b.column); ++c) {
@@ -301,13 +347,30 @@ struct PoseGraph::Impl
       const Eigen::Vector3d r = positionResidual(f);
       sum += 0.5 * f.weight * r.dot(f.information * r);
     }
+    for (const auto & f : gravities) {
+      Eigen::Vector3d h, m;
+      const Eigen::Vector3d r = gravityResidual(f, h, m);
+      sum += 0.5 * f.weight * r.dot(f.information * r);
+    }
+    const Eigen::Vector3d bias_residual = bias - bias_mean;
+    const Eigen::Vector3d alignment_residual = logMap(alignment);
     for (int axis = 0; axis < 3; ++axis) {
       if (bias_sigma[axis] > 0.0) {
-        const double r = (bias[axis] - bias_mean[axis]) / bias_sigma[axis];
-        sum += 0.5 * r * r;
+        sum += 0.5 * std::pow(bias_residual[axis] / bias_sigma[axis], 2);
+      }
+      if (alignment_sigma[axis] > 0.0) {
+        sum += 0.5 * std::pow(alignment_residual[axis] / alignment_sigma[axis], 2);
       }
     }
     return sum;
+  }
+
+  /// The world's up seen from the node (h = R^T e_z) against the measured up aligned (m = A u).
+  Eigen::Vector3d gravityResidual(const Gravity & f, Eigen::Vector3d & h, Eigen::Vector3d & m) const
+  {
+    h = poses[f.node].orientation.conjugate() * Eigen::Vector3d::UnitZ();
+    m = alignment * f.up;
+    return h - m;
   }
 
   Eigen::Vector3d positionResidual(const Position & f) const
@@ -322,6 +385,12 @@ struct PoseGraph::Impl
     Vector6d r;
     Matrix6d j_from, j_to;
     betweenTerms(poses[f.from], poses[f.to], f.measured, r, j_from, j_to);
+    return r.dot(f.information * r);
+  }
+  double robustDistance(const Gravity & f) const
+  {
+    Eigen::Vector3d h, m;
+    const Eigen::Vector3d r = gravityResidual(f, h, m);
     return r.dot(f.information * r);
   }
   double robustDistance(const Position & f) const
@@ -376,18 +445,38 @@ void PoseGraph::setPositionBias(const Eigen::Vector3d & mean, const Eigen::Vecto
   impl_->bias = mean;
 }
 
+void PoseGraph::addGravity(
+  size_t node, const Eigen::Vector3d & up, const Eigen::Matrix3d & information, bool robust)
+{
+  impl_->gravities.push_back({node, up.normalized(), information, robust});
+}
+
+void PoseGraph::setGravityAlignment(const Eigen::Vector3d & sigma)
+{
+  if (!(sigma.array() >= 0.0).all()) {
+    throw std::invalid_argument("PoseGraph::setGravityAlignment: negative deviation");
+  }
+  impl_->alignment_sigma = sigma;
+  impl_->alignment = Eigen::Quaterniond::Identity();
+}
+
 size_t PoseGraph::nodeNum() const { return impl_->poses.size(); }
 const Pose & PoseGraph::pose(size_t node) const { return impl_->poses.at(node); }
 const Eigen::Vector3d & PoseGraph::positionBias() const { return impl_->bias; }
+const Eigen::Quaterniond & PoseGraph::gravityAlignment() const { return impl_->alignment; }
 
-std::vector<bool> PoseGraph::positionInliers() const
+std::vector<bool> PoseGraph::positionInliers() const { return inliers(impl_->positions); }
+std::vector<bool> PoseGraph::gravityInliers() const { return inliers(impl_->gravities); }
+
+template <typename Factors>
+std::vector<bool> PoseGraph::inliers(const Factors & factors) const
 {
   const double threshold_squared = params_.robust_threshold * params_.robust_threshold;
-  std::vector<bool> inliers;
-  for (const auto & f : impl_->positions) {
-    inliers.push_back(!f.robust || impl_->robustDistance(f) < threshold_squared);
+  std::vector<bool> result;
+  for (const auto & f : factors) {
+    result.push_back(!f.robust || impl_->robustDistance(f) < threshold_squared);
   }
-  return inliers;
+  return result;
 }
 
 PoseGraph::Summary PoseGraph::optimize()
@@ -395,20 +484,26 @@ PoseGraph::Summary PoseGraph::optimize()
   const auto start = Clock::now();
   Impl & d = *impl_;
   const size_t n = d.poses.size();
-  for (const auto & f : d.priors) {
-    if (f.node >= n) {
-      throw std::invalid_argument("PoseGraph: prior node out of range");
+  auto check = [n](size_t node) {
+    if (node >= n) {
+      throw std::invalid_argument("PoseGraph: a factor's node out of range");
     }
+  };
+  for (const auto & f : d.priors) {
+    check(f.node);
   }
   for (const auto & f : d.betweens) {
-    if (f.from >= n || f.to >= n || f.from == f.to) {
-      throw std::invalid_argument("PoseGraph: between factor nodes out of range");
+    check(f.from);
+    check(f.to);
+    if (f.from == f.to) {
+      throw std::invalid_argument("PoseGraph: a between factor of a node with itself");
     }
   }
   for (const auto & f : d.positions) {
-    if (f.node >= n) {
-      throw std::invalid_argument("PoseGraph: position node out of range");
-    }
+    check(f.node);
+  }
+  for (const auto & f : d.gravities) {
+    check(f.node);
   }
   Summary summary;
   if (n == 0) {
@@ -418,27 +513,32 @@ PoseGraph::Summary PoseGraph::optimize()
   Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>, Eigen::Lower> solver;
   solver.analyzePattern(d.hessian);
 
+  // the robust factors of every kind
+  auto forEachRobust = [&](auto && function) {
+    for (auto & f : d.betweens) {
+      if (f.robust) {
+        function(f);
+      }
+    }
+    for (auto & f : d.positions) {
+      if (f.robust) {
+        function(f);
+      }
+    }
+    for (auto & f : d.gravities) {
+      if (f.robust) {
+        function(f);
+      }
+    }
+  };
   // GNC: the control parameter from the largest robust residual down to 1 (the plain kernel)
   const double threshold_squared = params_.robust_threshold * params_.robust_threshold;
   double largest = 0.0;
-  for (auto & f : d.betweens) {
-    if (f.robust) {
-      largest = std::max(largest, d.robustDistance(f));
-    }
-  }
-  for (auto & f : d.positions) {
-    if (f.robust) {
-      largest = std::max(largest, d.robustDistance(f));
-    }
-  }
+  forEachRobust([&](auto & f) { largest = std::max(largest, d.robustDistance(f)); });
   double mu = std::max(1.0, 2.0 * largest / threshold_squared);
   auto updateWeights = [&]() {
-    for (auto & f : d.betweens) {
-      f.weight = f.robust ? gncWeight(d.robustDistance(f), threshold_squared, mu) : 1.0;
-    }
-    for (auto & f : d.positions) {
-      f.weight = f.robust ? gncWeight(d.robustDistance(f), threshold_squared, mu) : 1.0;
-    }
+    forEachRobust(
+      [&](auto & f) { f.weight = gncWeight(d.robustDistance(f), threshold_squared, mu); });
   };
   updateWeights();
   summary.initial_cost = d.cost();
@@ -463,6 +563,7 @@ PoseGraph::Summary PoseGraph::optimize()
       }
       const std::vector<Pose> poses = d.poses;
       const Eigen::Vector3d bias = d.bias;
+      const Eigen::Quaterniond alignment = d.alignment;
       double length = 0.0;
       for (size_t i = 0; i < n; ++i) {
         const Vector6d s = step.segment<6>(d.offset(i));
@@ -470,8 +571,11 @@ PoseGraph::Summary PoseGraph::optimize()
         length =
           std::max(length, std::max(s.head<3>().norm(), kRotationLength * s.tail<3>().norm()));
       }
-      d.bias += step.segment<3>(d.offset(d.biasVariable()));
-      length = std::max(length, step.segment<3>(d.offset(d.biasVariable())).norm());
+      const Eigen::Vector3d bias_step = step.segment<3>(d.offset(d.biasVariable()));
+      const Eigen::Vector3d alignment_step = step.segment<3>(d.offset(d.alignmentVariable()));
+      d.bias += bias_step;
+      d.alignment = (expMap(alignment_step) * d.alignment).normalized();
+      length = std::max({length, bias_step.norm(), kRotationLength * alignment_step.norm()});
       const double candidate = d.cost();
       if (candidate <= cost) {
         lambda = std::max(lambda / 10.0, 1e-9);
@@ -482,6 +586,7 @@ PoseGraph::Summary PoseGraph::optimize()
       } else {
         d.poses = poses;
         d.bias = bias;
+        d.alignment = alignment;
         lambda *= 10.0;
         if (lambda > 1e8 || length < params_.convergence) {
           break;
@@ -495,18 +600,10 @@ PoseGraph::Summary PoseGraph::optimize()
     updateWeights();
   }
   summary.final_cost = d.cost();
-  for (const auto & f : d.betweens) {
-    if (f.robust) {
-      ++summary.robust_num;
-      summary.robust_inliers += d.robustDistance(f) < threshold_squared ? 1 : 0;
-    }
-  }
-  for (const auto & f : d.positions) {
-    if (f.robust) {
-      ++summary.robust_num;
-      summary.robust_inliers += d.robustDistance(f) < threshold_squared ? 1 : 0;
-    }
-  }
+  forEachRobust([&](auto & f) {
+    ++summary.robust_num;
+    summary.robust_inliers += d.robustDistance(f) < threshold_squared ? 1 : 0;
+  });
   summary.total_time = seconds(start);
   return summary;
 }

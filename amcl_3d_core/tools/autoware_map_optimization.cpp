@@ -5,6 +5,7 @@
 //   autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> [key=value ...]
 //
 //   gnss=true            use /sensing/gnss/pose_with_covariance (gnss_*.csv of the dataset)
+//   gravity=true         use the IMU (imu_*.csv) and the wheel speed (velocity_*.csv)
 //   anchor=true          hold the first submap at its pose
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
 //   bias_mean=0,0,0      [m]
@@ -14,6 +15,7 @@
 // and <output_dir>/keyframes.csv (moved with their submaps).
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +28,7 @@
 
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
+#include "amcl_3d_core/math.hpp"
 #include "autoware_dataset.hpp"
 #include "trajectory_metrics.hpp"
 
@@ -37,6 +40,7 @@ namespace
 struct Config
 {
   bool gnss = true;
+  bool gravity = true;
   bool anchor = true;
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
@@ -70,6 +74,8 @@ Config parseConfig(int argc, char ** argv)
     const std::string value = arg.substr(eq + 1);
     if (key == "gnss") {
       config.gnss = value == "true";
+    } else if (key == "gravity") {
+      config.gravity = value == "true";
     } else if (key == "anchor") {
       config.anchor = value == "true";
     } else if (key == "bias_sigma") {
@@ -161,24 +167,37 @@ int main(int argc, char ** argv)
       p.position += shift;
       reference.add(stamp, p);
     }
-    std::vector<mapping::GnssMeasurement> gnss;
+    mapping::SubmapMeasurements measurements;
     if (config.gnss) {
       for (const auto & [stamp, g] : dataset.gnss) {
         mapping::GnssMeasurement m;
         m.stamp = stamp;
         m.position = g.pose.position + shift;
         m.covariance = g.covariance.topLeftCorner<3, 3>();
-        gnss.push_back(m);
+        measurements.gnss.push_back(m);
       }
+    }
+    for (const auto & row : autoware_dataset::loadRows(argv[1], "imu")) {
+      measurements.imu.push_back(
+        {row.stamp, Eigen::Vector3d(row.values[0], row.values[1], row.values[2]),
+         Eigen::Vector3d(row.values[3], row.values[4], row.values[5])});
+    }
+    for (const auto & row : autoware_dataset::loadRows(argv[1], "velocity")) {
+      measurements.speed.push_back({row.stamp, row.values[0]});
     }
 
     mapping::SubmapOptimizationParams params;
     params.anchor = config.anchor;
+    params.gravity = config.gravity;
     params.gnss_bias_mean = config.bias_mean;
     params.gnss_bias_sigma = config.bias_sigma;
-    const auto result = mapping::optimizeSubmaps(submaps, keyframes, gnss, params);
+    const auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
     const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
     const auto & s = result.summary;
+    const Eigen::Vector3d alignment = amcl_3d::logMap(result.gravity_alignment) * 180.0 / M_PI;
+    std::printf(
+      "gravity %zu (inliers %zu)  alignment roll %.2f pitch %.2f deg\n", result.gravity_num,
+      result.gravity_inliers, alignment.x(), alignment.y());
     std::printf(
       "submaps %zu  gnss %zu (inliers %zu)  bias %.3f %.3f %.3f\n"
       "optimization: %d rounds, %d iterations, cost %.1f -> %.1f, %.3f s (solve %.3f s)\n",

@@ -7,7 +7,7 @@ optional CUDA backend). It is built in phases, each evaluated before the next:
 | phase | content | status |
 |---|---|---|
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
-| P2 | pose graph of the submaps with GNSS | this document |
+| P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | planned |
 | P4 | update of an existing map: changed regions found by the localizer, rebuilt tiles only | planned |
 | P5 | removal of moving objects, scale tests (10 km x 10 km) | planned |
@@ -114,8 +114,8 @@ deskewing: the scans are deskewed):
 
 ```
 submaps/ (origins, keyframes) ─┐
-GNSS positions ────────────────┼─> optimizeSubmaps (PoseGraph) ──> submap poses ──> writeTileMap
-                               │
+GNSS positions ────────────────┤
+IMU + wheel speed (gravity) ───┼─> optimizeSubmaps (PoseGraph) ──> submap poses ──> writeTileMap
 odometry between submaps ──────┘
 ```
 
@@ -141,6 +141,15 @@ odometry between submaps ──────┘
   convex at the largest residual and is tightened by 1.4x per round to the plain kernel, so that
   outliers are dropped even from the odometry's start, hundreds of metres off. The same factor
   type is to carry the loops of P3.
+- **Gravity**: each submap's up direction from the accelerometer, the vehicle's own acceleration
+  removed (d(speed)/dt along x from the wheel speed, the centripetal speed x yaw rate along y),
+  each sample rotated into the submap frame by its keyframe's attitude, averaged over the submap's
+  time span; against the submap's attitude, it observes roll and pitch, which GNSS positions do
+  not (roll on a straight road). A gravity alignment, one rotation shared by all gravity factors,
+  absorbs the accelerometer's mounting offset (roll and pitch, prior deviation 0.05 rad): the
+  Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the reference's attitude at every stop,
+  whatever the heading. Deviation per submap 0.01 rad (the compensated accelerometer against the
+  reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
 - **Anchor**: the first submap is held at its pose (its frame is the reference's here); without
   it the GNSS defines the frame.
 
@@ -148,7 +157,7 @@ odometry between submaps ──────┘
 ./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100
 ```
 
-Options: `gnss=` (`false`: odometry only), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
+Options: `gnss=`, `gravity=` (`false`: without the factor), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
 `map=`. It writes the optimized `submaps.csv` and `keyframes.csv` (moved with their submaps) and
 the map, and prints the keyframes' errors against the bag's `/localization/kinematic_state`.
 
@@ -162,27 +171,33 @@ distance ~3): consistent outliers.
 
 ### Results (P2, Odaiba)
 
-The submaps of P1 (331, 6.8 km), the first held at the reference, the height offset estimated:
+The submaps of P1 (331, 6.8 km), the first held at the reference, the height offset estimated
+(`bias_sigma=0,0,100`):
 
 | keyframes against the reference | horizontal median / p95 / max | vertical median / p95 / max | drift over 100 m | over 400 m |
 |---|---|---|---|---|
 | odometry (P1) | 77 / 260 / 278 m | 446 / 1102 / 1163 m | 0.58 %, 0.66 deg | 1.53 %, 0.48 deg |
-| + GNSS (P2) | 0.79 / 4.9 / 5.7 m | 1.8 / 8.6 / 8.8 m | 0.54 %, 0.54 deg | 0.73 %, 0.24 deg |
+| + GNSS | 0.88 / 4.7 / 5.5 m | 1.8 / 8.6 / 8.8 m | 0.54 %, 0.54 deg | 0.73 %, 0.24 deg |
+| + GNSS + gravity | 0.88 / 4.8 / 5.5 m | 1.1 / 3.0 / 3.3 m | 0.50 %, 0.48 deg | 0.55 %, 0.16 deg |
 
-- The estimated height offset is 36.42 m (the geoid there: ~36.7 m). 939 of 978 GNSS
-  measurements are inliers.
+| submaps' attitude against the reference (median / p90) | roll | pitch | yaw |
+|---|---|---|---|
+| + GNSS | 0.93 / 2.1 deg | 0.25 / 0.83 deg | 0.14 / 0.37 deg |
+| + GNSS + gravity | 0.23 / 0.82 deg | 0.11 / 0.32 deg | 0.17 / 0.37 deg |
+
+- The estimated height offset is 36.40 m (the geoid there: ~36.7 m); 939 of 978 GNSS
+  measurements are inliers. The estimated gravity alignment is 1.65 deg of pitch and -0.46 deg of
+  roll, as the stops showed (-1.64 and +0.34 deg, read the other way); 327 of 331 gravity factors
+  are inliers.
 - The largest errors: through the tunnel (no GNSS for 1.8 km) up to 5 m horizontally and 8 m in
   height; under the consistent GNSS outliers 2.2-2.5 m (8-9 m with an isotropic rotation drift).
   Elsewhere 0.3-1.5 m horizontally.
 - The drift over 100 m improves a little (0.58 to 0.54 %): GNSS does not bend the path locally.
-- **Roll stays off**: against the reference the submaps' roll errs by 0.93 deg (median; p90 2.1,
-  at most 2.6 deg), pitch by 0.25 deg and yaw by 0.14 deg. GNSS positions cannot observe roll on
-  straight roads, and the LiDAR odometry drifts in roll. At 60 m range 1 deg is 1 m: against
-  Autoware's map, after removing each region's offset, the built map is off by 0.2-2 m (median)
-  where roll is off. The accelerometer observes roll and pitch, but at every stop of the drive
-  (19, headings from -148 to 123 deg) it reads 1.5-1.65 deg of pitch and 0.2-0.9 deg of roll off
-  the reference: a constant offset in the body frame (the IMU's mounting), which a gravity factor
-  would have to estimate with the poses.
+- **Gravity fixes roll**: with GNSS alone the submaps' roll stays off (GNSS positions cannot
+  observe it on straight roads, and the LiDAR odometry drifts in roll); at 60 m range 1 deg is
+  1 m. Against Autoware's map, each region's offset removed (the absolute error is the GNSS's),
+  the built map's median distance drops with gravity from 1.6 to 0.18 m, 1.9 to 0.40 m and 2.1 to
+  0.41 m in the regions where roll was off; near the start it is 0.14 m (72 % within 0.2 m).
 
 ### Scale
 

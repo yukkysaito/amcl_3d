@@ -21,6 +21,46 @@ struct GnssMeasurement
   Eigen::Matrix3d covariance = Eigen::Matrix3d::Identity();
 };
 
+/// An IMU sample in the body frame.
+struct ImuSample
+{
+  int64_t stamp = 0;                                              // [ns]
+  Eigen::Vector3d angular_velocity = Eigen::Vector3d::Zero();     // [rad/s]
+  Eigen::Vector3d linear_acceleration = Eigen::Vector3d::Zero();  // [m/s^2] specific force
+};
+
+/// The vehicle's speed along its x axis (wheel speed).
+struct SpeedSample
+{
+  int64_t stamp = 0;   // [ns]
+  double speed = 0.0;  // [m/s]
+};
+
+/// What the back end optimizes the submaps against, besides the odometry. Each in time order;
+/// any may be empty.
+struct SubmapMeasurements
+{
+  std::vector<GnssMeasurement> gnss;
+  std::vector<ImuSample> imu;
+  std::vector<SpeedSample> speed;
+};
+
+/// The up direction of a submap measured by the accelerometer.
+struct SubmapGravity
+{
+  size_t submap = 0;                              // index in the submaps
+  Eigen::Vector3d up = Eigen::Vector3d::UnitZ();  // unit, submap frame
+  size_t sample_num = 0;
+};
+
+/// The up direction of each submap (with enough samples) from the IMU samples within its time
+/// span: the specific force less the vehicle's own acceleration, a ground vehicle's (d(speed)/dt
+/// along x, the centripetal speed x yaw rate along y and -speed x pitch rate along z), each sample
+/// rotated into the submap frame by its keyframe's orientation, averaged.
+std::vector<SubmapGravity> measureGravity(
+  const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
+  const std::vector<ImuSample> & imu, const std::vector<SpeedSample> & speed);
+
 struct SubmapOptimizationParams
 {
   /// The odometry between consecutive submaps: a deviation growing with the distance d between
@@ -44,6 +84,15 @@ struct SubmapOptimizationParams
   /// deviation 0 is fixed at the mean.
   Eigen::Vector3d gnss_bias_mean = Eigen::Vector3d::Zero();
   Eigen::Vector3d gnss_bias_sigma = Eigen::Vector3d::Zero();
+  /// Gravity: each submap's up direction (measureGravity()) against its attitude, which
+  /// observes roll and pitch (GNSS positions do not observe roll). The deviation per submap: what
+  /// the compensated accelerometer showed against the reference (0.56 deg in roll, 0.29 in pitch).
+  bool gravity = true;
+  double gravity_sigma = 0.01;  // [rad]
+  /// A constant offset of the accelerometer's up in the body frame (its mounting; 1.6 deg of
+  /// pitch on the Odaiba vehicle), estimated with this prior deviation per axis [rad] (roll,
+  /// pitch, yaw: yaw does not change the up direction, fixed).
+  Eigen::Vector3d gravity_alignment_sigma = Eigen::Vector3d(0.05, 0.05, 0.0);
   PoseGraph::Params graph;
 };
 
@@ -53,17 +102,20 @@ struct SubmapOptimizationResult
   Eigen::Vector3d gnss_bias = Eigen::Vector3d::Zero();
   size_t gnss_num = 0;      // GNSS measurements used
   size_t gnss_inliers = 0;  // of them, within the robust threshold at the optimum
+  size_t gravity_num = 0;   // submaps with a gravity factor
+  size_t gravity_inliers = 0;
+  Eigen::Quaterniond gravity_alignment = Eigen::Quaterniond::Identity();
   PoseGraph::Summary summary;
 };
 
 /// Optimizes the submap origins: consecutive submaps related by the odometry (their poses in
 /// `submaps`), each GNSS measurement attached to the submap of the keyframe before it, at the
-/// position interpolated between that keyframe and the next one. GNSS measurements outside the
-/// keyframes' time span are not used. Throws std::invalid_argument for keyframes of an unknown
-/// submap.
+/// position interpolated between that keyframe and the next one (GNSS measurements outside the
+/// keyframes' time span are not used), and each submap's gravity. Throws std::invalid_argument
+/// for keyframes of an unknown submap.
 SubmapOptimizationResult optimizeSubmaps(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
-  const std::vector<GnssMeasurement> & gnss, const SubmapOptimizationParams & params);
+  const SubmapMeasurements & measurements, const SubmapOptimizationParams & params);
 
 /// The keyframes moved with their submaps from the origins of `submaps` to `poses` (in the order
 /// of `submaps`).

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -20,7 +21,9 @@ namespace mapping
 /// tightened round by round, so that outliers are dropped without a good initial guess.
 ///
 /// A position bias, one variable shared by all position factors, absorbs a constant offset of the
-/// positions (e.g. ellipsoidal against orthometric height, the receiver's datum).
+/// positions (e.g. ellipsoidal against orthometric height, the receiver's datum). A gravity
+/// alignment, one rotation shared by all gravity factors, absorbs a constant offset of the
+/// measured up direction in the body frame (the accelerometer's mounting).
 class PoseGraph
 {
 public:
@@ -72,6 +75,14 @@ public:
   /// The position bias's prior: mean and standard deviation per axis; an axis of deviation 0 is
   /// not estimated but fixed at the mean. By default the bias is fixed at zero.
   void setPositionBias(const Eigen::Vector3d & mean, const Eigen::Vector3d & sigma);
+  /// The world's up (+z) seen from `node` measured as A `up` (node frame, e.g. from the
+  /// accelerometer), A the gravity alignment; information on the difference of the unit vectors.
+  void addGravity(
+    size_t node, const Eigen::Vector3d & up, const Eigen::Matrix3d & information,
+    bool robust = true);
+  /// The gravity alignment's prior: the identity with a standard deviation per axis of the body
+  /// frame [rad]; an axis of deviation 0 is fixed. By default the alignment is the identity.
+  void setGravityAlignment(const Eigen::Vector3d & sigma);
 
   /// Optimizes from the current estimate. Throws std::invalid_argument for a factor's node out of
   /// range.
@@ -80,11 +91,17 @@ public:
   size_t nodeNum() const;
   const Pose & pose(size_t node) const;
   const Eigen::Vector3d & positionBias() const;
+  const Eigen::Quaterniond & gravityAlignment() const;
   /// Whether each position factor (in the order added) is an inlier: within robust_threshold at
   /// the estimate (always for a non-robust one).
   std::vector<bool> positionInliers() const;
+  /// The same for the gravity factors.
+  std::vector<bool> gravityInliers() const;
 
 private:
+  template <typename Factors>
+  std::vector<bool> inliers(const Factors & factors) const;
+
   struct Impl;
   Params params_;
   std::unique_ptr<Impl> impl_;
