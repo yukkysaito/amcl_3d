@@ -165,14 +165,6 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       session.gravity.back().observations.push_back(o);
     }
     sessions_.push_back(std::move(session));
-    removals_.emplace_back();
-    if (fs::exists(path + "/removed.csv")) {
-      for (const auto & r : readRows(path + "/removed.csv")) {
-        removals_.back().push_back(
-          {std::stoul(r.at(0)),
-           Eigen::Vector3d(std::stod(r.at(1)), std::stod(r.at(2)), std::stod(r.at(3)))});
-      }
-    }
   }
   for (const auto & row : readRows(directory_ + "/loops.csv")) {
     Loop loop;
@@ -194,18 +186,43 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
   if (poses_.size() != submap_num) {
     throw std::runtime_error(directory_ + "/poses.csv: a pose per submap expected");
   }
-  // the indices read: submaps of the database (of the session for the gravity)
+  // the indices read: submaps of the database (of the session for the gravity and the removals)
+  size_t first = 0;
   for (size_t s = 0; s < sessions_.size(); ++s) {
+    const size_t num = sessions_[s].submaps.size();
     for (const auto & g : sessions_[s].gravity) {
-      if (g.submap >= sessions_[s].submaps.size()) {
+      if (g.submap >= num) {
         throw std::runtime_error("gravity.csv of " + names_[s] + ": no such submap");
       }
     }
-    for (const auto & r : removals_[s]) {
-      if (r.submap >= submap_num) {
-        throw std::runtime_error("removed.csv of " + names_[s] + ": no such submap");
+    const std::string path = directory_ + "/sessions/" + names_[s];
+    if (fs::exists(path + "/removed.csv")) {
+      // a database written before the removals were grouped by submap: rewritten so
+      std::vector<std::vector<Eigen::Vector3f>> by_submap(num);
+      for (const auto & r : readRows(path + "/removed.csv")) {
+        const size_t submap = std::stoul(r.at(0));
+        if (submap < first || submap >= first + num) {
+          throw std::runtime_error("removed.csv of " + names_[s] + ": no such submap");
+        }
+        by_submap[submap - first].push_back(
+          Eigen::Vector3d(std::stod(r.at(1)), std::stod(r.at(2)), std::stod(r.at(3)))
+            .cast<float>());
+      }
+      writeRemovals(path, first, by_submap);
+      fs::remove(path + "/removed.csv");
+    }
+    removals_.emplace_back();
+    if (fs::exists(path + "/removed_index.csv")) {
+      for (const auto & r : readRows(path + "/removed_index.csv")) {
+        RemovalGroup group{
+          std::stoul(r.at(0)), std::stoull(r.at(1)), std::stoull(r.at(2)), std::stod(r.at(3))};
+        if (group.submap < first || group.submap >= first + num) {
+          throw std::runtime_error("removed_index.csv of " + names_[s] + ": no such submap");
+        }
+        removals_.back().push_back(group);
       }
     }
+    first += num;
   }
   for (const auto & loop : loops_) {
     if (loop.from >= submap_num || loop.to >= submap_num) {
@@ -295,6 +312,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   sessions_.push_back(std::move(session));
   names_.push_back(input.name);
   submap_directories_.push_back(directory);
+  std::vector<std::vector<Eigen::Vector3f>> removed;
   try {
     // the session alone (the others held), then the submaps within local_radius of it
     const bool local = first > 0 && params_.local_radius > 0.0;
@@ -356,13 +374,11 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
       gnss_bias_ = result.gnss_bias;
       gravity_alignment_ = result.gravity_alignment;
     }
-    removals_.emplace_back();
     if (input.scans) {
-      findRemovals(input, statistics);
+      removed = findRemovals(input, statistics);
     }
   } catch (...) {
     sessions_.resize(names_.size() - 1);
-    removals_.resize(names_.size() - 1);
     names_.pop_back();
     submap_directories_.pop_back();
     loops_.resize(loop_num);
@@ -394,16 +410,13 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     }
   }
   writeFile(path + "/gravity.csv", gravity.str());
-  auto removed = rowStream();
-  for (const auto & r : removals_.back()) {
-    removed << r.submap << ',' << r.point.x() << ',' << r.point.y() << ',' << r.point.z() << '\n';
-  }
-  writeFile(path + "/removed.csv", removed.str());
+  removals_.push_back(writeRemovals(path, first, removed));
   save();
   return statistics;
 }
 
-void MapDatabase::findRemovals(const SessionInput & input, AddStatistics & statistics)
+std::vector<std::vector<Eigen::Vector3f>> MapDatabase::findRemovals(
+  const SessionInput & input, AddStatistics & statistics) const
 {
   const auto start = std::chrono::steady_clock::now();
   const Session & session = sessions_.back();
@@ -446,6 +459,7 @@ void MapDatabase::findRemovals(const SessionInput & input, AddStatistics & stati
   };
   const auto changes = detectByRegion(params_.changes, params_.region, origins, points, scan);
   // each voxel in the frame of the session's nearest submap
+  std::vector<std::vector<Eigen::Vector3f>> by_submap(session.submaps.size());
   const double size = params_.changes.voxel_size;
   for (const auto & voxel : changes.removed) {
     const Eigen::Vector3d centre = (voxel.cast<double>() + Eigen::Vector3d::Constant(0.5)) * size;
@@ -458,11 +472,71 @@ void MapDatabase::findRemovals(const SessionInput & input, AddStatistics & stati
       }
     }
     const Pose & pose = poses_[nearest];
-    removals_.back().push_back({nearest, pose.orientation.conjugate() * (centre - pose.position)});
+    by_submap[nearest - first].push_back(
+      (pose.orientation.conjugate() * (centre - pose.position)).cast<float>());
   }
   statistics.removed_voxels = changes.removed.size();
   statistics.change_seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  return by_submap;
+}
+
+std::vector<MapDatabase::RemovalGroup> MapDatabase::writeRemovals(
+  const std::string & path, size_t first,
+  const std::vector<std::vector<Eigen::Vector3f>> & by_submap)
+{
+  std::vector<RemovalGroup> groups;
+  std::ofstream points(path + "/removed.bin", std::ios::binary | std::ios::trunc);
+  auto index = rowStream();
+  uint64_t row = 0;
+  for (size_t i = 0; i < by_submap.size(); ++i) {
+    const auto & centres = by_submap[i];
+    if (centres.empty()) {
+      continue;
+    }
+    RemovalGroup group{first + i, row, centres.size(), 0.0};
+    for (const auto & c : centres) {
+      group.radius = std::max(group.radius, static_cast<double>(c.norm()));
+      points.write(reinterpret_cast<const char *>(c.data()), 3 * sizeof(float));
+    }
+    row += centres.size();
+    index << group.submap << ',' << group.first << ',' << group.num << ',' << group.radius << '\n';
+    groups.push_back(group);
+  }
+  points.close();
+  if (!points) {
+    throw std::runtime_error("cannot write " + path + "/removed.bin");
+  }
+  writeFile(path + "/removed_index.csv", index.str());
+  return groups;
+}
+
+void MapDatabase::forEachRemoval(
+  size_t session, const std::function<bool(const RemovalGroup &)> & select,
+  const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const
+{
+  const std::string path = directory_ + "/sessions/" + names_[session] + "/removed.bin";
+  std::ifstream file;
+  std::vector<float> values;
+  for (const auto & group : removals_[session]) {
+    if (!select(group)) {
+      continue;
+    }
+    if (!file.is_open()) {
+      file.open(path, std::ios::binary);
+    }
+    values.resize(3 * group.num);
+    file.seekg(static_cast<std::streamoff>(3 * sizeof(float) * group.first));
+    file.read(
+      reinterpret_cast<char *>(values.data()),
+      static_cast<std::streamsize>(values.size() * sizeof(float)));
+    if (!file) {
+      throw std::runtime_error("cannot read " + path);
+    }
+    for (size_t i = 0; i < group.num; ++i) {
+      visit(group.submap, Eigen::Vector3d(values[3 * i], values[3 * i + 1], values[3 * i + 2]));
+    }
+  }
 }
 
 SubmapOptimizationResult MapDatabase::optimizeAll()
@@ -556,31 +630,41 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
       ++index;
     }
   }
-  for (const auto & removals : removals_) {
-    for (const auto & r : removals) {
-      if (changed[r.submap]) {
-        const Pose & pose = poses_[r.submap];
-        tiles.insert(tileOf(pose.position + pose.orientation * r.point));
-        if (r.submap < written.size()) {
-          const Pose & before = written[r.submap];
-          tiles.insert(tileOf(before.position + before.orientation * r.point));
+  for (size_t s = 0; s < removals_.size(); ++s) {
+    forEachRemoval(
+      s, [&](const RemovalGroup & group) { return changed[group.submap]; },
+      [&](size_t submap, const Eigen::Vector3d & point) {
+        const Pose & pose = poses_[submap];
+        tiles.insert(tileOf(pose.position + pose.orientation * point));
+        if (submap < written.size()) {
+          const Pose & before = written[submap];
+          tiles.insert(tileOf(before.position + before.orientation * point));
         }
-      }
-    }
+      });
   }
   if (!tiles.empty()) {
     // the latest session that saw through each voxel of the tiles
     const MapChangeDetector voxels(params_.changes);
     std::unordered_map<Eigen::Vector3i, size_t, VoxelKeyHash> latest;
+    // the groups whose removals can fall in a tile to write (within their radius of it)
+    auto reaches = [&](const RemovalGroup & group) {
+      const Eigen::Vector2d centre = poses_[group.submap].position.head<2>() + origin_.head<2>();
+      return std::any_of(tiles.begin(), tiles.end(), [&](const TileIndex & tile) {
+        const Eigen::AlignedBox2d box(
+          Eigen::Vector2d(tile.first, tile.second) * params_.map.tile_size,
+          Eigen::Vector2d(tile.first + 1, tile.second + 1) * params_.map.tile_size);
+        return box.exteriorDistance(centre) <= group.radius;
+      });
+    };
     for (size_t s = 0; s < removals_.size(); ++s) {
-      for (const auto & r : removals_[s]) {
-        const Pose & pose = poses_[r.submap];
-        const Eigen::Vector3d p = pose.position + pose.orientation * r.point;
+      forEachRemoval(s, reaches, [&](size_t submap, const Eigen::Vector3d & point) {
+        const Pose & pose = poses_[submap];
+        const Eigen::Vector3d p = pose.position + pose.orientation * point;
         if (tiles.count(tileOf(p)) > 0) {
           auto & session = latest[voxels.voxelOf(p)];
           session = std::max(session, s);
         }
-      }
+      });
     }
     auto keep = [&](size_t session, const Eigen::Vector3d & p) {
       const auto found = latest.find(voxels.voxelOf(p));

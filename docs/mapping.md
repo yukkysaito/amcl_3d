@@ -498,8 +498,13 @@ localization: 35.4-37.4 m per drive):
   14:27 to the four others peaks at 2.75 GB instead of 5.86 GB (memory returned to the system at
   once, `GLIBC_TUNABLES=glibc.malloc.trim_threshold=0:glibc.malloc.mmap_threshold=131072`, to
   tell the steps apart; 7.8 GB above was with the default allocator), with the same loops and
-  removals: the loop detection 2.7 GB, the removals 2.1-2.3 GB (region 500 m), of which 0.5 GB is
-  the database itself, mostly the earlier drives' removals.
+  removals: the loop detection 2.7 GB, the removals 2.1-2.3 GB (region 500 m).
+- The removals stay on disk (`removed.bin`, 12 bytes per voxel, grouped by the submap they are
+  anchored to, 195 MB for the five drives) and are read only for the tiles to write: the groups
+  within their radius of a tile. Opening the five drives' database took 13 s and 2.5 GB with the
+  removals read into memory (as text); it takes 0.08 s and 17 MB. Adding 14:27 peaks at 3.1 GB
+  with the default allocator (7.8 GB before), the same map written (2423 tiles, 54 227 994
+  points).
 
 **Drives that cannot be added yet**: the four other November bags (11-05, 11-06, 11-10, 11-12)
 recorded no LiDAR packets, IMU, GNSS or localization input; only the localization's output, the
@@ -509,7 +514,6 @@ wheel speed, the obstacle segmentation's points and the cameras.
 
 - The held part does not move when a session is added: a long drive without GNSS whose loops
   close a large cycle needs `optimize` to spread the correction.
-- The removals of all sessions are kept in memory (32 bytes per voxel; 17 M voxels after the five
-  drives) and read for the tiles to write: a year of drives would want them on disk, read by the
-  submaps near the tiles to write.
+- Writing every tile (the first write, or after `optimize` moved every submap) reads every
+  session's removals near the tiles at once: the voxels of the whole map in memory.
 - Sessions are only added (none removed or replaced).
