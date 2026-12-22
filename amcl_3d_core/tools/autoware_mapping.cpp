@@ -33,6 +33,7 @@
 #include "amcl_3d_core/math.hpp"
 #include "amcl_3d_core/twist_history.hpp"
 #include "autoware_dataset.hpp"
+#include "trajectory_metrics.hpp"
 
 using amcl_3d::Pose;
 using amcl_3d::Time;
@@ -83,46 +84,6 @@ Config parseConfig(int argc, char ** argv)
   return config;
 }
 
-/// Drift over `segment` of the path (KITTI's metric): for each start frame, the frame `segment`
-/// metres further along the reference path; the relative pose error between the two, translation
-/// [% of the segment] and rotation [deg per 100 m], averaged.
-struct Drift
-{
-  double translation = 0.0;  // [%]
-  double rotation = 0.0;     // [deg / 100 m]
-  size_t pairs = 0;
-};
-Drift drift(const std::vector<Pose> & reference, const std::vector<Pose> & estimate, double segment)
-{
-  std::vector<double> path(reference.size(), 0.0);
-  for (size_t i = 1; i < reference.size(); ++i) {
-    path[i] = path[i - 1] + (reference[i].position - reference[i - 1].position).norm();
-  }
-  Drift result;
-  size_t j = 0;
-  for (size_t i = 0; i < reference.size(); i += 10) {
-    j = std::max(j, i);
-    while (j < reference.size() && path[j] - path[i] < segment) {
-      ++j;
-    }
-    if (j >= reference.size()) {
-      break;
-    }
-    const amcl_3d::Vector6d truth = amcl_3d::localDifference(reference[j], reference[i]);
-    const amcl_3d::Vector6d moved = amcl_3d::localDifference(estimate[j], estimate[i]);
-    const Pose truth_pose = amcl_3d::retract(Pose{}, truth);
-    const Pose moved_pose = amcl_3d::retract(Pose{}, moved);
-    const amcl_3d::Vector6d error = amcl_3d::localDifference(moved_pose, truth_pose);
-    result.translation += error.head<3>().norm() / segment * 100.0;
-    result.rotation += error.tail<3>().norm() * 180.0 / M_PI / segment * 100.0;
-    ++result.pairs;
-  }
-  if (result.pairs > 0) {
-    result.translation /= static_cast<double>(result.pairs);
-    result.rotation /= static_cast<double>(result.pairs);
-  }
-  return result;
-}
 }  // namespace
 
 int main(int argc, char ** argv)
@@ -235,8 +196,10 @@ int main(int argc, char ** argv)
               << (times.empty() ? 0.0 : times[times.size() * 99 / 100]) << " ms  max "
               << (times.empty() ? 0.0 : times.back()) << " ms\n";
     for (const double segment : {100.0, 400.0}) {
-      const Drift lidar = drift(reference, estimate, segment);
-      const Drift vehicle = drift(reference, dead_reckoning, segment);
+      const trajectory_metrics::Drift lidar =
+        trajectory_metrics::drift(reference, estimate, segment);
+      const trajectory_metrics::Drift vehicle =
+        trajectory_metrics::drift(reference, dead_reckoning, segment);
       std::cout << "drift over " << segment << " m: lidar odometry " << lidar.translation << " % "
                 << lidar.rotation << " deg/100m, vehicle odometry " << vehicle.translation << " % "
                 << vehicle.rotation << " deg/100m (" << lidar.pairs << " pairs)\n";

@@ -83,6 +83,15 @@ private:
 
 /// Reads submaps.csv and map_origin.csv of a submap directory. Throws std::runtime_error.
 std::vector<SubmapInfo> readSubmaps(const std::string & directory, Eigen::Vector3d * origin);
+/// A keyframe of keyframes.csv: its pose as the odometry estimated it.
+struct Keyframe
+{
+  int64_t stamp = 0;  // [ns]
+  int submap = 0;
+  Pose pose;  // map frame
+};
+/// Reads keyframes.csv of a submap directory (in time order). Throws std::runtime_error.
+std::vector<Keyframe> readKeyframes(const std::string & directory);
 /// Points of a submap in its frame. Throws std::runtime_error.
 std::vector<Eigen::Vector3f> readSubmapPoints(const std::string & directory, int id);
 

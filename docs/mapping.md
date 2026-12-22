@@ -7,7 +7,7 @@ optional CUDA backend). It is built in phases, each evaluated before the next:
 | phase | content | status |
 |---|---|---|
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
-| P2 | pose graph of the submaps with GNSS, solved on the GPU (CPU reference) | planned |
+| P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | planned |
 | P4 | update of an existing map: changed regions found by the localizer, rebuilt tiles only | planned |
 | P5 | removal of moving objects, scale tests (10 km x 10 km) | planned |
@@ -92,10 +92,10 @@ deskewing: the scans are deskewed):
 
 - The rotation drifts about 0.5 deg per 100 m with either, mostly roll and pitch; over the whole
   drive the height drifts the most (31 m after the first 873 m). The vehicle's odometry does not
-  fix it, and neither does gravity here: the accelerometer at rest is 1.6 degrees off the
+  fix it, and neither does gravity directly: the accelerometer at rest is 1.6 degrees off the
   reference's attitude, as the localization found
-  ([global localization](evaluation.md#global-localization-branch-and-bound-search)). GNSS (P2)
-  and loops (P3) bound it.
+  ([global localization](evaluation.md#global-localization-branch-and-bound-search)), a constant
+  offset in the body frame (see P2). GNSS (P2) and loops (P3) bound it.
 - Through the tunnel (345-510 s of the bag) the path length is within -0.16 % of the reference's
   (1841 of 1844 m): the prior keeps the direction along the tunnel. The scans stay aligned (inlier
   ratio 0.99 median, 0.94 at least).
@@ -109,3 +109,107 @@ deskewing: the scans are deskewed):
   rebuilding the alignment's target from the local map (56 000 distributions, an eigen
   decomposition each, threaded) takes 9 ms; the alignment itself 4 ms on the GPU and 10 ms on the
   CPU (13 000 points, 30 iterations).
+
+## Back end (P2)
+
+```
+submaps/ (origins, keyframes) ─┐
+GNSS positions ────────────────┤
+IMU + wheel speed (gravity) ───┼─> optimizeSubmaps (PoseGraph) ──> submap poses ──> writeTileMap
+odometry between submaps ──────┘
+```
+
+- **Pose graph** ([`PoseGraph`](../amcl_3d_core/include/amcl_3d_core/mapping/pose_graph.hpp)):
+  the submap origins as nodes, Levenberg-Marquardt with the perturbations of `retract()`, the
+  normal equations in a sparse matrix of fixed pattern (dense 6x6 blocks written in place) solved
+  by Eigen's sparse Cholesky factorization (`SimplicialLDLT`, AMD ordering). No dependency beyond
+  Eigen. Factors: priors, relative poses, positions of a point of a node (GNSS).
+- **Odometry**: consecutive submaps are related by the odometry's relative pose, with a deviation
+  of sigma + drift x distance per axis of the later submap's frame. The drift is what the odometry
+  showed over 20 m against the reference: 0.6 % in translation, 0.25 mrad/m in roll and pitch and
+  0.08 mrad/m in yaw. Roll and pitch drift several times more than yaw (no gravity), and yaw makes
+  the horizontal error: an isotropic rotation drift (0.2 mrad/m) let the GNSS outliers below bend
+  the path by 8-9 m.
+- **GNSS**: the position of the body origin at the GNSS stamp, interpolated between the keyframes
+  around it, attached to the submap of the earlier keyframe, with the receiver's covariance; one
+  measurement per second (consecutive errors are correlated, multipath). A position bias, one
+  variable shared by all GNSS factors with a prior per axis (an axis of deviation 0 is fixed),
+  absorbs a constant offset: here the heights are ellipsoidal and the map's orthometric (the
+  geoid, ~36.7 m in Tokyo).
+- **Outliers**: GNSS factors are robust, weighted by graduated non-convexity with the
+  Geman-McClure kernel (Yang et al., 2020; threshold: Mahalanobis distance 3). The kernel starts
+  convex at the largest residual and is tightened by 1.4x per round to the plain kernel, so that
+  outliers are dropped even from the odometry's start, hundreds of metres off. The same factor
+  type is to carry the loops of P3.
+- **Gravity**: each submap's up direction from the accelerometer, the vehicle's own acceleration
+  removed (d(speed)/dt along x from the wheel speed, the centripetal speed x yaw rate along y),
+  each sample rotated into the submap frame by its keyframe's attitude, averaged over the submap's
+  time span; against the submap's attitude, it observes roll and pitch, which GNSS positions do
+  not (roll on a straight road). A gravity alignment, one rotation shared by all gravity factors,
+  absorbs the accelerometer's mounting offset (roll and pitch, prior deviation 0.05 rad): the
+  Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the reference's attitude at every stop,
+  whatever the heading. Deviation per submap 0.01 rad (the compensated accelerometer against the
+  reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
+- **Anchor**: the first submap is held at its pose (its frame is the reference's here); without
+  it the GNSS defines the frame.
+
+```bash
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100
+```
+
+Options: `gnss=`, `gravity=` (`false`: without the factor), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
+`map=`. It writes the optimized `submaps.csv` and `keyframes.csv` (moved with their submaps) and
+the map, and prints the keyframes' errors against the bag's `/localization/kinematic_state`.
+
+### GNSS of the Odaiba drive
+
+`/sensing/gnss/pose_with_covariance` at 5 Hz (Septentrio), against the reference: horizontal error
+median 1.1 m, the height 37 m above (the geoid) with a deviation of 3.9 m. `/sensing/gnss/fixed`
+is always true: it is not an RTK fix. None in the tunnel (136 s). For 100 s (900-1000 s of the
+bag) the positions are 20-27 m off while the receiver reports a deviation of 5 m (Mahalanobis
+distance ~3): consistent outliers.
+
+### Results (P2, Odaiba)
+
+The submaps of P1 (331, 6.8 km), the first held at the reference, the height offset estimated
+(`bias_sigma=0,0,100`):
+
+| keyframes against the reference | horizontal median / p95 / max | vertical median / p95 / max | drift over 100 m | over 400 m |
+|---|---|---|---|---|
+| odometry (P1) | 77 / 260 / 278 m | 446 / 1102 / 1163 m | 0.58 %, 0.66 deg | 1.53 %, 0.48 deg |
+| + GNSS | 0.88 / 4.7 / 5.5 m | 1.8 / 8.6 / 8.8 m | 0.54 %, 0.54 deg | 0.73 %, 0.24 deg |
+| + GNSS + gravity | 0.88 / 4.8 / 5.5 m | 1.1 / 3.0 / 3.3 m | 0.50 %, 0.48 deg | 0.55 %, 0.16 deg |
+
+| submaps' attitude against the reference (median / p90) | roll | pitch | yaw |
+|---|---|---|---|
+| + GNSS | 0.93 / 2.1 deg | 0.25 / 0.83 deg | 0.14 / 0.37 deg |
+| + GNSS + gravity | 0.23 / 0.82 deg | 0.11 / 0.32 deg | 0.17 / 0.37 deg |
+
+- The estimated height offset is 36.40 m (the geoid there: ~36.7 m); 939 of 978 GNSS
+  measurements are inliers. The estimated gravity alignment is 1.65 deg of pitch and -0.46 deg of
+  roll, as the stops showed (-1.64 and +0.34 deg, read the other way); 327 of 331 gravity factors
+  are inliers.
+- The largest errors: through the tunnel (no GNSS for 1.8 km) up to 5 m horizontally and 8 m in
+  height; under the consistent GNSS outliers 2.2-2.5 m (8-9 m with an isotropic rotation drift).
+  Elsewhere 0.3-1.5 m horizontally.
+- The drift over 100 m improves a little (0.58 to 0.54 %): GNSS does not bend the path locally.
+- **Gravity fixes roll**: with GNSS alone the submaps' roll stays off (GNSS positions cannot
+  observe it on straight roads, and the LiDAR odometry drifts in roll); at 60 m range 1 deg is
+  1 m. Against Autoware's map, each region's offset removed (the absolute error is the GNSS's),
+  the built map's median distance drops with gravity from 1.6 to 0.18 m, 1.9 to 0.40 m and 2.1 to
+  0.41 m in the regions where roll was off; near the start it is 0.14 m (72 % within 0.2 m).
+
+### Scale
+
+A synthetic 10 km x 10 km road grid (25 000 submaps of 20 m, 500 km of path; 4 GNSS
+measurements per submap):
+
+| loops | time | of which the factorizations |
+|---|---|---|
+| none | 3.1 s | 0.8 s (24 ms each) |
+| 5 000 (every 100 m to the next road) | 17 s | 14 s (380 ms each) |
+
+The rest of the pipeline at that scale (the odometry over 500 km of drive, at 5x real time) takes
+hours, so the solve stays on the CPU: a GPU solver (preconditioned conjugate gradients) would
+shorten seconds of an hours-long run. The GPU is for P3's registration between overlapping
+submaps, which dominates there.
