@@ -1,18 +1,22 @@
 // Optimizes the submaps written by autoware_mapping against the odometry and the GNSS of the
 // dataset (mapping::optimizeSubmaps), writes the map at the optimized poses and compares the
-// keyframes with the bag's localization. With moving, what moved through the new map (seen
-// through by the scans at the other keyframes, mapping::MapChangeDetector) is left out of it.
+// keyframes with the bag's localization. With reference_map, updates that map instead: the
+// submaps are aligned to it (mapping::MapMatcher), and the changes the dataset's scans see
+// (mapping::MapChangeDetector) are applied to its tiles. With moving, what moved through the new
+// map (seen through by the scans at the other keyframes) is left out of it.
 //
 //   autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> [key=value ...]
 //
 //   gnss=true            use /sensing/gnss/pose_with_covariance (gnss_*.csv of the dataset)
 //   gravity=true         use the IMU (imu_*.csv) and the wheel speed (velocity_*.csv)
 //   loops=true           close loops (mapping::LoopDetector)
-//   backend=cpu          cpu | cuda (the loops' alignments)
-//   anchor=true          hold the first submap at its pose
+//   backend=cpu          cpu | cuda (the alignments of the loops and to the reference map)
+//   anchor=true          hold the first submap at its pose (default false with reference_map)
+//   reference_map=       an Autoware map directory to update (written to <output_dir>/map)
 //   moving=false         remove moving objects from the new map (mapping::MapChangeDetector)
-//   region=500           [m] moving runs region by region (mapping::detectByRegion)
-//   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs'), for moving
+//   region=500           [m] the update and moving run region by region (mapping::detectByRegion)
+//   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs'), for the update
+//                        and moving
 //   scans=autoware       autoware | raw: the scans of the rays (raw: the LiDAR sweeps decoded
 //                        from the packets, raw_lidar/, deskewed with the dataset's twists;
 //                        Autoware's localization input is sampled down to too few points to
@@ -24,7 +28,8 @@
 //   map=true             write the tile map (<output_dir>/map)
 //
 // Writes <output_dir>/submaps.csv (the optimized origins, the layout of the submap directory's)
-// and <output_dir>/keyframes.csv (moved with their submaps).
+// and <output_dir>/keyframes.csv (moved with their submaps); with reference_map also
+// <output_dir>/map/changes.csv (see mapping::updateTileMap).
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -35,6 +40,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -63,7 +69,8 @@ struct Config
   bool gravity = true;
   bool loops = true;
   std::string backend = "cpu";
-  bool anchor = true;
+  std::optional<bool> anchor;
+  std::string reference_map;
   bool moving = false;
   double region = 500.0;
   Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
@@ -96,6 +103,8 @@ Config parseConfig(int argc, char ** argv)
       config.backend = options::parseChoice(key, value, {"cpu", "cuda"});
     } else if (key == "anchor") {
       config.anchor = options::parseBool(key, value);
+    } else if (key == "reference_map") {
+      config.reference_map = value;
     } else if (key == "region") {
       config.region = options::parseDouble(key, value);
     } else if (key == "moving") {
@@ -208,6 +217,38 @@ double secondsSince(const std::chrono::steady_clock::time_point & start)
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+/// The reference map updated with what the scans at the keyframes see, region by region.
+void updateMap(
+  const Eigen::Vector3d & origin, const KeyframeRays & rays, const mapping::TileMap & map,
+  double region_size, const std::string & output)
+{
+  const auto start = std::chrono::steady_clock::now();
+  const mapping::MapChangeDetector::Params params;
+  // the points of the tiles that overlap the box, a tile at a time
+  auto points = [&](
+                  const Eigen::AlignedBox2d & box,
+                  const std::function<void(const std::vector<Eigen::Vector3d> &)> & add) {
+    const Eigen::Vector2d center = box.center() + origin.head<2>();
+    for (const size_t tile : map.tilesNear(center, 0.5 * box.diagonal().norm())) {
+      std::vector<Eigen::Vector3d> points;
+      for (const auto & p : map.read(tile)) {
+        if (box.contains((p - origin).head<2>())) {
+          points.push_back(p - origin);
+        }
+      }
+      add(points);
+    }
+  };
+  const auto changes = mapping::detectByRegion(params, region_size, rays.origins(), points, rays);
+  const auto statistics = mapping::updateTileMap(
+    map, origin, mapping::MapChangeDetector(params), changes, output, mapping::MapUpdateParams{});
+  std::printf(
+    "update: %zu voxels removed, %zu added; %zu of %zu tiles updated (%zu new), %zu points "
+    "removed, %zu added, %.1f s\n",
+    changes.removed.size(), changes.added.size(), statistics.updated_tiles, statistics.tiles,
+    statistics.new_tiles, statistics.removed_points, statistics.added_points, secondsSince(start));
+}
+
 /// The new map of the submaps at `poses`; with `rays`, without what they see through (moving
 /// objects), region by region.
 void writeMap(
@@ -249,7 +290,7 @@ void writeMap(
       }
     };
     const auto changes =
-      mapping::detectByRegion(params, region_size, rays->origins(), points, *rays);
+      mapping::detectByRegion(params, region_size, rays->origins(), points, *rays, false);
     removed.insert(changes.removed.begin(), changes.removed.end());
     std::printf("moving: %zu voxels removed, %.1f s\n", removed.size(), secondsSince(start));
   }
@@ -321,7 +362,7 @@ int main(int argc, char ** argv)
     }
 
     mapping::SubmapOptimizationParams params;
-    params.anchor = config.anchor;
+    params.anchor = config.anchor.value_or(config.reference_map.empty());
     params.gravity = config.gravity;
     params.gnss_bias_mean = config.bias_mean;
     params.gnss_bias_sigma = config.bias_sigma;
@@ -330,17 +371,26 @@ int main(int argc, char ** argv)
     mapping::LoopDetector::Params loop_params;
     loop_params.alignment.registration.backend = backend;
     mapping::LoopDetector detector(submap_directory, submaps, loop_params);
-    const auto result =
-      config.loops
-        ? mapping::optimizeSubmapsWithLoops(submaps, keyframes, measurements, params, detector)
-        : mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
+    std::unique_ptr<mapping::TileMap> reference_map;
+    std::unique_ptr<mapping::MapMatcher> matcher;
+    if (!config.reference_map.empty()) {
+      reference_map = std::make_unique<mapping::TileMap>(config.reference_map);
+      mapping::MapMatcher::Params match_params;
+      match_params.alignment.registration.backend = backend;
+      matcher = std::make_unique<mapping::MapMatcher>(
+        submap_directory, submaps, origin, *reference_map, match_params);
+    }
+    const auto result = mapping::optimizeSubmapsWithAlignments(
+      submaps, keyframes, measurements, params,
+      {config.loops ? &detector : nullptr, matcher.get()});
     const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
     const auto & s = result.summary;
     const Eigen::Vector3d alignment = amcl_3d::logMap(result.gravity_alignment) * 180.0 / M_PI;
     std::printf(
-      "gravity %zu (inliers %zu)  alignment roll %.2f pitch %.2f deg  loops %zu (inliers %zu)\n",
+      "gravity %zu (inliers %zu)  alignment roll %.2f pitch %.2f deg  loops %zu (inliers %zu)  "
+      "map matches %zu (inliers %zu)\n",
       result.gravity_num, result.gravity_inliers, alignment.x(), alignment.y(), result.loop_num,
-      result.loop_inliers);
+      result.loop_inliers, result.map_match_num, result.map_match_inliers);
     std::printf(
       "submaps %zu  gnss %zu (inliers %zu)  bias %.3f %.3f %.3f\n"
       "optimization: %d rounds, %d iterations (%s), cost %.1f -> %.1f, %.3f s (solve %.3f s)\n",
@@ -366,11 +416,17 @@ int main(int argc, char ** argv)
       options::checkWritten(keyframe_file, output + "/keyframes.csv");
     }
     if (config.map) {
+      const bool rays_needed = reference_map || config.moving;
       std::unique_ptr<KeyframeRays> rays;
-      if (config.moving) {
+      if (rays_needed) {
         rays = std::make_unique<KeyframeRays>(dataset, moved, config.sensor, config.scans);
       }
-      writeMap(submap_directory, submaps, result.poses, rays.get(), config.region, output + "/map");
+      if (reference_map) {
+        updateMap(origin, *rays, *reference_map, config.region, output + "/map");
+      } else {
+        writeMap(
+          submap_directory, submaps, result.poses, rays.get(), config.region, output + "/map");
+      }
     }
   } catch (const std::exception & e) {
     std::cerr << "error: " << e.what() << '\n';

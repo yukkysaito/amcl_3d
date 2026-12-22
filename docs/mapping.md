@@ -1,15 +1,15 @@
 # Mapping
 
-Offline map building from a vehicle's LiDAR, wheel speed and IMU, in the `amcl_3d_mapping`
-package: a library on `amcl_3d_core` (plain C++ and Eigen, the same optional CUDA backend) and its
-tools. It is built in phases, each evaluated before the next:
+Offline map building from a vehicle's LiDAR, wheel speed and IMU, and the update of an existing
+map, in the `amcl_3d_mapping` package: a library on `amcl_3d_core` (plain C++ and Eigen, the same
+optional CUDA backend) and its tools. It is built in phases, each evaluated before the next:
 
 | phase | content | status |
 |---|---|---|
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
 | P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
-| P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | the alignment: a reference map of P6 |
+| P4 | update of an existing map (e.g. Autoware's): the submaps aligned to it (a reference map of P6), what changed added and removed, the changed tiles rewritten | this document |
 | P5 | removal of moving objects; scale (10 km x 10 km) | this document |
 | P6 | a map of many drives, kept up to date as drives are added | this document |
 
@@ -256,8 +256,8 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 - **Candidates** ([`LoopDetector`](../amcl_3d_mapping/include/amcl_3d_mapping/loop_closure.hpp)):
   for each submap, the nearest earlier one within 30 m (horizontally, at the current estimate)
   and at least 100 m back along the path; nearer ones the odometry relates already.
-- **Alignment** ([`SubmapAligner`](../amcl_3d_mapping/include/amcl_3d_mapping/submap_alignment.hpp)):
-  the points of the later submap (0.5 m voxel centroids) to the
+- **Alignment** ([`SubmapAligner`](../amcl_3d_mapping/include/amcl_3d_mapping/submap_alignment.hpp),
+  shared with the map update): the points of the later submap (0.5 m voxel centroids) to the
   distributions of the earlier one (1 m), `ScanRegistration` as the odometry's (on the CPU or
   CUDA), from the current relative pose.
 - **Global search**: `BranchAndBoundSearch` (the localizer's 3D-BBS-like search) over 15 m and
@@ -273,9 +273,9 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 - **Information**: the alignment's Hessian claims millimetres (thousands of points, as if
   independent), which would let one loop override the odometry; its covariance gets a floor of
   0.05 m and 2 mrad (`floorCovariance`: H^-1 + S^2, also for a singular H).
-- **Rounds** (`optimizeSubmapsWithLoops`): optimize, find loops at the optimized poses,
-  optimize with them; repeat while the loops change (at most 3 rounds). A loop verified before and aligned again within 0.5 m of where
-  it was is not searched again.
+- **Rounds** (`optimizeSubmapsWithAlignments`, with the loops): optimize, find loops at the
+  optimized poses, optimize with them; repeat while the loops change (at most 3 rounds). A loop
+  verified before and aligned again within 0.5 m of where it was is not searched again.
 
 ```bash
 ./kitti_mapping <kitti_dataset_dir> 06 <output_dir> backend=cuda
@@ -573,9 +573,100 @@ wheel speed, the obstacle segmentation's points and the cameras.
   session's removals near the tiles at once: the voxels of the whole map in memory.
 - Sessions are only added (none removed or replaced).
 - A reference map is set before the first drive: the drives of a database are not aligned to one
-  set later. The reference map itself is not updated (its tiles are not rewritten; the update of
-  an existing map is P4's).
+  set later. The reference map itself is not updated by the database (its tiles are not
+  rewritten): the update of an existing map is P4's (below).
 - A match to the reference map is confirmed without the search if the submap before matched and
   it converges within 0.5 m of that one's correction: the odometry between consecutive submaps
   must be right to the alignment's reach (about 0.25 m against flat ground), which a jump of the
   odometry would break.
+
+## Update of an existing map (P4)
+
+An existing map, e.g. Autoware's, that this package did not build (no submaps of its drives, so
+not a database of P6), updated with a new drive through it: the drive's submaps (P1) are held to
+the map, the scans at the keyframes show what changed, and the tiles that changed are rewritten.
+A map of P6 is updated by adding the drive instead.
+
+```
+submaps (P1) ──> map matches ──> optimizeSubmaps (odometry, gravity, matches as robust priors)
+                   ^   (repeat while they change)  │
+                   └───────────────────────────────┤
+                                                   v
+   keyframes moved with their submaps ──> MapChangeDetector (rays of the scans) ──> updateTileMap
+```
+
+- **Map matches** ([`MapMatcher`](../amcl_3d_mapping/include/amcl_3d_mapping/map_matching.hpp)):
+  each submap aligned to the map's points within 80 m of its origin by the loop closure's
+  `SubmapAligner` (the map frame is gravity aligned: no levelling). In the order of the path,
+  each submap starts from its pose corrected as the last match corrected its own: consecutive
+  submaps share the odometry's drift, so each starts within centimetres however far the drift has
+  gone (15 m on the drive below: 48 of 92 submaps matched from the odometry's poses, all 92 this
+  way, and in half the time). The global search runs only for the first submap of a run of
+  matches (P6's reference map: 556 to 215 s); the drive below was matched with it for every
+  submap, before. The tiles stay loaded while consecutive submaps use them.
+- **Graph**: the matches are robust priors on the submap poses (`PoseGraph::addPrior(...,
+  robust)`), weighted by graduated non-convexity as GNSS and loops: where the place changed, the
+  match keeps fewer points or fails, and the odometry bridges. The map defines the frame (no
+  anchor); GNSS is not needed.
+- **Changes** ([`MapChangeDetector`](../amcl_3d_mapping/include/amcl_3d_mapping/map_change.hpp),
+  P5's, with the voxels added too), 0.5 m voxels, region by region:
+  - a map voxel is removed if at least 3 scans saw it, none hit it, and no neighbour is
+    unobserved space (the erosion: without it, 380 000 ground points of the drive below were
+    removed);
+  - a voxel away from the map (more than a voxel from it: the alignment's error) is added if at
+    least 3 scans hit it and at least half of the scans that saw it: what moved through (traffic,
+    people) is seen through afterwards;
+- **Tiles** (`updateTileMap`): a tile with at least 20 changed voxels gets the points of its
+  removed voxels dropped and the added points (0.2 m centroids) inserted; the other tiles are
+  copied, so the output is a complete map; `changes.csv` lists the rewritten tiles.
+- **Scans**: the raw sweeps (`scans=raw`), as for the moving objects (P5): with Autoware's
+  1500-point scans a tree's crown got no hit and was removed.
+
+```bash
+./autoware_mapping <dataset_dir> <output_dir> scans=scans backend=cuda map=false
+./autoware_map_optimization <dataset_dir> <output_dir>/submaps <update_dir> \
+  reference_map=<autoware_map_dir> gnss=false scans=raw backend=cuda
+# <update_dir>/map: the updated map; <update_dir>/map/changes.csv
+```
+
+### Results (P4)
+
+A drive of 1.9 km in November (`2026-11-17`, 3605 scans, 92 submaps) against the Autoware map of
+the area (36 052 tiles), on an RTX 4090 and 20 threads:
+
+| keyframes against the bag's localization | horizontal median / p95 / max | vertical median / max |
+|---|---|---|
+| odometry (P1) | 0.94 / 13.0 / 14.2 m | 3.2 / 11.8 m |
+| matched to the map | **0.06 / 0.18 / 0.28 m** | **0.08 / 0.19 m** |
+
+- All 92 submaps matched and kept as inliers. 108 s in all: 57 s the matches (0.55 s per submap
+  in the first round, the global search's check included; 0.05 s once verified), 51 s the
+  changes over 1542 keyframes of raw sweeps; 0.9 GB at the peak. Region by region: 0.83 GB at
+  500 m regions (57 s the changes), 0.49 GB at 100 m (84 s), the same changed tiles.
+- Changes found: 17 000 voxels removed (72 000 points, 0.6 % of the map near the drive) and
+  24 000 added (138 000 points), in 360 tiles. The removed ones are mostly the outer crowns of
+  roadside trees and the tops of hedges, the trunks and branches kept: the trees in November
+  against a map from an earlier season, or pruned.
+- The localizer on the updated map: horizontal RMSE 0.071 m against 0.074 m on the original
+  (`autoware_evaluation`, the same drive).
+
+**Synthetic changes**, to have a ground truth: in a copy of the map along the drive, 15 objects
+deleted (their points above 0.3 m in 4 x 4 m columns, 5-25 m from the road; 28 000 points) and
+8 boxes inserted (2 x 2 x 2.5 m surfaces, 4-12 m from the road, in free space), all 4 m or more
+from what the drive itself shows changed (a box put where a vehicle is parked now must stay).
+[`synthetic_map_changes.py`](../amcl_3d_mapping/tools/synthetic_map_changes.py) makes and scores
+them.
+
+| | result |
+|---|---|
+| deleted objects restored (points within 0.3 m of an added point) | 45 % (13-60 % per object) |
+| inserted boxes removed | 51 % of the points; 72 % above their lowest 0.8 m |
+| other points of the map removed | 0.62 % (the real changes above) |
+
+- What stays of a box is its bottom (it shares voxels with the ground, which is hit) and its top
+  where nothing behind it at that height is in range (unobserved above it). Removing next to hit
+  map voxels too took 71 % of the boxes but 4.6 % of the rest of the map (where the ground fills
+  two voxel layers, the upper one goes).
+- Restoring needs the object's surfaces seen by 3 scans, more than a voxel from what remains, and
+  hit by half the scans that saw them: without the last condition 64 % came back, but four times
+  as many voxels were added (traffic and people).

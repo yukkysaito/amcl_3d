@@ -320,9 +320,10 @@ Offline map building, in the `amcl_3d_mapping` package (in progress): LiDAR odom
 wheel speed and IMU, submaps on disk and an Autoware divided point cloud map (`autoware_mapping`), a
 pose graph of the submaps with GNSS, gravity and loop closure (`autoware_map_optimization`;
 `kitti_mapping` runs the whole pipeline on KITTI), the removal of moving objects from a new map
-(`moving=true`), and a map of many drives kept up to date as drives are added, each aligned to the
+(`moving=true`), a map of many drives kept up to date as drives are added, each aligned to the
 others by loops across them and optimized with the part of the map around it
-(`autoware_map_database`). See [docs/mapping.md](docs/mapping.md).
+(`autoware_map_database`), and the update of an existing map such as Autoware's with a new drive
+(`autoware_map_optimization reference_map=`). See [docs/mapping.md](docs/mapping.md).
 
 ## Limitations
 

@@ -592,7 +592,8 @@ std::vector<std::vector<Eigen::Vector3f>> MapDatabase::findRemovals(
       }
     }
   };
-  const auto changes = detectByRegion(params_.changes, params_.region, origins, points, scan);
+  const auto changes =
+    detectByRegion(params_.changes, params_.region, origins, points, scan, false);
   // each voxel in the frame of the session's nearest submap
   std::vector<std::vector<Eigen::Vector3f>> by_submap(session.submaps.size());
   const double size = params_.changes.voxel_size;

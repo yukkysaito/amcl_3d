@@ -46,7 +46,8 @@ struct SubmapMeasurements
   std::vector<GnssMeasurement> gnss;
   std::vector<ImuSample> imu;
   std::vector<SpeedSample> speed;
-  std::vector<Loop> loops;  // robust relative poses
+  std::vector<Loop> loops;            // robust relative poses
+  std::vector<MapMatch> map_matches;  // robust poses in the frame of an existing map
 };
 
 /// The up direction of a submap measured by the accelerometer, per keyframe: the accelerometer's
@@ -86,7 +87,8 @@ struct SubmapOptimizationParams
   double yaw_drift = 8e-5;           // [rad/m]
   /// The first submap held at its pose (the frame of the map), with these deviations, if the
   /// first session has no GNSS measurement: the GNSS positions define the frame otherwise (its
-  /// first pose is the localization's at the bag's start, which may not be initialized yet).
+  /// first pose is the localization's at the bag's start, which may not be initialized yet), and
+  /// the map matches without the anchor.
   bool anchor = true;
   double anchor_translation_sigma = 0.01;  // [m]
   double anchor_rotation_sigma = 1e-4;     // [rad]
@@ -173,13 +175,20 @@ SubmapOptimizationResult optimizeSubmaps(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
   const SubmapMeasurements & measurements, const SubmapOptimizationParams & params);
 
-/// Loop closure around optimizeSubmaps(): optimizes, finds the loops at the optimized poses (with
-/// those of `measurements`), optimizes with them, and repeats while the loops found change, at
-/// most `rounds` times; the loops of the last round in `loops`.
-SubmapOptimizationResult optimizeSubmapsWithLoops(
+/// What optimizeSubmapsWithAlignments() aligns at the optimized poses; either may be null.
+struct SubmapAligners
+{
+  LoopDetector * loops = nullptr;
+  MapMatcher * map = nullptr;
+};
+/// Loop closure and map matching around optimizeSubmaps(): optimizes, finds the loops and the
+/// map matches at the optimized poses (added to those of `measurements`), optimizes with them,
+/// and repeats while what is found changes, at most `rounds` times. The measurements of the last
+/// round in `aligned`.
+SubmapOptimizationResult optimizeSubmapsWithAlignments(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
-  SubmapMeasurements measurements, const SubmapOptimizationParams & params, LoopDetector & detector,
-  int rounds = 3, std::vector<Loop> * loops = nullptr);
+  SubmapMeasurements measurements, const SubmapOptimizationParams & params,
+  const SubmapAligners & aligners, int rounds = 3, SubmapMeasurements * aligned = nullptr);
 
 /// The keyframes moved with their submaps from the origins of `submaps` to `poses` (in the order
 /// of `submaps`).
