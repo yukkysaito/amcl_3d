@@ -7,7 +7,6 @@
 #include <utility>
 #include <vector>
 
-#include "amcl_3d_core/twist_history.hpp"
 #include "amcl_3d_core/types.hpp"
 
 namespace autoware_dataset
@@ -85,21 +84,6 @@ struct RawScan
 /// merged. A sweep file holds float32 x, y, z (base frame), time after the sweep start [s] per
 /// point (decoded from the packets, see docs/evaluation.md).
 RawScan loadRawScan(const Dataset & dataset, int64_t stamp);
-
-/// The scans of a dataset by stamp, in the base frame: those of its scan directory, or with
-/// `raw` its decoded LiDAR sweeps deskewed with its twists.
-class ScanReader
-{
-public:
-  /// Throws std::runtime_error for `raw` without decoded sweeps.
-  ScanReader(const Dataset & dataset, bool raw);
-  amcl_3d::PointCloud operator()(int64_t stamp) const;
-
-private:
-  const Dataset & dataset_;
-  bool raw_;
-  amcl_3d::TwistHistory twists_;
-};
 
 /// The points of the Autoware map tiles (<map_dir>/pointcloud_map.pcd/<name>_<x>_<y>.pcd, 20 m
 /// tiles from (x, y)) within `margin` of `path` (xy, relative to `origin`), relative to `origin`.

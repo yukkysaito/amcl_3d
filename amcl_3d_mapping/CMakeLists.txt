@@ -1,0 +1,123 @@
+cmake_minimum_required(VERSION 3.14)
+project(amcl_3d_mapping VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Eigen3 REQUIRED)
+find_package(OpenMP)
+
+# Optional CUDA backend of the scan registration, as amcl_3d_core's.
+option(AMCL3D_USE_CUDA "Build the CUDA backend" OFF)
+if(AMCL3D_USE_CUDA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    if(CMAKE_VERSION VERSION_LESS 3.24)
+      message(FATAL_ERROR "Set CMAKE_CUDA_ARCHITECTURES (e.g. 86) or use CMake >= 3.24")
+    endif()
+    set(CMAKE_CUDA_ARCHITECTURES native)  # the GPU of the build machine
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+endif()
+
+# amcl_3d_core: the installed package (colcon), or in a standalone build (no ROS) the one next to
+# this package, built with it.
+find_package(ament_cmake QUIET)
+if(ament_cmake_FOUND)
+  find_package(amcl_3d_core REQUIRED)
+else()
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../amcl_3d_core ${CMAKE_CURRENT_BINARY_DIR}/amcl_3d_core)
+endif()
+
+# The library: plain C++ (Eigen and amcl_3d_core); ROS is not required.
+add_library(${PROJECT_NAME} SHARED
+  src/lidar_odometry.cpp
+  src/loop_closure.cpp
+  src/map_change.cpp
+  src/map_database.cpp
+  src/pose_graph.cpp
+  src/scan_registration.cpp
+  src/submap_alignment.cpp
+  src/submap_optimization.cpp
+  src/submap_store.cpp
+  src/voxel_moments_map.cpp
+)
+add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})
+set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>)
+target_include_directories(${PROJECT_NAME} PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(AMCL3D_USE_CUDA)
+  target_sources(${PROJECT_NAME} PRIVATE src/cuda/device_registration.cu)
+  target_compile_options(${PROJECT_NAME} PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)
+  target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
+else()
+  target_sources(${PROJECT_NAME} PRIVATE src/cuda/device_registration_stub.cpp)
+endif()
+target_link_libraries(${PROJECT_NAME} PUBLIC amcl_3d_core::amcl_3d_core Eigen3::Eigen)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(${PROJECT_NAME} PRIVATE OpenMP::OpenMP_CXX)
+else()
+  target_compile_options(${PROJECT_NAME} PRIVATE -Wno-unknown-pragmas)
+endif()
+
+# The tools on Autoware bags and KITTI (amcl_3d_core's dataset readers)
+option(AMCL3D_BUILD_TOOLS "Build the mapping tools" ON)
+if(AMCL3D_BUILD_TOOLS)
+  add_executable(autoware_mapping tools/autoware_mapping.cpp)
+  add_executable(autoware_map_optimization tools/autoware_map_optimization.cpp tools/scan_reader.cpp)
+  add_executable(autoware_map_database tools/autoware_map_database.cpp tools/scan_reader.cpp)
+  add_executable(kitti_mapping tools/kitti_mapping.cpp)
+  foreach(tool autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping)
+    target_link_libraries(${tool} ${PROJECT_NAME} amcl_3d_core::amcl_3d_datasets)
+  endforeach()
+endif()
+
+if(ament_cmake_FOUND)
+  install(DIRECTORY include/ DESTINATION include)
+  install(TARGETS ${PROJECT_NAME}
+    EXPORT ${PROJECT_NAME}Targets
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+  )
+  if(AMCL3D_BUILD_TOOLS)
+    install(TARGETS autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping
+      DESTINATION lib/${PROJECT_NAME})
+  endif()
+  ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
+  ament_export_dependencies(Eigen3 amcl_3d_core)
+
+  if(BUILD_TESTING)
+    find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_${PROJECT_NAME} test/test_mapping.cpp TIMEOUT 120)
+    target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
+    if(AMCL3D_USE_CUDA)
+      target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)
+    endif()
+  endif()
+  ament_package()
+else()
+  # Standalone build (no ROS): the library, its tools and its tests.
+  option(BUILD_TESTING "Build tests" ON)
+  if(BUILD_TESTING)
+    find_package(GTest REQUIRED)
+    enable_testing()
+    add_executable(test_${PROJECT_NAME} test/test_mapping.cpp)
+    target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME} GTest::gtest_main)
+    if(AMCL3D_USE_CUDA)
+      target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)
+    endif()
+    add_test(NAME test_${PROJECT_NAME} COMMAND test_${PROJECT_NAME})
+  endif()
+endif()
