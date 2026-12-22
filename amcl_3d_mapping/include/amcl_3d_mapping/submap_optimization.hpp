@@ -48,18 +48,26 @@ struct SubmapMeasurements
   std::vector<Loop> loops;  // robust relative poses
 };
 
-/// The up direction of a submap measured by the accelerometer.
+/// The up direction of a submap measured by the accelerometer, per keyframe: the accelerometer's
+/// mounting offset (the gravity alignment) acts in the body frame, so the keyframes' ups are not
+/// averaged in the submap frame before it is applied (a turn within the submap would mix it).
 struct SubmapGravity
 {
-  size_t submap = 0;                              // index in the submaps
-  Eigen::Vector3d up = Eigen::Vector3d::UnitZ();  // unit, submap frame
-  size_t sample_num = 0;
+  struct Observation
+  {
+    Eigen::Quaterniond attitude = Eigen::Quaterniond::Identity();  // the keyframe's, submap frame
+    Eigen::Vector3d up = Eigen::Vector3d::UnitZ();  // unit, the keyframe's body frame
+    size_t sample_num = 0;
+  };
+  size_t submap = 0;  // index in the submaps
+  std::vector<Observation> observations;
+  size_t sampleNum() const;
 };
 
 /// The up direction of each submap (with enough samples) from the IMU samples within its time
 /// span: the specific force less the vehicle's own acceleration, a ground vehicle's (d(speed)/dt
-/// along x, the centripetal speed x yaw rate along y and -speed x pitch rate along z), each sample
-/// rotated into the submap frame by its keyframe's orientation, averaged.
+/// along x, the centripetal speed x yaw rate along y and -speed x pitch rate along z), averaged
+/// per keyframe (the samples from it to the next) in the body frame.
 std::vector<SubmapGravity> measureGravity(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
   const std::vector<ImuSample> & imu, const std::vector<SpeedSample> & speed);

@@ -87,8 +87,21 @@ public:
   /// The position bias's prior: mean and standard deviation per axis; an axis of deviation 0 is
   /// not estimated but fixed at the mean. By default the bias is fixed at zero.
   void setPositionBias(const Eigen::Vector3d & mean, const Eigen::Vector3d & sigma);
-  /// The world's up (+z) seen from `node` measured as A `up` (node frame, e.g. from the
-  /// accelerometer), A the gravity alignment; information on the difference of the unit vectors.
+  /// An up direction measured in a body frame at `rotation` in the node's frame, e.g. by the
+  /// accelerometer at a keyframe; `weight` relative to the others of its factor.
+  struct GravityObservation
+  {
+    Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
+    Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+    double weight = 1.0;
+  };
+  /// The world's up (+z) seen from `node` measured as the weighted mean of rotation A up over the
+  /// observations, A the gravity alignment (applied in each body frame: the accelerometer's
+  /// mounting); information on the difference of the vectors.
+  void addGravity(
+    size_t node, const std::vector<GravityObservation> & observations,
+    const Eigen::Matrix3d & information, bool robust = true);
+  /// One observation in the node's frame.
   void addGravity(
     size_t node, const Eigen::Vector3d & up, const Eigen::Matrix3d & information,
     bool robust = true);

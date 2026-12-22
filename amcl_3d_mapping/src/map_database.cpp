@@ -146,10 +146,23 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       session.gnss.push_back(m);
     }
     for (const auto & g : readRows(path + "/gravity.csv")) {
-      session.gravity.push_back(
-        {std::stoul(g.at(0)),
-         Eigen::Vector3d(std::stod(g.at(1)), std::stod(g.at(2)), std::stod(g.at(3))),
-         std::stoul(g.at(4))});
+      // a keyframe's observation; a row of 5 columns is a database written before the
+      // observations per keyframe: the submap's up in its frame (the keyframes' averaged)
+      const bool averaged = g.size() == 5;
+      SubmapGravity::Observation o;
+      if (averaged) {
+        o.up = Eigen::Vector3d(std::stod(g.at(1)), std::stod(g.at(2)), std::stod(g.at(3)));
+        o.sample_num = std::stoul(g.at(4));
+      } else {
+        o.attitude = readPose({"0", "0", "0", g.at(1), g.at(2), g.at(3), g.at(4)}, 0).orientation;
+        o.up = Eigen::Vector3d(std::stod(g.at(5)), std::stod(g.at(6)), std::stod(g.at(7)));
+        o.sample_num = std::stoul(g.at(8));
+      }
+      const size_t submap = std::stoul(g.at(0));
+      if (session.gravity.empty() || session.gravity.back().submap != submap) {
+        session.gravity.push_back({submap, {}});
+      }
+      session.gravity.back().observations.push_back(o);
     }
     sessions_.push_back(std::move(session));
     removals_.emplace_back();
@@ -372,8 +385,11 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   writeFile(path + "/gnss.csv", gnss.str());
   auto gravity = rowStream();
   for (const auto & g : added.gravity) {
-    gravity << g.submap << ',' << g.up.x() << ',' << g.up.y() << ',' << g.up.z() << ','
-            << g.sample_num << '\n';
+    for (const auto & o : g.observations) {
+      gravity << g.submap << ',' << o.attitude.x() << ',' << o.attitude.y() << ',' << o.attitude.z()
+              << ',' << o.attitude.w() << ',' << o.up.x() << ',' << o.up.y() << ',' << o.up.z()
+              << ',' << o.sample_num << '\n';
+    }
   }
   writeFile(path + "/gravity.csv", gravity.str());
   auto removed = rowStream();

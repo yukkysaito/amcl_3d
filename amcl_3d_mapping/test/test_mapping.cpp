@@ -568,11 +568,17 @@ TEST(PoseGraph, GravityObservesRollThroughTheAlignment)
     graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.05, 0.005));
     graph.addPosition(i, Eigen::Vector3d::Zero(), truth[i].position, Eigen::Matrix3d::Identity());
   }
-  // the accelerometer reads up rotated by its mounting: 1.5 deg of pitch
+  // the accelerometer reads up rotated by its mounting: 1.5 deg of pitch; each submap turns 90 deg
+  // (three keyframes), so the mounting acts in a different direction of the submap at each
   const Eigen::Quaterniond mounting(Eigen::AngleAxisd(0.026, Eigen::Vector3d::UnitY()));
   for (size_t i = 0; i < truth.size(); ++i) {
     const Eigen::Vector3d up = truth[i].orientation.conjugate() * Eigen::Vector3d::UnitZ();
-    graph.addGravity(i, mounting * up, Eigen::Matrix3d::Identity() * 1e4);
+    std::vector<mapping::PoseGraph::GravityObservation> observations;
+    for (const double yaw : {0.0, 0.8, 1.6}) {
+      const Eigen::Quaterniond attitude(Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()));
+      observations.push_back({attitude, mounting * (attitude.conjugate() * up), 1.0});
+    }
+    graph.addGravity(i, observations, Eigen::Matrix3d::Identity() * 1e4);
   }
   // a loose prior, not to pull the estimate off the exact measurements
   graph.setGravityAlignment(Eigen::Vector3d(1.0, 1.0, 0.0));
@@ -610,9 +616,17 @@ TEST(SubmapOptimization, MeasuresGravityWhileTurning)
   const std::vector<mapping::SpeedSample> speeds{{-1000000000, speed}, {3000000000, speed}};
   const auto gravity = mapping::measureGravity({submap}, keyframes, imu, speeds);
   ASSERT_EQ(gravity.size(), 1u);
-  EXPECT_EQ(gravity[0].sample_num, imu.size());
+  EXPECT_EQ(gravity[0].sampleNum(), imu.size());
+  ASSERT_EQ(gravity[0].observations.size(), 2u);  // a keyframe each
+  // each keyframe's up, in the submap frame, is the submap's
   const Eigen::Vector3d expected = submap.origin.orientation.conjugate() * Eigen::Vector3d::UnitZ();
-  EXPECT_LT((gravity[0].up - expected).norm(), 1e-9);
+  for (const auto & o : gravity[0].observations) {
+    EXPECT_LT((o.attitude * o.up - expected).norm(), 1e-9);
+  }
+  EXPECT_LT(
+    gravity[0].observations[1].attitude.angularDistance(
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.1, Eigen::Vector3d::UnitZ()))),
+    1e-9);
 }
 
 TEST(LoopClosure, FloorCovarianceBoundsTheInformation)

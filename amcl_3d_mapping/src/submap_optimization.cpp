@@ -148,6 +148,15 @@ Pose alignToGnss(const Session & session, double min_extent)
   return fitYawAndTranslation(from, to, used);
 }
 
+size_t SubmapGravity::sampleNum() const
+{
+  size_t num = 0;
+  for (const auto & o : observations) {
+    num += o.sample_num;
+  }
+  return num;
+}
+
 std::vector<SubmapGravity> measureGravity(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
   const std::vector<ImuSample> & imu, const std::vector<SpeedSample> & speed)
@@ -157,8 +166,9 @@ std::vector<SubmapGravity> measureGravity(
     return result;
   }
   const auto index = indexOf(submaps);
-  std::vector<Eigen::Vector3d> sums(submaps.size(), Eigen::Vector3d::Zero());
-  std::vector<size_t> counts(submaps.size(), 0);
+  // the sums of the unit ups per keyframe (body frame)
+  std::vector<Eigen::Vector3d> sums(keyframes.size(), Eigen::Vector3d::Zero());
+  std::vector<size_t> counts(keyframes.size(), 0);
   for (const auto & sample : imu) {
     // the keyframe at or before the sample, of the submap whose time span holds it
     const auto next = std::upper_bound(
@@ -182,14 +192,23 @@ std::vector<SubmapGravity> measureGravity(
     if (up.norm() < 1.0) {
       continue;  // not a usable specific force (e.g. a missing sample)
     }
-    const Pose & origin = submaps[found->second].origin;
-    sums[found->second] +=
-      origin.orientation.conjugate() * (keyframe.pose.orientation * up.normalized());
-    ++counts[found->second];
+    const auto k = static_cast<size_t>(next - 1 - keyframes.begin());
+    sums[k] += up.normalized();
+    ++counts[k];
+  }
+  std::vector<SubmapGravity> gravity(submaps.size());
+  for (size_t k = 0; k < keyframes.size(); ++k) {
+    if (counts[k] > 0 && sums[k].norm() > 0.0) {
+      const size_t i = index.at(keyframes[k].submap);
+      gravity[i].observations.push_back(
+        {submaps[i].origin.orientation.conjugate() * keyframes[k].pose.orientation,
+         sums[k].normalized(), counts[k]});
+    }
   }
   for (size_t i = 0; i < submaps.size(); ++i) {
-    if (counts[i] >= kMinGravitySamples) {
-      result.push_back({i, sums[i].normalized(), counts[i]});
+    if (gravity[i].sampleNum() >= kMinGravitySamples) {
+      gravity[i].submap = i;
+      result.push_back(std::move(gravity[i]));
     }
   }
   return result;
@@ -240,8 +259,13 @@ SubmapOptimizationResult optimizeSessions(
       if (g.submap >= session.submaps.size()) {
         throw std::invalid_argument("optimizeSessions: a gravity of an unknown submap");
       }
-      if (!g.up.allFinite() || !(g.up.norm() > 0.0)) {
-        throw std::invalid_argument("optimizeSessions: a gravity direction not finite");
+      for (const auto & o : g.observations) {
+        if (!o.up.allFinite() || !(o.up.norm() > 0.0) || !o.attitude.coeffs().allFinite()) {
+          throw std::invalid_argument("optimizeSessions: a gravity direction not finite");
+        }
+      }
+      if (g.sampleNum() == 0) {
+        throw std::invalid_argument("optimizeSessions: a gravity without samples");
       }
     }
   }
@@ -385,7 +409,11 @@ SubmapOptimizationResult optimizeSessions(
     for (size_t s = 0; s < sessions.size(); ++s) {
       for (const auto & g : sessions[s].gravity) {
         if (isFree(first[s] + g.submap)) {
-          graph.addGravity(node[first[s] + g.submap], g.up, information);
+          std::vector<PoseGraph::GravityObservation> observations;
+          for (const auto & o : g.observations) {
+            observations.push_back({o.attitude, o.up, static_cast<double>(o.sample_num)});
+          }
+          graph.addGravity(node[first[s] + g.submap], observations, information);
           ++result.gravity_num;
         }
       }
