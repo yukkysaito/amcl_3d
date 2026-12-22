@@ -492,8 +492,14 @@ localization: 35.4-37.4 m per drive):
   Autoware map than the August one.
 - The drives agree with one another where they meet: the optimized poses against the loops'
   alignments, median 1-10 mm and 0.00-0.03 deg per pair of drives, 90 % within 2.2 cm.
-- The peak memory grows with the map: the removals of all the drives are read to write the tiles
-  (below, Limits).
+- The peak memory was the loop detection's: it keeps 256 submaps prepared (`cache_size`), which
+  the drives that meet others fill, and it was kept through the removals. Freed before them, and
+  a submap's points kept once in single precision (as stored; both copies were in double), adding
+  14:27 to the four others peaks at 2.75 GB instead of 5.86 GB (memory returned to the system at
+  once, `GLIBC_TUNABLES=glibc.malloc.trim_threshold=0:glibc.malloc.mmap_threshold=131072`, to
+  tell the steps apart; 7.8 GB above was with the default allocator), with the same loops and
+  removals: the loop detection 2.7 GB, the removals 2.1-2.3 GB (region 500 m), of which 0.5 GB is
+  the database itself, mostly the earlier drives' removals.
 
 **Drives that cannot be added yet**: the four other November bags (11-05, 11-06, 11-10, 11-12)
 recorded no LiDAR packets, IMU, GNSS or localization input; only the localization's output, the
@@ -503,6 +509,7 @@ wheel speed, the obstacle segmentation's points and the cameras.
 
 - The held part does not move when a session is added: a long drive without GNSS whose loops
   close a large cycle needs `optimize` to spread the correction.
-- The removals of all sessions are read for the tiles to write: a year of drives would want them
-  by tile.
+- The removals of all sessions are kept in memory (32 bytes per voxel; 17 M voxels after the five
+  drives) and read for the tiles to write: a year of drives would want them on disk, read by the
+  submaps near the tiles to write.
 - Sessions are only added (none removed or replaced).

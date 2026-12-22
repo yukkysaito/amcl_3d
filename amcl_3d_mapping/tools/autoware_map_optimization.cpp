@@ -230,18 +230,14 @@ void writeMap(
         extents[i].extend(p.head<2>());
       }
     }
-    auto points = [&](const Eigen::AlignedBox2d & box) {
-      std::vector<Eigen::Vector3d> points;
+    auto points = [&](
+                    const Eigen::AlignedBox2d & box,
+                    const std::function<void(const std::vector<Eigen::Vector3d> &)> & add) {
       for (size_t i = 0; i < submaps.size(); ++i) {
         if (extents[i].intersects(box)) {
-          for (const auto & p : pointsOf(i)) {
-            if (box.contains(p.head<2>())) {
-              points.push_back(p);
-            }
-          }
+          add(pointsOf(i));
         }
       }
-      return points;
     };
     const auto changes =
       mapping::detectByRegion(params, region_size, rays->origins(), points, *rays);

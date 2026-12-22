@@ -45,10 +45,8 @@ std::shared_ptr<const LoopDetector::Submap> LoopDetector::submap(size_t index)
     recent_.splice(recent_.begin(), recent_, found->second.second);
     return found->second.first;
   }
-  std::vector<Eigen::Vector3d> points;
-  for (const auto & p : readSubmapPoints(directories_[session_[index]], submaps_[index].id)) {
-    points.push_back(p.cast<double>());
-  }
+  const auto points = std::make_shared<const std::vector<Eigen::Vector3f>>(
+    readSubmapPoints(directories_[session_[index]], submaps_[index].id));
   auto prepared = std::make_shared<const Submap>(Submap{
     AlignmentSource(points, params_.source_voxel_size),
     AlignmentTarget(points, params_.target_map)});
