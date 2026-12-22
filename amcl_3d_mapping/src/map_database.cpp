@@ -675,6 +675,19 @@ void MapDatabase::forEachRemoval(
   }
 }
 
+void MapDatabase::forEachRemovedVoxel(
+  const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const
+{
+  for (size_t s = 0; s < removals_.size(); ++s) {
+    forEachRemoval(
+      s, [](const RemovalGroup &) { return true; },
+      [&](size_t submap, const Eigen::Vector3d & point) {
+        const Pose & pose = poses_[submap];
+        visit(s, pose.position + pose.orientation * point);
+      });
+  }
+}
+
 void MapDatabase::writeSessions() const
 {
   auto sessions = rowStream();

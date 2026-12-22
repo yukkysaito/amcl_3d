@@ -108,6 +108,7 @@ if(ament_cmake_FOUND)
   if(AMCL3D_BUILD_TOOLS)
     install(TARGETS autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping
       DESTINATION lib/${PROJECT_NAME})
+    install(PROGRAMS tools/autoware_dense_scans.py DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
   ament_export_dependencies(Eigen3 amcl_3d_core)

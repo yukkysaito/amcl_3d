@@ -171,7 +171,14 @@ public:
   /// session or a reference map already, std::runtime_error if the map cannot be read.
   void setReference(const std::string & directory);
 
+  /// Calls visit(session, centre) for each voxel a session saw through (map frame, relative to
+  /// origin()), as the map is written now (at the submaps' poses).
+  void forEachRemovedVoxel(
+    const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const;
+
   size_t sessionNum() const { return names_.size(); }
+  /// The reference map, or null.
+  const TileMap * referenceMap() const { return reference_map_.get(); }
   size_t frozenNum() const;
   bool hasReference() const { return reference_map_ != nullptr; }
   const Eigen::Vector3d & gnssBias() const { return gnss_bias_; }

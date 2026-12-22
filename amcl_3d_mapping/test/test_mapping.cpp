@@ -1257,6 +1257,16 @@ TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
   EXPECT_LT(written[1], 20u);  // of about 200 (0.2 m voxels) before
   EXPECT_GT(written[2], 150u);
 
+  // what the second drive saw through, in the map frame: where the first drive's box stood
+  size_t through_box = 0;
+  database.forEachRemovedVoxel([&](size_t session, const Eigen::Vector3d & centre) {
+    if (std::abs(centre.x()) < 1.2 && std::abs(centre.y() - 15.0) < 1.2 && centre.z() > 0.5) {
+      EXPECT_EQ(session, 1u);
+      ++through_box;
+    }
+  });
+  EXPECT_GT(through_box, 10u);
+
   // reopened, the whole map rewritten with the removals read from disk: the same map
   auto rewrite = [&] {
     std::filesystem::remove(directory + "/map/poses.csv");

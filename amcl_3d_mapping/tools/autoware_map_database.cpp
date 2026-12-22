@@ -6,6 +6,7 @@
 //   autoware_map_database <database_dir> map
 //   autoware_map_database <database_dir> freeze [update=true]
 //   autoware_map_database <database_dir> reference <map_dir>
+//   autoware_map_database <database_dir> preview [voxel=0.5]
 //   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
 //
 // add optimizes the session and the submaps within local_radius of it, the others held;
@@ -15,7 +16,9 @@
 // freeze update=true also rewrites its tiles that the drives added since reach (what changed).
 // reference, before the first drive: a finalized map that the database did not build (e.g.
 // Autoware's tile map, in the same map frame), to which each drive added is aligned; the
-// database writes only the tiles beyond it.
+// database writes only the tiles beyond it. preview writes the map, the reference map and what
+// the drives saw through, thinned to a voxel each, for a viewer (<database_dir>/preview/).
+// Long steps print "progress <fraction> <stage>" lines.
 //
 //   name=                the session's name (default: the submap directory's parent's name)
 //   dataset=             the drive's dataset (extract_autoware_dataset.py): its GNSS, IMU and
@@ -50,6 +53,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "amcl_3d_mapping/map_database.hpp"
@@ -147,6 +151,79 @@ void printMap(mapping::MapDatabase & database)
     map.tiles.tile_num, map.tiles.point_num, map.seconds);
 }
 
+/// The points of a tile map, one per voxel (the first), relative to `origin`, as float32 x, y, z
+/// to `path`. Returns the points written.
+size_t writePreview(
+  const mapping::TileMap & map, const Eigen::Vector3d & origin, double voxel,
+  const std::string & path, const std::string & stage)
+{
+  std::ofstream out(path, std::ios::binary);
+  std::unordered_set<uint64_t> seen;
+  size_t written = 0;
+  for (size_t t = 0; t < map.tiles().size(); ++t) {
+    if (t % 100 == 0) {
+      std::printf(
+        "progress %.3f %s\n", static_cast<double>(t) / static_cast<double>(map.tiles().size()),
+        stage.c_str());
+      std::fflush(stdout);
+    }
+    for (const auto & p : map.read(t)) {
+      const Eigen::Vector3d relative = p - origin;
+      const Eigen::Array3d cell = (relative / voxel).array().floor() + (1 << 20);
+      if ((cell < 0.0).any() || (cell >= (1 << 21)).any()) {
+        continue;  // beyond 2^20 voxels of the origin
+      }
+      const auto key = static_cast<uint64_t>(cell.x()) << 42 |
+                       static_cast<uint64_t>(cell.y()) << 21 | static_cast<uint64_t>(cell.z());
+      if (seen.insert(key).second) {
+        const Eigen::Vector3f point = relative.cast<float>();
+        out.write(reinterpret_cast<const char *>(point.data()), 3 * sizeof(float));
+        ++written;
+      }
+    }
+  }
+  if (!out) {
+    throw std::runtime_error("cannot write " + path);
+  }
+  return written;
+}
+
+/// The preview of the database (for a viewer) in <database_dir>/preview/: map.bin, the written
+/// map's points; reference.bin, the reference map's; both one per voxel, float32 x, y, z relative
+/// to map_origin.csv; removed.bin, the centres of the voxels the sessions saw through, the same.
+void writePreviews(
+  const mapping::MapDatabase & database, const std::string & directory, double voxel)
+{
+  const std::string preview = directory + "/preview";
+  std::filesystem::create_directories(preview);
+  if (!std::filesystem::exists(directory + "/map/pointcloud_map_metadata.yaml")) {
+    throw std::runtime_error("no map written yet (map)");
+  }
+  const size_t map_points = writePreview(
+    mapping::TileMap(directory + "/map"), database.origin(), voxel, preview + "/map.bin",
+    "the map's preview");
+  size_t reference_points = 0;
+  std::filesystem::remove(preview + "/reference.bin");
+  if (database.referenceMap() != nullptr) {
+    reference_points = writePreview(
+      *database.referenceMap(), database.origin(), voxel, preview + "/reference.bin",
+      "the reference map's preview");
+  }
+  std::ofstream removed(preview + "/removed.bin", std::ios::binary);
+  size_t removed_num = 0;
+  database.forEachRemovedVoxel([&](size_t, const Eigen::Vector3d & centre) {
+    const Eigen::Vector3f point = centre.cast<float>();
+    removed.write(reinterpret_cast<const char *>(point.data()), 3 * sizeof(float));
+    ++removed_num;
+  });
+  if (!removed) {
+    throw std::runtime_error("cannot write " + preview + "/removed.bin");
+  }
+  std::printf(
+    "preview: %zu map points, %zu reference points, %zu voxels seen through (%.2f m voxels)\n",
+    map_points, reference_points, removed_num, voxel);
+}
+
 double median(std::vector<double> values)
 {
   if (values.empty()) {
@@ -157,12 +234,15 @@ double median(std::vector<double> values)
 }
 
 /// The session's keyframes (the last session's, moved with its submaps) against the dataset's
-/// localization (in the database's frame).
+/// localization (in the database's frame), also written per keyframe to
+/// <database_dir>/sessions/<name>/localization_errors.csv: stamp [ns], horizontal, vertical [m]
+/// (signed: the keyframe's height less the localization's).
 void printErrors(
-  const std::string & database_directory, size_t session, const autoware_dataset::Dataset & dataset,
-  const Eigen::Vector3d & origin)
+  const std::string & database_directory, size_t session, const std::string & name,
+  const autoware_dataset::Dataset & dataset, const Eigen::Vector3d & origin)
 {
   std::vector<double> horizontal, vertical;
+  std::ofstream errors(database_directory + "/sessions/" + name + "/localization_errors.csv");
   std::ifstream file(database_directory + "/keyframes.csv");
   std::string line;
   while (std::getline(file, line)) {
@@ -183,6 +263,7 @@ void printErrors(
     const Eigen::Vector3d error = Eigen::Vector3d(v[3], v[4], v[5]) - truth;
     horizontal.push_back(error.head<2>().norm());
     vertical.push_back(std::abs(error.z()));
+    errors << stamp << ',' << horizontal.back() << ',' << error.z() << '\n';
   }
   std::printf(
     "the session against its localization: horizontal median %.3f m, vertical median %.3f m "
@@ -198,6 +279,7 @@ int main(int argc, char ** argv)
                  "       autoware_map_database <database_dir> map\n"
                  "       autoware_map_database <database_dir> freeze [update=true]\n"
                  "       autoware_map_database <database_dir> reference <map_dir>\n"
+                 "       autoware_map_database <database_dir> preview [voxel=0.5]\n"
                  "       autoware_map_database <database_dir> optimize [key=value ...]\n";
     return 1;
   }
@@ -223,6 +305,22 @@ int main(int argc, char ** argv)
         "map: %zu submaps new or moved, %zu tiles rewritten (%zu frozen ones updated); %zu "
         "sessions frozen\n",
         map.moved_submaps, map.tiles.tile_num, map.updated_tiles, database.frozenNum());
+      return 0;
+    }
+    if (command == "preview") {
+      double voxel = 0.5;
+      for (int i = 3; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg.rfind("voxel=", 0) != 0) {
+          throw std::invalid_argument("preview takes voxel= only");
+        }
+        voxel = std::stod(arg.substr(6));
+        if (!(voxel > 0.0)) {
+          throw std::invalid_argument("voxel must be positive");
+        }
+      }
+      const mapping::MapDatabase database(database_directory, databaseParams(Config{}));
+      writePreviews(database, database_directory, voxel);
       return 0;
     }
     if (command == "reference") {
@@ -252,7 +350,7 @@ int main(int argc, char ** argv)
     }
     if (command != "add" || argc < 4) {
       throw std::invalid_argument(
-        "expected add <submap_dir>, optimize, map, freeze or reference <map_dir>");
+        "expected add <submap_dir>, optimize, map, freeze, reference <map_dir> or preview");
     }
     const std::string submap_directory = argv[3];
     const Config config = parseConfig(argc, argv, 4, command);
@@ -346,7 +444,8 @@ int main(int argc, char ** argv)
       std::printf("seen through: %zu voxels, %.1f s\n", added.removed_voxels, added.change_seconds);
     }
     if (dataset) {
-      printErrors(database_directory, database.sessionNum() - 1, *dataset, database.origin());
+      printErrors(
+        database_directory, database.sessionNum() - 1, input.name, *dataset, database.origin());
     }
     if (config.map) {
       printMap(database);

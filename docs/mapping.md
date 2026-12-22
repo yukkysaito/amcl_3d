@@ -55,7 +55,9 @@ scan ──> LidarOdometry ──(keyframes)──> SubmapWriter ──> submaps
 ## Tool
 
 ```bash
-extract_autoware_dataset.py <rosbag_dir> <dataset_dir>   # then the dense scans, see below
+extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
+autoware_dense_scans.py <rosbag_dir> <dataset_dir> --map <autoware_map_dir> \
+  --vehicle-model j6_gen2 --sensor-model aip_x2_gen2 --vehicle-id <id>   # Autoware's environment
 ./autoware_mapping <dataset_dir> <output_dir> start=25 backend=cuda
 ```
 
@@ -71,8 +73,11 @@ The scans are Autoware's concatenated clouds before its downsampling for NDT
 (`/sensing/lidar/concatenated/pointcloud`, ~116 000 points after 0.1 m voxels), rebuilt from the
 bag's LiDAR packets by Autoware's sensing launch and stored as the dataset's `scans_dense/`, in the
 format of `scans/` ([evaluation](evaluation.md#dense-scans-and-distribution-to-distribution-matching)).
-Autoware's 1500-point NDT input is too sparse for a map. The repository has no tool for this step
-yet: it replays the bag through Autoware in real time, outside it.
+Autoware's 1500-point NDT input is too sparse for a map. `autoware_dense_scans.py` replays the bag's
+LiDAR packets, IMU and vehicle status through Autoware's sensing (the logging simulator, in its own
+DDS domain on the loopback interface), in real time, records the concatenated clouds and keeps one
+point per 0.1 m voxel of each, named by the stamp of the bag's localization scan it goes with. The
+vehicle id selects the sensors' calibration: bags do not always tell it.
 
 ## Results (P1, Odaiba)
 
@@ -465,6 +470,12 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 # or extend an existing map: set it before the first drive
 ./autoware_map_database <database_dir> reference <autoware_map_dir>
 ```
+
+`preview [voxel=0.5]` writes the map, the reference map and the voxels the drives saw through,
+thinned to one point per voxel, for a viewer (`preview/*.bin`, float32 x, y, z from
+`map_origin.csv`). `add` also writes each keyframe's error against the drive's localization
+(`sessions/<name>/localization_errors.csv`). The [GUI](../amcl_3d_mapping_gui/README.md) runs all
+of this.
 
 Layout of the database: see `MapDatabase`; the submap directories stay where they are, recorded
 relative to the database: keep them beside it (e.g. in it), and move or back up the whole folder.

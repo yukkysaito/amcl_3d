@@ -1,0 +1,404 @@
+## The 3D view of a map database: the map's points (its preview), the reference map's, what the
+## drives saw through, each drive's path, the loops, the frozen and the reference tiles. Orbit
+## with the left button, pan with the right or middle one (or shift), zoom with the wheel;
+## click a path to select its drive, double-click to centre there.
+class_name MapViewer
+extends SubViewportContainer
+
+signal session_picked(index: int)  ## -1: none
+
+const POINTS_PER_MESH := 1_000_000
+const PALETTE := [
+	Color("#4cc9f0"), Color("#f72585"), Color("#b5e48c"), Color("#ffb703"), Color("#9d4edd"),
+	Color("#06d6a0"), Color("#ff6b6b"), Color("#48bfe3"), Color("#f4a261"), Color("#e9c46a"),
+]
+
+## The layers' visibility, by name.
+var layers := {
+	"map": true, "reference": true, "removed": false, "paths": true, "loops": true,
+	"frozen": false, "reference_tiles": false,
+}
+var color_by_error := false
+var point_size := 2.0:
+	set(value):
+		point_size = value
+		for material in [_map_material, _reference_material, _removed_material]:
+			material.set_shader_parameter("point_size", value)
+
+var _viewport := SubViewport.new()
+var _camera := Camera3D.new()
+var _frame := Node3D.new()  ## the map frame (z up) in Godot's (y up)
+var _nodes := {}  ## layer name -> Node3D
+var _model: MapDatabaseModel
+var _selected := -1
+var _map_material := ShaderMaterial.new()
+var _reference_material := ShaderMaterial.new()
+var _removed_material := ShaderMaterial.new()
+var _line_material := StandardMaterial3D.new()  ## paths and loops: over the points
+var _tile_material := StandardMaterial3D.new()  ## tile outlines: on the ground, faint
+
+# the orbit
+var _target := Vector3.ZERO  ## map frame
+var _distance := 300.0
+var _yaw := -PI / 2.0
+var _pitch := 0.9
+var _dragging := -1
+var _drag_moved := 0.0
+
+
+func _ready() -> void:
+	stretch = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_viewport.msaa_3d = Viewport.MSAA_2X
+	_viewport.handle_input_locally = false
+	add_child(_viewport)
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color(0.08, 0.09, 0.11)
+	var world_environment := WorldEnvironment.new()
+	world_environment.environment = environment
+	_viewport.add_child(world_environment)
+	_camera.far = 100000.0
+	_camera.near = 0.5
+	_viewport.add_child(_camera)
+	# map (x, y, z) -> Godot (x, z, -y)
+	_frame.basis = Basis(Vector3(1, 0, 0), Vector3(0, 0, -1), Vector3(0, 1, 0))
+	_viewport.add_child(_frame)
+	for name in layers:
+		var node := Node3D.new()
+		node.name = name
+		_frame.add_child(node)
+		_nodes[name] = node
+	var shader: Shader = load("res://shaders/points.gdshader")
+	for material in [_map_material, _reference_material, _removed_material]:
+		material.shader = shader
+		material.set_shader_parameter("point_size", point_size)
+	_reference_material.set_shader_parameter("dim", 0.45)
+	_removed_material.set_shader_parameter("mode", 1)
+	_removed_material.set_shader_parameter("color", Color("#ff3b30"))
+	_line_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_line_material.vertex_color_use_as_albedo = true
+	_line_material.no_depth_test = true  # the paths and loops over the points
+	_line_material.render_priority = 1
+	_tile_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_tile_material.vertex_color_use_as_albedo = true
+	_tile_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_update_camera()
+
+
+## Shows `model` (its preview files if written). Keeps the view unless `frame_all`.
+func show_model(model: MapDatabaseModel, frame_all: bool) -> void:
+	_model = model
+	for node in _nodes.values():
+		for child in node.get_children():
+			child.queue_free()
+	if model == null:
+		return
+	var z_range := _load_points(model.directory + "/preview/map.bin", _nodes["map"], _map_material)
+	var reference_range := _load_points(model.directory + "/preview/reference.bin", _nodes["reference"], _reference_material)
+	_load_points(model.directory + "/preview/removed.bin", _nodes["removed"], _removed_material)
+	if z_range == Vector2.ZERO:
+		z_range = reference_range
+	if z_range != Vector2.ZERO:
+		for material in [_map_material, _reference_material]:
+			material.set_shader_parameter("z_min", z_range.x)
+			material.set_shader_parameter("z_max", z_range.y)
+	_build_paths()
+	_build_loops()
+	_build_tiles()
+	_apply_layers()
+	if frame_all:
+		frame_everything()
+
+
+func set_layer(name: String, visible_: bool) -> void:
+	layers[name] = visible_
+	_apply_layers()
+
+
+func set_color_by_error(value: bool) -> void:
+	color_by_error = value
+	_build_paths()
+
+
+func select_session(index: int) -> void:
+	_selected = index
+	_build_paths()
+
+
+## Centres on a drive's path.
+func frame_session(index: int) -> void:
+	if _model == null or index < 0 or index >= _model.sessions.size():
+		return
+	_frame_points(_model.sessions[index].keyframes)
+
+
+func frame_everything() -> void:
+	if _model == null:
+		return
+	var all := PackedVector3Array()
+	for s in _model.sessions:
+		all.append_array(s.keyframes)
+	if all.is_empty():
+		all = _sample_points()
+	_frame_points(all)
+
+
+func _frame_points(points: PackedVector3Array) -> void:
+	if points.is_empty():
+		return
+	var box := AABB(points[0], Vector3.ZERO)
+	for p in points:
+		box = box.expand(p)
+	_target = box.get_center()
+	_distance = clampf(box.size.length() * 0.9, 30.0, 50000.0)
+	_update_camera()
+
+
+func _sample_points() -> PackedVector3Array:
+	var samples := PackedVector3Array()
+	for node in [_nodes["map"], _nodes["reference"]]:
+		for child in node.get_children():
+			var mesh: ArrayMesh = (child as MeshInstance3D).mesh
+			var aabb := mesh.get_aabb()
+			samples.append(aabb.position)
+			samples.append(aabb.end)
+	return samples
+
+
+## Points of a preview file (float32 x, y, z) in meshes of POINTS_PER_MESH; their height range
+## (2nd and 98th percentiles of a sample), or zero if none.
+func _load_points(path: String, parent: Node3D, material: Material) -> Vector2:
+	if not FileAccess.file_exists(path):
+		return Vector2.ZERO
+	var points := FileAccess.get_file_as_bytes(path).to_vector3_array()
+	if points.is_empty():
+		return Vector2.ZERO
+	for first in range(0, points.size(), POINTS_PER_MESH):
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = points.slice(first, first + POINTS_PER_MESH)
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_POINTS, arrays)
+		mesh.surface_set_material(0, material)
+		var instance := MeshInstance3D.new()
+		instance.mesh = mesh
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(instance)
+	var heights := PackedFloat32Array()
+	var step := maxi(1, points.size() / 20000)
+	for i in range(0, points.size(), step):
+		heights.append(points[i].z)
+	heights.sort()
+	return Vector2(heights[int(heights.size() * 0.02)], heights[int(heights.size() * 0.98)])
+
+
+func _session_color(index: int) -> Color:
+	return PALETTE[index % PALETTE.size()]
+
+
+## The colour of a localization error: green at 0, yellow at 0.25 m, red from 0.5 m.
+static func _error_color(error: float) -> Color:
+	if error < 0.0:
+		return Color(0.5, 0.5, 0.5)
+	var t := clampf(error / 0.5, 0.0, 1.0)
+	return Color(0.2, 0.85, 0.3).lerp(Color(1.0, 0.85, 0.1), minf(t * 2.0, 1.0)).lerp(
+		Color(1.0, 0.25, 0.2), maxf(t * 2.0 - 1.0, 0.0))
+
+
+func _build_paths() -> void:
+	var node: Node3D = _nodes["paths"]
+	for child in node.get_children():
+		child.queue_free()
+	if _model == null:
+		return
+	for s in _model.sessions:
+		if s.keyframes.size() < 2:
+			continue
+		var colors := PackedColorArray()
+		colors.resize(s.keyframes.size())
+		var base := _session_color(s.index)
+		if _selected >= 0 and s.index != _selected:
+			base = base.darkened(0.6)
+		for i in s.keyframes.size():
+			colors[i] = _error_color(s.errors[i]) if color_by_error else base
+		if s.index == _selected:
+			colors = PackedColorArray(Array(colors).map(func(c: Color) -> Color: return c.lightened(0.25)))
+		# raised a little above the ground the keyframes are 2 m above (the base frame)
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = s.keyframes
+		arrays[Mesh.ARRAY_COLOR] = colors
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
+		mesh.surface_set_material(0, _line_material)
+		var instance := MeshInstance3D.new()
+		instance.mesh = mesh
+		node.add_child(instance)
+		if s.index == _selected:  # a second strip just above: a thicker line
+			var above := MeshInstance3D.new()
+			above.mesh = mesh
+			above.position = Vector3(0, 0, 0.3)
+			node.add_child(above)
+
+
+func _build_loops() -> void:
+	var node: Node3D = _nodes["loops"]
+	if _model == null or _model.loops.is_empty():
+		return
+	var vertices := PackedVector3Array()
+	var colors := PackedColorArray()
+	for loop in _model.loops:
+		if loop.x >= _model.poses.size() or loop.y >= _model.poses.size():
+			continue
+		var across := _model.session_of_submap(loop.x) != _model.session_of_submap(loop.y)
+		var color := Color("#ffd60a") if across else Color("#8d99ae")
+		vertices.append(_model.poses[loop.x] + Vector3(0, 0, 1))
+		vertices.append(_model.poses[loop.y] + Vector3(0, 0, 1))
+		colors.append(color)
+		colors.append(color)
+	node.add_child(_lines(vertices, colors))
+
+
+func _build_tiles() -> void:
+	if _model == null:
+		return
+	var heights := _ground_heights()
+	var frozen := PackedVector2Array()
+	for tile in _model.frozen_tiles:
+		frozen.append(Vector2(tile) * _model.tile_size)  # TileIndex: absolute
+	_nodes["frozen"].add_child(_tile_outlines(frozen, _model.tile_size, Color("#00b4d8", 0.45), heights))
+	if _model.reference != "":
+		var tiles := MapDatabaseModel.read_tiles(_model.reference)
+		_nodes["reference_tiles"].add_child(
+			_tile_outlines(tiles["corners"], tiles["size"], Color("#adb5bd", 0.35), heights))
+
+
+## The keyframes' heights less 2 m (about the ground) on a 100 m grid, and their median.
+func _ground_heights() -> Dictionary:
+	var cells := {}
+	var all := PackedFloat32Array()
+	for s in _model.sessions:
+		for p in s.keyframes:
+			cells[Vector2i(floori(p.x / 100.0), floori(p.y / 100.0))] = p.z - 2.0
+			all.append(p.z - 2.0)
+	all.sort()
+	return {"cells": cells, "median": all[all.size() / 2] if not all.is_empty() else 0.0}
+
+
+## Squares of `size` from absolute lower-left corners, at the ground height around each.
+func _tile_outlines(corners: PackedVector2Array, size: float, color: Color, heights: Dictionary) -> MeshInstance3D:
+	var vertices := PackedVector3Array()
+	var colors := PackedColorArray()
+	var o := Vector2(_model.origin.x, _model.origin.y)
+	for corner in corners:
+		var c := corner - o
+		var cell := Vector2i(floori((c.x + size / 2) / 100.0), floori((c.y + size / 2) / 100.0))
+		var z: float = heights["cells"].get(cell, heights["median"])
+		var square := [Vector3(c.x, c.y, z), Vector3(c.x + size, c.y, z),
+			Vector3(c.x + size, c.y + size, z), Vector3(c.x, c.y + size, z)]
+		for i in 4:
+			vertices.append(square[i])
+			vertices.append(square[(i + 1) % 4])
+			colors.append(color)
+			colors.append(color)
+	return _lines(vertices, colors, _tile_material)
+
+
+func _lines(vertices: PackedVector3Array, colors: PackedColorArray, material: Material = _line_material) -> MeshInstance3D:
+	var instance := MeshInstance3D.new()
+	if vertices.is_empty():
+		return instance
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	mesh.surface_set_material(0, material)
+	instance.mesh = mesh
+	return instance
+
+
+func _apply_layers() -> void:
+	for name in layers:
+		_nodes[name].visible = layers[name]
+
+
+func _update_camera() -> void:
+	_pitch = clampf(_pitch, 0.05, PI / 2.0 - 0.01)
+	var offset := Vector3(cos(_pitch) * cos(_yaw), cos(_pitch) * sin(_yaw), sin(_pitch)) * _distance
+	var eye := _frame.basis * (_target + offset)
+	var target := _frame.basis * _target
+	_camera.position = eye
+	_camera.look_at(target, Vector3.UP)
+	_camera.far = maxf(10000.0, _distance * 20.0)
+	_camera.near = clampf(_distance * 0.001, 0.05, 5.0)
+
+
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index == MOUSE_BUTTON_WHEEL_UP and button.pressed:
+			_distance = maxf(2.0, _distance * 0.85)
+			_update_camera()
+		elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN and button.pressed:
+			_distance = minf(100000.0, _distance / 0.85)
+			_update_camera()
+		elif button.pressed:
+			_dragging = button.button_index
+			_drag_moved = 0.0
+			if button.double_click and button.button_index == MOUSE_BUTTON_LEFT:
+				_centre_at(button.position)
+		else:
+			if button.button_index == MOUSE_BUTTON_LEFT and _drag_moved < 4.0:
+				_pick(button.position)
+			_dragging = -1
+		accept_event()
+	elif event is InputEventMouseMotion and _dragging >= 0:
+		var motion := event as InputEventMouseMotion
+		_drag_moved += motion.relative.length()
+		var pan := _dragging != MOUSE_BUTTON_LEFT or motion.shift_pressed
+		if pan:
+			var scale := _distance * 0.0015
+			var right := Vector3(-sin(_yaw), cos(_yaw), 0.0)
+			var forward := Vector3(cos(_yaw), sin(_yaw), 0.0)
+			_target += right * motion.relative.x * scale - forward * motion.relative.y * scale
+		else:
+			_yaw -= motion.relative.x * 0.008
+			_pitch += motion.relative.y * 0.006
+		_update_camera()
+		accept_event()
+
+
+## The keyframe nearest to the screen position (within 12 px), as (session, index), or (-1, -1).
+func _keyframe_at(position_: Vector2) -> Vector2i:
+	var best := Vector2i(-1, -1)
+	if _model == null:
+		return best
+	var best_distance := 12.0
+	var scale := Vector2(_viewport.size) / size
+	for s in _model.sessions:
+		for i in range(0, s.keyframes.size(), 2):
+			var world := _frame.basis * s.keyframes[i]
+			if _camera.is_position_behind(world):
+				continue
+			var screen := _camera.unproject_position(world) / scale
+			var d := screen.distance_to(position_)
+			if d < best_distance:
+				best_distance = d
+				best = Vector2i(s.index, i)
+	return best
+
+
+func _pick(position_: Vector2) -> void:
+	var hit := _keyframe_at(position_)
+	session_picked.emit(hit.x)
+
+
+func _centre_at(position_: Vector2) -> void:
+	var hit := _keyframe_at(position_)
+	if hit.x >= 0:
+		_target = _model.sessions[hit.x].keyframes[hit.y]
+		_distance = minf(_distance, 150.0)
+		_update_camera()
