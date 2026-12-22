@@ -432,7 +432,10 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 ./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
 ```
 
-Layout of the database: see `MapDatabase`; the submap directories stay where they are.
+Layout of the database: see `MapDatabase`; the submap directories stay where they are, recorded
+relative to the database: keep them beside it (e.g. in it), and move or back up the whole folder.
+The database cannot be optimized or extended without them (the tile map alone has lost which
+submap each point came from); the bags and the datasets are needed only to add a drive.
 
 ### Results (P6)
 

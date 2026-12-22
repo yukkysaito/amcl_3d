@@ -22,7 +22,9 @@ namespace mapping
 {
 /// Layout of a map database directory:
 ///   map_origin.csv               the map frame's origin (the first session's)
-///   sessions.csv                 name, submap directory (a row per session, in the order added)
+///   sessions.csv                 name, submap directory relative to the database (a row per
+///                                session, in the order added): the database and the submap
+///                                directories move together (an absolute path is read as such)
 ///   sessions/<name>/gnss.csv     stamp [ns], x, y, z, covariance (9 values); map frame
 ///   sessions/<name>/gravity.csv  per keyframe with IMU samples: submap (index in the session),
 ///                                the keyframe's attitude in the submap (qx, qy, qz, qw), the up
@@ -42,7 +44,8 @@ namespace mapping
 ///                                keyframes moved with their submaps
 ///   map/                         the tile map (writeTileMap) and map/poses.csv, the poses of the
 ///                                submaps it was written at
-/// The submap directories (autoware_mapping's) stay where they are.
+/// The submap directories (autoware_mapping's) stay where they are: the database needs them to be
+/// optimized or extended.
 ///
 /// The map is the points of all the sessions, less what a session's scans saw through
 /// (MapChangeDetector, as for moving objects: hit by few of the scans that saw it): a point of a

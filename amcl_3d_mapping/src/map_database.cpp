@@ -133,8 +133,9 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error("invalid " + directory_ + "/sessions.csv");
     }
     names_.push_back(row[0]);
-    submap_directories_.push_back(row[1]);
-    Session session = load(row[1], nullptr);
+    // relative to the database (absolute in a database written before)
+    submap_directories_.push_back((fs::absolute(directory_) / row[1]).lexically_normal().string());
+    Session session = load(submap_directories_.back(), nullptr);
     const std::string path = directory_ + "/sessions/" + row[0];
     for (const auto & g : readRows(path + "/gnss.csv")) {
       GnssMeasurement m;
@@ -284,7 +285,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     std::find(names_.begin(), names_.end(), input.name) != names_.end()) {
     throw std::invalid_argument("MapDatabase::add: an empty, invalid or used name: " + input.name);
   }
-  const std::string directory = fs::absolute(input.directory).string();
+  const std::string directory = fs::absolute(input.directory).lexically_normal().string();
   if (sessions_.empty()) {
     readSubmaps(directory, &origin_);
   }
@@ -588,7 +589,11 @@ void MapDatabase::save() const
   // last: the sessions it lists are complete
   auto sessions = rowStream();
   for (size_t s = 0; s < names_.size(); ++s) {
-    sessions << names_[s] << ',' << submap_directories_[s] << '\n';
+    sessions << names_[s] << ','
+             << fs::path(submap_directories_[s])
+                  .lexically_relative(fs::absolute(directory_).lexically_normal())
+                  .string()
+             << '\n';
   }
   writeFile(directory_ + "/sessions.csv", sessions.str());
 }
