@@ -1,8 +1,8 @@
 # Mapping
 
-Offline map building from a vehicle's LiDAR, wheel speed and IMU, in `amcl_3d_core`'s
-`amcl_3d_mapping` library (plain C++, Eigen and PCL as the core, the same optional CUDA backend).
-It is built in phases, each evaluated before the next:
+Offline map building from a vehicle's LiDAR, wheel speed and IMU, in the `amcl_3d_mapping`
+package: a library on `amcl_3d_core` (plain C++ and Eigen, the same optional CUDA backend) and its
+tools. It is built in phases, each evaluated before the next:
 
 | phase | content | status |
 |---|---|---|
@@ -25,11 +25,11 @@ scan ──> LidarOdometry ──(keyframes)──> SubmapWriter ──> submaps
           └─ keyframe: every 1 m or 0.1 rad, added to the local map (the last 100 m of path)
 ```
 
-- **Local map** ([`VoxelMomentsMap`](../amcl_3d_core/include/amcl_3d_core/mapping/voxel_moments_map.hpp)):
+- **Local map** ([`VoxelMomentsMap`](../amcl_3d_mapping/include/amcl_3d_mapping/voxel_moments_map.hpp)):
   1 m voxels that keep the moments of their points (count, sum, sum of outer products), so that a
   keyframe leaving the window is removed exactly, without rebuilding the map from the remaining
   keyframes.
-- **Alignment** ([`ScanRegistration`](../amcl_3d_core/include/amcl_3d_core/mapping/scan_registration.hpp)):
+- **Alignment** ([`ScanRegistration`](../amcl_3d_mapping/include/amcl_3d_mapping/scan_registration.hpp)):
   point-to-distribution NDT, each point (0.5 m voxel centroids of the scan) against the nearest
   distribution of its voxel and the 6 face neighbors, a Cauchy kernel, Levenberg-Marquardt, and
   the predicted motion as a Gaussian prior. The per point terms are one inline function compiled
@@ -43,7 +43,7 @@ scan ──> LidarOdometry ──(keyframes)──> SubmapWriter ──> submaps
 - **Prior**: the motion since the previous scan with a standard deviation of 0.02 m + 1 % of the
   distance per axis and 0.002 rad + 0.002 rad/m. Where the scan leaves a direction unconstrained
   (a tunnel), the prior keeps it; elsewhere the scan dominates.
-- **Submaps** ([`submap_store.hpp`](../amcl_3d_core/include/amcl_3d_core/mapping/submap_store.hpp)):
+- **Submaps** ([`submap_store.hpp`](../amcl_3d_mapping/include/amcl_3d_mapping/submap_store.hpp)):
   the keyframes of 20 m of path, their points within 2-60 m merged into 0.2 m voxel centroids in
   the frame of the first keyframe, written to disk; the index files hold the poses. The back end
   (P2) moves submaps, and the map is assembled from them at their poses.
@@ -120,7 +120,7 @@ IMU + wheel speed (gravity) ───┼─> optimizeSubmaps (PoseGraph) ──>
 odometry between submaps ──────┘
 ```
 
-- **Pose graph** ([`PoseGraph`](../amcl_3d_core/include/amcl_3d_core/mapping/pose_graph.hpp)):
+- **Pose graph** ([`PoseGraph`](../amcl_3d_mapping/include/amcl_3d_mapping/pose_graph.hpp)):
   the submap origins as nodes, Levenberg-Marquardt with the perturbations of `retract()`, the
   normal equations in a sparse matrix of fixed pattern (dense 6x6 blocks written in place) solved
   by Eigen's sparse Cholesky factorization (`SimplicialLDLT`, AMD ordering). No dependency beyond
@@ -231,10 +231,10 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
                                                                              loops change)
 ```
 
-- **Candidates** ([`LoopDetector`](../amcl_3d_core/include/amcl_3d_core/mapping/loop_closure.hpp)):
+- **Candidates** ([`LoopDetector`](../amcl_3d_mapping/include/amcl_3d_mapping/loop_closure.hpp)):
   for each submap, the nearest earlier one within 30 m (horizontally, at the current estimate)
   and at least 100 m back along the path; nearer ones the odometry relates already.
-- **Alignment** ([`SubmapAligner`](../amcl_3d_core/include/amcl_3d_core/mapping/submap_alignment.hpp)):
+- **Alignment** ([`SubmapAligner`](../amcl_3d_mapping/include/amcl_3d_mapping/submap_alignment.hpp)):
   the points of the later submap (0.5 m voxel centroids) to the
   distributions of the earlier one (1 m), `ScanRegistration` as the odometry's (on the CPU or
   CUDA), from the current relative pose.
@@ -299,7 +299,7 @@ recorded is in it: trails of vehicles along the lanes, people on the pavements. 
 the drive's own scans are ray cast through the new map, and what they see through is left out of
 the tiles (`writeTileMap`'s `keep`):
 
-- **Occupancy** ([`MapChangeDetector`](../amcl_3d_core/include/amcl_3d_core/mapping/map_change.hpp)):
+- **Occupancy** ([`MapChangeDetector`](../amcl_3d_mapping/include/amcl_3d_mapping/map_change.hpp)):
   each voxel of the map counts the scans that hit it and the scans whose rays pass through it
   (Amanatides-Woo traversal); the last metre of a ray does not count as passing through, and
   rays are cut at 60 m. Every voxel of the map is hit by some scan; a moving vehicle's voxels
@@ -378,7 +378,7 @@ the map (8 % of the voxels on this drive).
 
 A year of drives is recorded one by one, each a few kilometres, many over the same streets. A map
 of them is built drive by drive, and kept up to date as drives come: `MapDatabase`
-([map_database.hpp](../amcl_3d_core/include/amcl_3d_core/mapping/map_database.hpp)) keeps on disk
+([map_database.hpp](../amcl_3d_mapping/include/amcl_3d_mapping/map_database.hpp)) keeps on disk
 what was found for the drives so far (sessions), so that adding one does not redo it:
 
 ```

@@ -62,25 +62,22 @@ AMCL3D_HOST_DEVICE inline uint64_t slotIndex(uint64_t key, uint64_t slot_mask)
   return key & slot_mask;
 }
 
-/// The distribution of the cell `key` nearest to (x, y, z) in squared Mahalanobis distance, if
-/// below `clip`: its index into table.distributions, and the distance in `distance` (`clip` and
-/// kNone otherwise).
-constexpr uint32_t kNone = ~uint32_t{0};
-AMCL3D_HOST_DEVICE inline uint32_t nearest(
-  const Table & table, uint64_t key, float x, float y, float z, float clip, float & distance)
+/// Squared Mahalanobis distance of (x, y, z) to the best distribution of the cell `key`, at most
+/// `clip`.
+AMCL3D_HOST_DEVICE inline float score(
+  const Table & table, uint64_t key, float x, float y, float z, float clip)
 {
-  distance = clip;
   if (key == kEmptyKey) {
-    return kNone;
+    return clip;
   }
   uint64_t slot = slotIndex(key, table.slot_mask);
   while (table.slots[slot].key != key) {
     if (table.slots[slot].key == kEmptyKey) {
-      return kNone;
+      return clip;
     }
     slot = (slot + 1) & table.slot_mask;
   }
-  uint32_t best = kNone;
+  float best = clip;
   const uint32_t * candidate = table.candidates + table.slots[slot].begin;
   for (uint32_t i = 0; i < table.slots[slot].count; ++i) {
     const Distribution & d = table.distributions[candidate[i]];
@@ -90,22 +87,9 @@ AMCL3D_HOST_DEVICE inline uint32_t nearest(
     const float * w = d.information;
     const float m = w[0] * dx * dx + w[3] * dy * dy + w[5] * dz * dz +
                     2.0f * (w[1] * dx * dy + w[2] * dx * dz + w[4] * dy * dz);
-    if (m < distance) {
-      distance = m;
-      best = candidate[i];
-    }
+    best = m < best ? m : best;
   }
   return best;
-}
-
-/// Squared Mahalanobis distance of (x, y, z) to the best distribution of the cell `key`, at most
-/// `clip`.
-AMCL3D_HOST_DEVICE inline float score(
-  const Table & table, uint64_t key, float x, float y, float z, float clip)
-{
-  float distance;
-  nearest(table, key, x, y, z, clip, distance);
-  return distance;
 }
 
 }  // namespace ndt

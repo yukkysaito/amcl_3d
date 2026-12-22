@@ -10,7 +10,6 @@
 #include <stdexcept>
 
 #include "amcl_3d_core/pcd_io.hpp"
-#include "amcl_3d_core/scan_deskew.hpp"
 
 namespace autoware_dataset
 {
@@ -277,26 +276,6 @@ amcl_3d::PointCloud::Ptr loadMap(
     *tile_num = loaded;
   }
   return map;
-}
-
-ScanReader::ScanReader(const Dataset & dataset, bool raw) : dataset_(dataset), raw_(raw)
-{
-  if (raw && dataset.raw_sweeps.empty()) {
-    throw std::runtime_error("no decoded LiDAR sweeps (raw_lidar/) in " + dataset.directory);
-  }
-  for (const auto & [stamp, twist] : dataset.twists) {
-    twists_.insert(amcl_3d::Time{stamp}, twist);
-  }
-}
-
-amcl_3d::PointCloud ScanReader::operator()(int64_t stamp) const
-{
-  if (!raw_) {
-    return loadScan(dataset_, stamp);
-  }
-  const auto scan = loadRawScan(dataset_, stamp);
-  return amcl_3d::deskewScan(
-    scan.points, scan.times, amcl_3d::Time{stamp}, twists_, Eigen::Vector3d::Zero());
 }
 
 }  // namespace autoware_dataset

@@ -7,6 +7,7 @@
 | package | description |
 |---|---|
 | [`amcl_3d_core`](amcl_3d_core) | ROS independent C++17 library (Eigen, PCL). Particle filter, motion / measurement models, resamplers. |
+| [`amcl_3d_mapping`](amcl_3d_mapping) | ROS independent offline map building on `amcl_3d_core` (Eigen): LiDAR odometry, a pose graph with GNSS, gravity and loop closure, map updates ([docs/mapping.md](docs/mapping.md)). |
 | [`amcl_3d`](amcl_3d) | ROS 2 node (`rclcpp_components`) wrapping the library. |
 | [`autoware_amcl_3d`](autoware_amcl_3d) | Autoware's localization with amcl_3d (Autoware's interfaces; depends on Autoware). |
 
@@ -18,17 +19,19 @@ Built and tested with ROS 2 Humble and Jazzy (see [CI](.github/workflows/ci.yml)
 cd <ros2_ws>/src
 git clone https://github.com/yukkysaito/amcl_3d.git
 cd ..
-rosdep install --from-paths src/amcl_3d/amcl_3d_core src/amcl_3d/amcl_3d --ignore-src -y
+rosdep install --from-paths src/amcl_3d/amcl_3d_core src/amcl_3d/amcl_3d_mapping src/amcl_3d/amcl_3d --ignore-src -y
 colcon build --packages-skip autoware_amcl_3d --cmake-args -DCMAKE_BUILD_TYPE=Release
-colcon test --packages-select amcl_3d_core amcl_3d && colcon test-result --verbose
+colcon test --packages-select amcl_3d_core amcl_3d_mapping amcl_3d && colcon test-result --verbose
 ```
 
 `autoware_amcl_3d` needs Autoware: see [its README](autoware_amcl_3d/README.md).
 
-The core library can also be built without ROS (only its tests are built then):
+The libraries can also be built without ROS:
 
 ```bash
 cmake -S amcl_3d_core -B build && cmake --build build && ./build/test_amcl_3d_core
+# the mapping library, with the core next to it
+cmake -S amcl_3d_mapping -B build_mapping && cmake --build build_mapping && ./build_mapping/test_amcl_3d_mapping
 ```
 
 ### CUDA (optional)
@@ -254,7 +257,6 @@ Source layout of `amcl_3d_core` (headers under `include/amcl_3d_core/`, sources 
 | `.` | `Localizer`, `ParticleFilter`, `ParticleSet`, `ScanFilter`, value types, math, random |
 | `map/` | `PointCloudMap` and its implementations, `map_factory`; `src/map/cuda/` holds the CUDA code (also NDT's) |
 | `measurement_model/`, `point_cloud_likelihood/`, `motion_model/`, `resampler/`, `pose_sampler/` | one interface and its implementations each |
-| `mapping/` | the `amcl_3d_mapping` library: offline map building ([docs/mapping.md](docs/mapping.md)) |
 | `tools/` | KITTI and Autoware rosbag evaluations (`kitti_dataset`, `autoware_dataset`, `statistics`) and the likelihood benchmark |
 
 ## Evaluation
@@ -314,13 +316,13 @@ reference_check.py <dataset_dir> <map_dir> --trajectory trajectory.csv
 
 ## Mapping
 
-Offline map building, in progress: LiDAR odometry aided by the wheel speed and IMU, submaps on
-disk and an Autoware divided point cloud map (`autoware_mapping`), a pose graph of the submaps
-with GNSS, gravity and loop closure (`autoware_map_optimization`; `kitti_mapping` runs the whole
-pipeline on KITTI), the removal of moving objects from a new map (`moving=true`), and a map of
-many drives kept up to date as drives are added, each aligned to the others by loops across them
-and optimized with the part of the map around it (`autoware_map_database`). See
-[docs/mapping.md](docs/mapping.md).
+Offline map building, in the `amcl_3d_mapping` package (in progress): LiDAR odometry aided by the
+wheel speed and IMU, submaps on disk and an Autoware divided point cloud map (`autoware_mapping`), a
+pose graph of the submaps with GNSS, gravity and loop closure (`autoware_map_optimization`;
+`kitti_mapping` runs the whole pipeline on KITTI), the removal of moving objects from a new map
+(`moving=true`), and a map of many drives kept up to date as drives are added, each aligned to the
+others by loops across them and optimized with the part of the map around it
+(`autoware_map_database`). See [docs/mapping.md](docs/mapping.md).
 
 ## Limitations
 
