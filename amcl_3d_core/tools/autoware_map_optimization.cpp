@@ -1,6 +1,7 @@
 // Optimizes the submaps written by autoware_mapping against the odometry and the GNSS of the
 // dataset (mapping::optimizeSubmaps), writes the map at the optimized poses and compares the
-// keyframes with the bag's localization.
+// keyframes with the bag's localization. With moving, what moved through the new map (seen
+// through by the scans at the other keyframes, mapping::MapChangeDetector) is left out of it.
 //
 //   autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> [key=value ...]
 //
@@ -9,6 +10,12 @@
 //   loops=true           close loops (mapping::LoopDetector)
 //   backend=cpu          cpu | cuda (the loops' alignments)
 //   anchor=true          hold the first submap at its pose
+//   moving=false         remove moving objects from the new map (mapping::MapChangeDetector)
+//   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs'), for moving
+//   scans=autoware       autoware | raw: the scans of the rays (raw: the LiDAR sweeps decoded
+//                        from the packets, raw_lidar/, deskewed with the dataset's twists;
+//                        Autoware's localization input is sampled down to too few points to
+//                        tell a surface)
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
 //   bias_mean=0,0,0      [m]
 //   map=true             write the tile map (<output_dir>/map)
@@ -21,16 +28,22 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "amcl_3d_core/mapping/map_change.hpp"
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
 #include "amcl_3d_core/math.hpp"
+#include "amcl_3d_core/scan_deskew.hpp"
+#include "amcl_3d_core/twist_history.hpp"
 #include "autoware_dataset.hpp"
 #include "trajectory_metrics.hpp"
 
@@ -46,6 +59,9 @@ struct Config
   bool loops = true;
   std::string backend = "cpu";
   bool anchor = true;
+  bool moving = false;
+  Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
+  std::string scans = "autoware";
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
   bool map = true;
@@ -86,6 +102,15 @@ Config parseConfig(int argc, char ** argv)
       config.backend = value;
     } else if (key == "anchor") {
       config.anchor = value == "true";
+    } else if (key == "moving") {
+      config.moving = value == "true";
+    } else if (key == "scans") {
+      if (value != "autoware" && value != "raw") {
+        throw std::invalid_argument("scans must be autoware or raw: " + value);
+      }
+      config.scans = value;
+    } else if (key == "sensor") {
+      config.sensor = parseVector(value);
     } else if (key == "bias_sigma") {
       config.bias_sigma = parseVector(value);
     } else if (key == "bias_mean") {
@@ -138,6 +163,95 @@ void printErrors(
       "%-10s drift over %.0f m: %.3f %% %.3f deg/100m\n", name.c_str(), segment, d.translation,
       d.rotation);
   }
+}
+
+/// The rays of the scans at the keyframes (map frame), from `sensor` (base frame).
+class KeyframeRays
+{
+public:
+  KeyframeRays(
+    const autoware_dataset::Dataset & dataset, const std::vector<mapping::Keyframe> & keyframes,
+    const Eigen::Vector3d & sensor, const std::string & scans)
+  : dataset_(dataset), keyframes_(keyframes), sensor_(sensor), scans_(scans)
+  {
+    if (scans == "raw" && dataset.raw_sweeps.empty()) {
+      throw std::runtime_error("no decoded LiDAR sweeps (raw_lidar/) in " + dataset.directory);
+    }
+    for (const auto & [stamp, twist] : dataset.twists) {
+      twists_.insert(amcl_3d::Time{stamp}, twist);
+    }
+  }
+
+  size_t size() const { return keyframes_.size(); }
+
+  mapping::ScanRays operator()(size_t i) const
+  {
+    const Pose & pose = keyframes_[i].pose;
+    const int64_t stamp = keyframes_[i].stamp;
+    amcl_3d::PointCloud points;
+    if (scans_ == "autoware") {
+      points = autoware_dataset::loadScan(dataset_, stamp);
+    } else {
+      const auto raw = autoware_dataset::loadRawScan(dataset_, stamp);
+      points = amcl_3d::deskewScan(
+        raw.points, raw.times, amcl_3d::Time{stamp}, twists_, Eigen::Vector3d::Zero());
+    }
+    mapping::ScanRays rays;
+    rays.origin = pose.position + pose.orientation * sensor_;
+    rays.points.reserve(points.size());
+    for (const auto & p : points) {
+      rays.points.push_back(pose.position + pose.orientation * Eigen::Vector3d(p.x, p.y, p.z));
+    }
+    return rays;
+  }
+
+private:
+  const autoware_dataset::Dataset & dataset_;
+  const std::vector<mapping::Keyframe> & keyframes_;
+  Eigen::Vector3d sensor_;
+  std::string scans_;
+  amcl_3d::TwistHistory twists_;
+};
+
+double secondsSince(const std::chrono::steady_clock::time_point & start)
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+/// The new map of the submaps at `poses`, without what the rays see through (moving objects).
+void writeMap(
+  const std::string & submap_directory, const std::vector<mapping::SubmapInfo> & submaps,
+  const std::vector<Pose> & poses, const KeyframeRays * rays, const std::string & output)
+{
+  const auto start = std::chrono::steady_clock::now();
+  std::unordered_map<int, Pose> by_id;
+  for (size_t i = 0; i < submaps.size(); ++i) {
+    by_id[submaps[i].id] = poses[i];
+  }
+  std::function<bool(const Eigen::Vector3d &)> keep;
+  std::unique_ptr<mapping::MapChangeDetector> detector;
+  std::unordered_set<Eigen::Vector3i, mapping::VoxelKeyHash> removed;
+  if (rays != nullptr) {
+    mapping::MapChangeDetector::Params params;
+    params.voxel_size = 0.25;
+    params.max_removed_occupancy = 0.2;
+    detector = std::make_unique<mapping::MapChangeDetector>(params);
+    for (size_t i = 0; i < submaps.size(); ++i) {
+      std::vector<Eigen::Vector3d> points;
+      for (const auto & p : mapping::readSubmapPoints(submap_directory, submaps[i].id)) {
+        points.push_back(poses[i].position + poses[i].orientation * p.cast<double>());
+      }
+      detector->addMap(points);
+    }
+    const auto changes = detector->detect(rays->size(), *rays);
+    removed.insert(changes.removed.begin(), changes.removed.end());
+    keep = [&](const Eigen::Vector3d & p) { return removed.count(detector->voxelOf(p)) == 0; };
+    std::printf("moving: %zu voxels removed, %.1f s\n", removed.size(), secondsSince(start));
+  }
+  const auto map =
+    mapping::writeTileMap(submap_directory, output, mapping::TileMapParams{}, &by_id, keep);
+  std::printf(
+    "map: %zu tiles, %zu points, %.1f s\n", map.tile_num, map.point_num, secondsSince(start));
 }
 
 std::string poseColumns(const Pose & pose)
@@ -199,10 +313,10 @@ int main(int argc, char ** argv)
     params.gravity = config.gravity;
     params.gnss_bias_mean = config.bias_mean;
     params.gnss_bias_sigma = config.bias_sigma;
+    const auto backend = config.backend == "cuda" ? mapping::ScanRegistration::Backend::kCuda
+                                                  : mapping::ScanRegistration::Backend::kCpu;
     mapping::LoopDetector::Params loop_params;
-    loop_params.registration.backend = config.backend == "cuda"
-                                         ? mapping::ScanRegistration::Backend::kCuda
-                                         : mapping::ScanRegistration::Backend::kCpu;
+    loop_params.alignment.registration.backend = backend;
     mapping::LoopDetector detector(submap_directory, submaps, loop_params);
     const auto result =
       config.loops
@@ -237,15 +351,11 @@ int main(int argc, char ** argv)
       }
     }
     if (config.map) {
-      std::unordered_map<int, Pose> poses;
-      for (size_t i = 0; i < submaps.size(); ++i) {
-        poses[submaps[i].id] = result.poses[i];
+      std::unique_ptr<KeyframeRays> rays;
+      if (config.moving) {
+        rays = std::make_unique<KeyframeRays>(dataset, moved, config.sensor, config.scans);
       }
-      const auto start = std::chrono::steady_clock::now();
-      const auto map = mapping::writeTileMap(submap_directory, output + "/map", {}, &poses);
-      std::printf(
-        "map: %zu tiles, %zu points, %.1f s\n", map.tile_num, map.point_num,
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+      writeMap(submap_directory, submaps, result.poses, rays.get(), output + "/map");
     }
   } catch (const std::exception & e) {
     std::cerr << "error: " << e.what() << '\n';

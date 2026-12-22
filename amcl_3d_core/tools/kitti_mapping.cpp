@@ -189,9 +189,9 @@ int main(int argc, char ** argv)
     params.gravity = false;
     const auto plain = mapping::optimizeSubmaps(submaps, keyframes, {}, params);
     mapping::LoopDetector::Params loop_params;
-    loop_params.registration.backend = backend;
-    loop_params.registration.thread_num = config.threads;
-    loop_params.search.thread_num = config.threads;
+    loop_params.alignment.registration.backend = backend;
+    loop_params.alignment.registration.thread_num = config.threads;
+    loop_params.alignment.search.thread_num = config.threads;
     mapping::LoopDetector detector(submap_directory, submaps, loop_params);
     std::vector<mapping::Loop> loops;
     const auto start = std::chrono::steady_clock::now();

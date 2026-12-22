@@ -10,7 +10,9 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "amcl_3d_core/mapping/voxel_key.hpp"
 #include "amcl_3d_core/math.hpp"
+#include "amcl_3d_core/pcd_io.hpp"
 
 namespace amcl_3d
 {
@@ -78,18 +80,9 @@ struct VoxelSum
   uint32_t count = 0;
 };
 
-struct VoxelHash
-{
-  size_t operator()(const Eigen::Vector3i & v) const
-  {
-    return static_cast<size_t>(
-      (static_cast<int64_t>(v.x()) * 73856093) ^ (static_cast<int64_t>(v.y()) * 19349669) ^
-      (static_cast<int64_t>(v.z()) * 83492791));
-  }
-};
 }  // namespace
 
-size_t SubmapWriter::Hash::operator()(const Eigen::Vector3i & v) const { return VoxelHash{}(v); }
+size_t SubmapWriter::Hash::operator()(const Eigen::Vector3i & v) const { return VoxelKeyHash{}(v); }
 
 SubmapWriter::SubmapWriter(
   const Params & params, const std::string & directory, const Eigen::Vector3d & origin)
@@ -279,7 +272,8 @@ std::vector<Eigen::Vector3f> readSubmapPoints(const std::string & directory, int
 
 TileMapStatistics writeTileMap(
   const std::string & submap_directory, const std::string & output_directory,
-  const TileMapParams & params, const std::unordered_map<int, Pose> * poses)
+  const TileMapParams & params, const std::unordered_map<int, Pose> * poses,
+  const std::function<bool(const Eigen::Vector3d &)> & keep)
 {
   if (!(params.tile_size > 0.0) || !(params.voxel_size > 0.0)) {
     throw std::invalid_argument("writeTileMap: tile_size and voxel_size must be positive");
@@ -317,6 +311,9 @@ TileMapStatistics writeTileMap(
     }
     for (const auto & p : readSubmapPoints(submap_directory, submap.id)) {
       const Eigen::Vector3d q = pose.position + pose.orientation * p.cast<double>();
+      if (keep && !keep(q)) {
+        continue;
+      }
       const Eigen::Vector3d absolute = q + origin;
       const TileKey tile{
         static_cast<int64_t>(std::floor(absolute.x() / params.tile_size)),
@@ -343,7 +340,7 @@ TileMapStatistics writeTileMap(
     const std::string path =
       scratch + "/" + std::to_string(tile.first) + "_" + std::to_string(tile.second) + ".bin";
     const std::vector<float> values = readFloats(path);
-    std::unordered_map<Eigen::Vector3i, VoxelSum, VoxelHash> cells;
+    std::unordered_map<Eigen::Vector3i, VoxelSum, VoxelKeyHash> cells;
     for (size_t i = 0; i + 2 < values.size(); i += 3) {
       const Eigen::Vector3d q(values[i], values[i + 1], values[i + 2]);
       auto & cell = cells[((q + origin) / params.voxel_size).array().floor().cast<int>()];
@@ -358,29 +355,17 @@ TileMapStatistics writeTileMap(
     std::sort(keys.begin(), keys.end(), [](const auto & a, const auto & b) {
       return std::lexicographical_compare(a.data(), a.data() + 3, b.data(), b.data() + 3);
     });
-    std::vector<float> points;
-    points.reserve(keys.size() * 3);
+    std::vector<Eigen::Vector3d> points;
+    points.reserve(keys.size());
     for (const auto & key : keys) {
       const auto & cell = cells[key];
-      const Eigen::Vector3d absolute = cell.sum / static_cast<double>(cell.count) + origin;
-      points.push_back(static_cast<float>(absolute.x()));
-      points.push_back(static_cast<float>(absolute.y()));
-      points.push_back(static_cast<float>(absolute.z()));
+      points.push_back(cell.sum / static_cast<double>(cell.count) + origin);
     }
     const auto x = static_cast<int64_t>(std::llround(tile.first * params.tile_size));
     const auto y = static_cast<int64_t>(std::llround(tile.second * params.tile_size));
     const std::string name =
       params.prefix + "_" + std::to_string(x) + "_" + std::to_string(y) + ".pcd";
-    std::ofstream file(tile_directory + "/" + name, std::ios::binary);
-    file << "# .PCD v0.7 - Point Cloud Data file format\nVERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\n"
-         << "TYPE F F F\nCOUNT 1 1 1\nWIDTH " << keys.size() << "\nHEIGHT 1\n"
-         << "VIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << keys.size() << "\nDATA binary\n";
-    file.write(
-      reinterpret_cast<const char *>(points.data()),
-      static_cast<std::streamsize>(points.size() * sizeof(float)));
-    if (!file) {
-      throw std::runtime_error("cannot write " + tile_directory + "/" + name);
-    }
+    writePcd(tile_directory + "/" + name, points);
     metadata << name << ": [" << x << ", " << y << "]\n";
     fs::remove(path);
     ++statistics.tile_num;
