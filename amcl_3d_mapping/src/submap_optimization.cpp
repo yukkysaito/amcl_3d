@@ -112,7 +112,7 @@ Pose alignToGnss(const Session & session, double min_extent)
   std::vector<Eigen::Vector3d> to;
   for (const auto & g : session.gnss) {
     Eigen::Vector3d position;
-    if (positionAt(session.keyframes, g.stamp, position) != nullptr) {
+    if (g.position.allFinite() && positionAt(session.keyframes, g.stamp, position) != nullptr) {
       from.push_back(position);
       to.push_back(g.position);
     }
@@ -229,6 +229,21 @@ SubmapOptimizationResult optimizeSessions(
     if (loop.from >= submap_num || loop.to >= submap_num) {
       throw std::invalid_argument("optimizeSessions: a loop of an unknown submap");
     }
+    if (
+      !loop.relative.position.allFinite() || !loop.relative.orientation.coeffs().allFinite() ||
+      !loop.information.allFinite()) {
+      throw std::invalid_argument("optimizeSessions: a loop not finite");
+    }
+  }
+  for (const auto & session : sessions) {
+    for (const auto & g : session.gravity) {
+      if (g.submap >= session.submaps.size()) {
+        throw std::invalid_argument("optimizeSessions: a gravity of an unknown submap");
+      }
+      if (!g.up.allFinite() || !(g.up.norm() > 0.0)) {
+        throw std::invalid_argument("optimizeSessions: a gravity direction not finite");
+      }
+    }
   }
   result.poses = poses;
   if (
@@ -265,26 +280,7 @@ SubmapOptimizationResult optimizeSessions(
     }
   }
 
-  // the priors: the anchor, the sessions', the fixed submaps'
-  for (size_t s = 0; s < sessions.size(); ++s) {
-    const auto & submaps = sessions[s].submaps;
-    if (submaps.empty() || !isFree(first[s])) {
-      continue;
-    }
-    if (s == 0 && params.anchor && sessions[s].gnss.empty()) {
-      graph.addPrior(
-        node[first[s]], submaps.front().origin,
-        diagonalInformation(
-          params.anchor_translation_sigma, params.anchor_rotation_sigma,
-          params.anchor_rotation_sigma));
-    } else if (s > 0 && sessions[s].gnss.empty()) {
-      graph.addPrior(
-        node[first[s]], submaps.front().origin,
-        diagonalInformation(
-          params.session_translation_sigma, params.session_rotation_sigma,
-          params.session_rotation_sigma));
-    }
-  }
+  // the fixed submaps' priors
   const Matrix6d held = diagonalInformation(1e-6, 1e-8, 1e-8);
   for (size_t i = 0; i < submap_num; ++i) {
     if (included[i] && !isFree(i)) {
@@ -314,6 +310,7 @@ SubmapOptimizationResult optimizeSessions(
 
   graph.setPositionBias(params.gnss_bias_mean, params.gnss_bias_sigma);
   const auto interval = static_cast<int64_t>(params.gnss_interval * 1e9);
+  std::vector<size_t> gnss_used(sessions.size(), 0);
   for (size_t s = 0; s < sessions.size(); ++s) {
     const auto & session = sessions[s];
     const auto index = indexOf(session.submaps);
@@ -335,8 +332,10 @@ SubmapOptimizationResult optimizeSessions(
         continue;
       }
       Eigen::LLT<Eigen::Matrix3d> covariance(g.covariance);
-      if (covariance.info() != Eigen::Success) {
-        continue;  // not positive definite
+      if (
+        !g.position.allFinite() || !g.covariance.allFinite() ||
+        covariance.info() != Eigen::Success) {
+        continue;  // not finite, or not positive definite
       }
       const size_t i = index.at(before->submap);
       if (!isFree(first[s] + i)) {
@@ -350,6 +349,28 @@ SubmapOptimizationResult optimizeSessions(
       ++used;
     }
     result.gnss_num += used;
+    gnss_used[s] = used;
+  }
+
+  // the priors: the anchor, the sessions' without GNSS used (a frame of their own otherwise)
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    const auto & submaps = sessions[s].submaps;
+    if (submaps.empty() || !isFree(first[s])) {
+      continue;
+    }
+    if (s == 0 && params.anchor && gnss_used[s] == 0) {
+      graph.addPrior(
+        node[first[s]], submaps.front().origin,
+        diagonalInformation(
+          params.anchor_translation_sigma, params.anchor_rotation_sigma,
+          params.anchor_rotation_sigma));
+    } else if (s > 0 && gnss_used[s] == 0) {
+      graph.addPrior(
+        node[first[s]], submaps.front().origin,
+        diagonalInformation(
+          params.session_translation_sigma, params.session_rotation_sigma,
+          params.session_rotation_sigma));
+    }
   }
 
   for (const auto & loop : loops) {
@@ -418,16 +439,16 @@ SubmapOptimizationResult optimizeSubmapsWithLoops(
     for (const auto & loop : found) {
       found_pairs.emplace_back(loop.from, loop.to);
     }
-    measurements.loops = given;
-    measurements.loops.insert(measurements.loops.end(), found.begin(), found.end());
-    result = optimizeSubmaps(submaps, keyframes, measurements, params);
     if (loops != nullptr) {
       *loops = found;
     }
     if (found_pairs == pairs) {
-      break;
+      break;  // the poses are optimized with these loops already
     }
     pairs = found_pairs;
+    measurements.loops = given;
+    measurements.loops.insert(measurements.loops.end(), found.begin(), found.end());
+    result = optimizeSubmaps(submaps, keyframes, measurements, params);
   }
   return result;
 }

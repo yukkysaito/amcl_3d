@@ -15,7 +15,7 @@ struct DeviceRegistration::Impl
 
 DeviceRegistration::DeviceRegistration(int)
 {
-  throw std::runtime_error("amcl_3d_core was built without CUDA (-DAMCL3D_USE_CUDA=ON)");
+  throw std::runtime_error("amcl_3d_mapping was built without CUDA (-DAMCL3D_USE_CUDA=ON)");
 }
 
 DeviceRegistration::~DeviceRegistration() = default;

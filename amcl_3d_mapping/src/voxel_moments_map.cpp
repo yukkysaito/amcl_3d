@@ -14,14 +14,6 @@ VoxelMomentsMap::VoxelMomentsMap(const Params & params) : params_(params)
   }
 }
 
-size_t VoxelMomentsMap::Hash::operator()(const Eigen::Vector3i & v) const
-{
-  // the primes of Teschner et al. (2003)
-  return static_cast<size_t>(
-    (static_cast<int64_t>(v.x()) * 73856093) ^ (static_cast<int64_t>(v.y()) * 19349669) ^
-    (static_cast<int64_t>(v.z()) * 83492791));
-}
-
 Eigen::Vector3i VoxelMomentsMap::voxelOf(const Eigen::Vector3d & point) const
 {
   return (point / params_.resolution).array().floor().cast<int>();

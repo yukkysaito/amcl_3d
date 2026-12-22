@@ -41,6 +41,7 @@
 
 #include "amcl_3d_mapping/map_database.hpp"
 #include "autoware_dataset.hpp"
+#include "options.hpp"
 #include "scan_reader.hpp"
 
 using namespace amcl_3d;
@@ -61,22 +62,10 @@ struct Config
   bool map = true;
 };
 
-Eigen::Vector3d parseVector(const std::string & value)
+/// The options of argv[first...]; those of `command` only (optimize: backend, bias_*, map).
+Config parseConfig(int argc, char ** argv, int first, const std::string & command)
 {
-  Eigen::Vector3d v;
-  std::stringstream stream(value);
-  std::string field;
-  for (int i = 0; i < 3; ++i) {
-    if (!std::getline(stream, field, ',')) {
-      throw std::invalid_argument("expected x,y,z: " + value);
-    }
-    v[i] = std::stod(field);
-  }
-  return v;
-}
-
-Config parseConfig(int argc, char ** argv, int first)
-{
+  namespace options = mapping::options;
   Config config;
   for (int i = first; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -86,29 +75,31 @@ Config parseConfig(int argc, char ** argv, int first)
     }
     const std::string key = arg.substr(0, eq);
     const std::string value = arg.substr(eq + 1);
+    if (
+      command == "optimize" && key != "backend" && key != "bias_sigma" && key != "bias_mean" &&
+      key != "map") {
+      throw std::invalid_argument("not an option of optimize: " + key);
+    }
     if (key == "name") {
       config.name = value;
     } else if (key == "dataset") {
       config.dataset = value;
     } else if (key == "gnss") {
-      config.gnss = value == "true";
+      config.gnss = options::parseBool(key, value);
     } else if (key == "gravity") {
-      config.gravity = value == "true";
+      config.gravity = options::parseBool(key, value);
     } else if (key == "bias_sigma") {
-      config.bias_sigma = parseVector(value);
+      config.bias_sigma = options::parseVector(key, value);
     } else if (key == "bias_mean") {
-      config.bias_mean = parseVector(value);
+      config.bias_mean = options::parseVector(key, value);
     } else if (key == "scans") {
-      if (value != "none" && value != "autoware" && value != "dense" && value != "raw") {
-        throw std::invalid_argument("scans must be none, autoware, dense or raw: " + value);
-      }
-      config.scans = value;
+      config.scans = options::parseChoice(key, value, {"none", "autoware", "dense", "raw"});
     } else if (key == "sensor") {
-      config.sensor = parseVector(value);
+      config.sensor = options::parseVector(key, value);
     } else if (key == "backend") {
-      config.backend = value;
+      config.backend = options::parseChoice(key, value, {"cpu", "cuda"});
     } else if (key == "map") {
-      config.map = value == "true";
+      config.map = options::parseBool(key, value);
     } else {
       throw std::invalid_argument("unknown option: " + key);
     }
@@ -191,36 +182,43 @@ int main(int argc, char ** argv)
     const std::string database_directory = argv[1];
     const std::string command = argv[2];
     if (command == "map") {
+      if (argc > 3) {
+        throw std::invalid_argument("map takes no option");
+      }
       mapping::MapDatabase database(database_directory, databaseParams(Config{}));
       printMap(database);
       return 0;
     }
     if (command == "optimize") {
-      const Config config = parseConfig(argc, argv, 3);
+      const Config config = parseConfig(argc, argv, 3, command);
       mapping::MapDatabase database(database_directory, databaseParams(config));
       const auto r = database.optimizeAll();
       std::printf(
-        "optimization of %zu submaps: %d iterations, cost %.1f -> %.1f, loops %zu (inliers %zu), "
-        "bias %.3f %.3f %.3f, %.2f s\n",
-        database.poses().size(), r.summary.iterations, r.summary.initial_cost, r.summary.final_cost,
-        r.loop_num, r.loop_inliers, r.gnss_bias.x(), r.gnss_bias.y(), r.gnss_bias.z(),
-        r.summary.total_time);
+        "optimization of %zu submaps: %d iterations (%s), cost %.1f -> %.1f, loops %zu (inliers "
+        "%zu), bias %.3f %.3f %.3f, %.2f s\n",
+        database.poses().size(), r.summary.iterations,
+        mapping::PoseGraph::toString(r.summary.termination), r.summary.initial_cost,
+        r.summary.final_cost, r.loop_num, r.loop_inliers, r.gnss_bias.x(), r.gnss_bias.y(),
+        r.gnss_bias.z(), r.summary.total_time);
       if (config.map) {
         printMap(database);
       }
       return 0;
     }
     if (command != "add" || argc < 4) {
-      throw std::invalid_argument("expected add <submap_dir> or map");
+      throw std::invalid_argument("expected add <submap_dir>, optimize or map");
     }
     const std::string submap_directory = argv[3];
-    const Config config = parseConfig(argc, argv, 4);
+    const Config config = parseConfig(argc, argv, 4, command);
     mapping::MapDatabase database(database_directory, databaseParams(config));
 
     mapping::MapDatabase::SessionInput input;
-    input.name = config.name.empty()
-                   ? std::filesystem::absolute(submap_directory).parent_path().filename().string()
-                   : config.name;
+    // by default the name of the submap directory's parent (the drive's output directory)
+    std::filesystem::path submap_path = std::filesystem::absolute(submap_directory);
+    if (!submap_path.has_filename()) {
+      submap_path = submap_path.parent_path();  // a trailing separator
+    }
+    input.name = config.name.empty() ? submap_path.parent_path().filename().string() : config.name;
     input.directory = submap_directory;
     std::unique_ptr<autoware_dataset::Dataset> dataset;
     if (!config.dataset.empty()) {
@@ -279,12 +277,13 @@ int main(int argc, char ** argv)
       "session %s (%zu of the map): %zu submaps, %zu gnss, %zu gravity\n"
       "loops: %zu found for the session (%zu to other sessions), %zu in the map (inliers %zu), "
       "%.1f s\n"
-      "optimization of %zu of the %zu submaps: %d iterations, cost %.1f -> %.1f, bias %.3f %.3f "
-      "%.3f, %.2f s\n",
+      "optimization of %zu of the %zu submaps: %d iterations (%s), cost %.1f -> %.1f, bias %.3f "
+      "%.3f %.3f, %.2f s\n",
       input.name.c_str(), database.sessionNum(), added.submap_num, input.gnss.size(),
       input.gravity.size(), added.loop_num, added.cross_loops, r.loop_num, r.loop_inliers,
-      added.loop_seconds, added.free_num, database.poses().size(), s.iterations, s.initial_cost,
-      s.final_cost, r.gnss_bias.x(), r.gnss_bias.y(), r.gnss_bias.z(), added.optimization_seconds);
+      added.loop_seconds, added.free_num, database.poses().size(), s.iterations,
+      mapping::PoseGraph::toString(s.termination), s.initial_cost, s.final_cost, r.gnss_bias.x(),
+      r.gnss_bias.y(), r.gnss_bias.z(), added.optimization_seconds);
     if (input.scans) {
       std::printf("seen through: %zu voxels, %.1f s\n", added.removed_voxels, added.change_seconds);
     }

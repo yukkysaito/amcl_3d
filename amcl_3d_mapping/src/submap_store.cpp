@@ -82,8 +82,6 @@ struct VoxelSum
 
 }  // namespace
 
-size_t SubmapWriter::Hash::operator()(const Eigen::Vector3i & v) const { return VoxelKeyHash{}(v); }
-
 SubmapWriter::SubmapWriter(
   const Params & params, const std::string & directory, const Eigen::Vector3d & origin)
 : params_(params), directory_(directory)
@@ -354,6 +352,10 @@ TileMapStatistics writeTileMap(
   }
   const std::string tile_directory = output_directory + "/pointcloud_map.pcd";
   const std::string scratch = output_directory + "/.tiles";
+  if (tiles == nullptr) {
+    fs::remove_all(tile_directory);  // the whole map: no tile of an earlier one stays
+  }
+  fs::remove_all(scratch);  // left by a run that did not finish: appended to otherwise
   fs::create_directories(tile_directory);
   fs::create_directories(scratch);
 

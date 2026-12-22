@@ -44,11 +44,13 @@
 #include "amcl_3d_mapping/submap_optimization.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 #include "autoware_dataset.hpp"
+#include "options.hpp"
 #include "scan_reader.hpp"
 #include "trajectory_metrics.hpp"
 
 using amcl_3d::Pose;
 namespace mapping = amcl_3d::mapping;
+namespace options = amcl_3d::mapping::options;
 
 namespace
 {
@@ -68,20 +70,6 @@ struct Config
   bool map = true;
 };
 
-Eigen::Vector3d parseVector(const std::string & value)
-{
-  Eigen::Vector3d v;
-  std::stringstream stream(value);
-  std::string field;
-  for (int i = 0; i < 3; ++i) {
-    if (!std::getline(stream, field, ',')) {
-      throw std::invalid_argument("expected x,y,z: " + value);
-    }
-    v[i] = std::stod(field);
-  }
-  return v;
-}
-
 Config parseConfig(int argc, char ** argv)
 {
   Config config;
@@ -94,32 +82,29 @@ Config parseConfig(int argc, char ** argv)
     const std::string key = arg.substr(0, eq);
     const std::string value = arg.substr(eq + 1);
     if (key == "gnss") {
-      config.gnss = value == "true";
+      config.gnss = options::parseBool(key, value);
     } else if (key == "gravity") {
-      config.gravity = value == "true";
+      config.gravity = options::parseBool(key, value);
     } else if (key == "loops") {
-      config.loops = value == "true";
+      config.loops = options::parseBool(key, value);
     } else if (key == "backend") {
-      config.backend = value;
+      config.backend = options::parseChoice(key, value, {"cpu", "cuda"});
     } else if (key == "anchor") {
-      config.anchor = value == "true";
+      config.anchor = options::parseBool(key, value);
     } else if (key == "region") {
-      config.region = std::stod(value);
+      config.region = options::parseDouble(key, value);
     } else if (key == "moving") {
-      config.moving = value == "true";
+      config.moving = options::parseBool(key, value);
     } else if (key == "scans") {
-      if (value != "autoware" && value != "raw") {
-        throw std::invalid_argument("scans must be autoware or raw: " + value);
-      }
-      config.scans = value;
+      config.scans = options::parseChoice(key, value, {"autoware", "raw"});
     } else if (key == "sensor") {
-      config.sensor = parseVector(value);
+      config.sensor = options::parseVector(key, value);
     } else if (key == "bias_sigma") {
-      config.bias_sigma = parseVector(value);
+      config.bias_sigma = options::parseVector(key, value);
     } else if (key == "bias_mean") {
-      config.bias_mean = parseVector(value);
+      config.bias_mean = options::parseVector(key, value);
     } else if (key == "map") {
-      config.map = value == "true";
+      config.map = options::parseBool(key, value);
     } else {
       throw std::invalid_argument("unknown option: " + key);
     }
@@ -348,10 +333,11 @@ int main(int argc, char ** argv)
       result.loop_inliers);
     std::printf(
       "submaps %zu  gnss %zu (inliers %zu)  bias %.3f %.3f %.3f\n"
-      "optimization: %d rounds, %d iterations, cost %.1f -> %.1f, %.3f s (solve %.3f s)\n",
+      "optimization: %d rounds, %d iterations (%s), cost %.1f -> %.1f, %.3f s (solve %.3f s)\n",
       submaps.size(), result.gnss_num, result.gnss_inliers, result.gnss_bias.x(),
-      result.gnss_bias.y(), result.gnss_bias.z(), s.rounds, s.iterations, s.initial_cost,
-      s.final_cost, s.total_time, s.solve_time);
+      result.gnss_bias.y(), result.gnss_bias.z(), s.rounds, s.iterations,
+      mapping::PoseGraph::toString(s.termination), s.initial_cost, s.final_cost, s.total_time,
+      s.solve_time);
     printErrors("odometry", keyframes, reference);
     printErrors("optimized", moved, reference);
 
@@ -362,10 +348,12 @@ int main(int argc, char ** argv)
         file << m.id << ',' << poseColumns(result.poses[i]) << ',' << m.first_stamp << ','
              << m.last_stamp << ',' << m.keyframe_num << ',' << m.point_num << '\n';
       }
+      options::checkWritten(file, output + "/submaps.csv");
       std::ofstream keyframe_file(output + "/keyframes.csv");
       for (const auto & k : moved) {
         keyframe_file << k.stamp << ',' << k.submap << ',' << poseColumns(k.pose) << '\n';
       }
+      options::checkWritten(keyframe_file, output + "/keyframes.csv");
     }
     if (config.map) {
       std::unique_ptr<KeyframeRays> rays;

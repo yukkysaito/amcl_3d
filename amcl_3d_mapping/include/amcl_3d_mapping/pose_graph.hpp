@@ -42,6 +42,15 @@ public:
 
   struct Summary
   {
+    /// How the last round of Levenberg-Marquardt ended.
+    enum class Termination
+    {
+      kConverged,       // a step below the convergence length, or a cost decrease below tolerance
+      kIterationLimit,  // max_iterations
+      kStalled,         // no step decreased the cost up to the largest damping
+      kSolverFailure,   // the damped system could not be solved
+    };
+    Termination termination = Termination::kConverged;
     int rounds = 0;      // GNC rounds
     int iterations = 0;  // Levenberg-Marquardt iterations in total
     double initial_cost = 0.0;
@@ -51,6 +60,9 @@ public:
     double solve_time = 0.0;    // [s] factorizations and solves
     double total_time = 0.0;    // [s]
   };
+
+  /// "converged", "iteration limit", "stalled" or "solver failure".
+  static const char * toString(Summary::Termination termination);
 
   /// Throws std::invalid_argument for invalid parameters.
   explicit PoseGraph(const Params & params);

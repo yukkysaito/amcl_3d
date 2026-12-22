@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "amcl_3d_mapping/voxel_key.hpp"
+
 namespace amcl_3d
 {
 namespace mapping
@@ -54,17 +56,12 @@ private:
     Eigen::Vector3d sum = Eigen::Vector3d::Zero();
     Eigen::Matrix3d outer = Eigen::Matrix3d::Zero();  // sum of (p - center)(p - center)^T
   };
-  struct Hash
-  {
-    size_t operator()(const Eigen::Vector3i & v) const;
-  };
-
   void accumulate(const std::vector<Eigen::Vector3d> & points, double sign);
   Eigen::Vector3i voxelOf(const Eigen::Vector3d & point) const;
   Eigen::Vector3d centerOf(const Eigen::Vector3i & voxel) const;
 
   Params params_;
-  std::unordered_map<Eigen::Vector3i, Moments, Hash> voxels_;
+  std::unordered_map<Eigen::Vector3i, Moments, VoxelKeyHash> voxels_;
 };
 
 }  // namespace mapping

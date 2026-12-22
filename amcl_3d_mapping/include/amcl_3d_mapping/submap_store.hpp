@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "amcl_3d_core/types.hpp"
+#include "amcl_3d_mapping/voxel_key.hpp"
 
 namespace amcl_3d
 {
@@ -65,11 +66,6 @@ private:
     Eigen::Vector3d sum = Eigen::Vector3d::Zero();
     uint32_t count = 0;
   };
-  struct Hash
-  {
-    size_t operator()(const Eigen::Vector3i & v) const;
-  };
-
   void close();
 
   Params params_;
@@ -80,7 +76,7 @@ private:
   SubmapInfo current_;
   Pose last_pose_;
   double length_ = 0.0;  // [m] of the open submap
-  std::unordered_map<Eigen::Vector3i, Cell, Hash> cells_;
+  std::unordered_map<Eigen::Vector3i, Cell, VoxelKeyHash> cells_;
   bool finished_ = false;
 };
 
@@ -132,9 +128,10 @@ TileMapStatistics writeTileMap(
 /// A tile of the map: its index, the absolute coordinates of its corner / tile_size.
 using TileIndex = std::pair<int64_t, int64_t>;
 /// writeTileMap() of the submaps of several directories at `poses` (a pose per submap, those of
-/// the first directory, then of the second, ...; map frame, relative to `origin`). With `tiles`,
-/// only those are written (replaced, or removed if no point falls in them; the other tiles of the
-/// directory are kept), from the submaps within submap_reach of them. The metadata lists every
+/// the first directory, then of the second, ...; map frame, relative to `origin`). Without
+/// `tiles`, the whole map replaces the directory's tiles. With `tiles`, only those are written
+/// (replaced, or removed if no point falls in them; the other tiles of the directory are kept),
+/// from the submaps within submap_reach of them. The metadata lists every
 /// tile of the directory. With `keep`, only the points (map frame) it accepts, given the index of
 /// their directory.
 TileMapStatistics writeTileMap(
