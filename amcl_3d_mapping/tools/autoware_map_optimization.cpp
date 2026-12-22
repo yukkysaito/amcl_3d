@@ -19,6 +19,8 @@
 //                        tell a surface)
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
 //   bias_mean=0,0,0      [m]
+//   height=ellipsoidal   ellipsoidal | geoid: the GNSS heights as measured, or less the geoid
+//                        height at each (geoid_model=egm2008-1; autoware_map_database's)
 //   map=true             write the tile map (<output_dir>/map)
 //
 // Writes <output_dir>/submaps.csv (the optimized origins, the layout of the submap directory's)
@@ -44,6 +46,7 @@
 #include "amcl_3d_mapping/submap_optimization.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 #include "autoware_dataset.hpp"
+#include "geoid.hpp"
 #include "options.hpp"
 #include "scan_reader.hpp"
 #include "trajectory_metrics.hpp"
@@ -67,6 +70,8 @@ struct Config
   std::string scans = "autoware";
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
+  std::string height = "ellipsoidal";
+  std::string geoid_model = "egm2008-1";
   bool map = true;
 };
 
@@ -103,6 +108,10 @@ Config parseConfig(int argc, char ** argv)
       config.bias_sigma = options::parseVector(key, value);
     } else if (key == "bias_mean") {
       config.bias_mean = options::parseVector(key, value);
+    } else if (key == "height") {
+      config.height = options::parseChoice(key, value, {"ellipsoidal", "geoid"});
+    } else if (key == "geoid_model") {
+      config.geoid_model = value;
     } else if (key == "map") {
       config.map = options::parseBool(key, value);
     } else {
@@ -295,6 +304,11 @@ int main(int argc, char ** argv)
         m.position = g.pose.position + shift;
         m.covariance = g.covariance.topLeftCorner<3, 3>();
         measurements.gnss.push_back(m);
+      }
+      if (config.height == "geoid") {
+        const auto [low, high] =
+          mapping::subtractGeoid(argv[1], config.geoid_model, measurements.gnss);
+        std::printf("geoid %s: %.3f to %.3f m\n", config.geoid_model.c_str(), low, high);
       }
     }
     for (const auto & row : autoware_dataset::loadRows(argv[1], "imu")) {

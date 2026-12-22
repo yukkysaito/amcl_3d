@@ -15,8 +15,13 @@
 //                        and the loops alone
 //   gnss=true gravity=true
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
-//   bias_mean=0,0,0      [m] e.g. 0,0,<the geoid height>: GNSS heights are ellipsoidal, a map's
-//                        orthometric, and the GNSS positions alone define the map frame
+//   bias_mean=0,0,0      [m] GNSS heights are ellipsoidal, a map's orthometric, and the GNSS
+//                        positions alone define the map frame: with height=ellipsoidal, e.g.
+//                        0,0,<the geoid height> (one value for the whole map); with height=geoid,
+//                        the model's offset from the map's datum (usually 0)
+//   height=ellipsoidal   ellipsoidal | geoid: the GNSS heights as measured, or less the geoid
+//                        height at each (geoid_model=egm2008-1, GeographicLib's; the dataset's
+//                        receiver fixes, navsat_*.csv); the same for all the drives of a database
 //   scans=none           none | autoware | dense | raw: the dataset's scans whose rays leave out
 //                        what they see through (what moved, what went away since the earlier
 //                        drives): Autoware's localization input, the concatenated clouds
@@ -41,6 +46,7 @@
 
 #include "amcl_3d_mapping/map_database.hpp"
 #include "autoware_dataset.hpp"
+#include "geoid.hpp"
 #include "options.hpp"
 #include "scan_reader.hpp"
 
@@ -56,6 +62,8 @@ struct Config
   bool gravity = true;
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
+  std::string height = "ellipsoidal";
+  std::string geoid_model = "egm2008-1";
   std::string scans = "none";
   Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
   std::string backend = "cpu";
@@ -92,6 +100,10 @@ Config parseConfig(int argc, char ** argv, int first, const std::string & comman
       config.bias_sigma = options::parseVector(key, value);
     } else if (key == "bias_mean") {
       config.bias_mean = options::parseVector(key, value);
+    } else if (key == "height") {
+      config.height = options::parseChoice(key, value, {"ellipsoidal", "geoid"});
+    } else if (key == "geoid_model") {
+      config.geoid_model = value;
     } else if (key == "scans") {
       config.scans = options::parseChoice(key, value, {"none", "autoware", "dense", "raw"});
     } else if (key == "sensor") {
@@ -220,6 +232,7 @@ int main(int argc, char ** argv)
     }
     input.name = config.name.empty() ? submap_path.parent_path().filename().string() : config.name;
     input.directory = submap_directory;
+    input.gnss_height = config.height == "geoid" ? "geoid " + config.geoid_model : "ellipsoidal";
     std::unique_ptr<autoware_dataset::Dataset> dataset;
     if (!config.dataset.empty()) {
       dataset = std::make_unique<autoware_dataset::Dataset>(autoware_dataset::load(
@@ -236,6 +249,11 @@ int main(int argc, char ** argv)
           m.position = g.pose.position + shift;
           m.covariance = g.covariance.topLeftCorner<3, 3>();
           input.gnss.push_back(m);
+        }
+        if (config.height == "geoid") {
+          const auto [low, high] =
+            mapping::subtractGeoid(config.dataset, config.geoid_model, input.gnss);
+          std::printf("geoid %s: %.3f to %.3f m\n", config.geoid_model.c_str(), low, high);
         }
       }
       if (config.gravity) {

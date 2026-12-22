@@ -159,6 +159,17 @@ odometry between submaps ──────┘
   as GNSS.
 - **Frame**: with GNSS, the GNSS positions define the map frame, and the height offset is given
   (`bias_mean=0,0,<geoid height>`): GNSS alone cannot tell the map's height from the offset.
+- **Height reference** (`height=`): GNSS heights are ellipsoidal, a map's orthometric, and the
+  geoid between them varies with the place (EGM2008: 35.87-36.20 m over the five X2 drives, 0.5 m
+  across 10 km of Tokyo), which one offset cannot follow. `height=geoid` subtracts the geoid height
+  of a model (`geoid_model=egm2008-1`, GeographicLib's, an optional dependency of the tools) at
+  each GNSS measurement's latitude and longitude (the receiver's fixes, `navsat_*.csv`); the
+  offset left (`bias_mean`) is then the model's from the map's datum: about 0.7 m against the
+  Autoware map at Odaiba (Japan's maps use the GSI geoid). A database keeps one reference for all
+  its drives. On the five drives (`bias_mean=0,0,36.3` against `height=geoid bias_mean=0,0,0.677`)
+  the keyframes' heights against the localization, one constant removed, are 0.810 and 0.778 m
+  off (median; p95 2.56 and 2.49 m): over this small area the geoid's variation is small against
+  the GNSS heights' own errors (each drive's median from -1.3 to +0.8 m).
   Without GNSS that can be used (none, or none within the keyframes' time span), the first
   submap is held at its pose (the anchor), and each later session loosely at its own start.
 - **Start**: the odometry starts at the localization's pose at the bag's first scan, which may be
@@ -173,7 +184,8 @@ odometry between submaps ──────┘
 ```
 
 Options: `gnss=`, `gravity=` (`false`: without the factor), `loops=` (P3), `anchor=`,
-`bias_mean=x,y,z`, `bias_sigma=x,y,z` [m], `backend=cpu|cuda` (the loops' alignments), `map=`, and
+`bias_mean=x,y,z`, `bias_sigma=x,y,z` [m], `height=ellipsoidal|geoid`, `geoid_model=`,
+`backend=cpu|cuda` (the loops' alignments), `map=`, and
 for moving objects (P5) `moving=`, `scans=autoware|raw`, `sensor=x,y,z`, `region=`; a value that
 cannot be read is an error. It prints how the optimization ended (converged, iteration limit,
 stalled or solver failure) and writes the optimized `submaps.csv` and `keyframes.csv` (moved with their submaps) and

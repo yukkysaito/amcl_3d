@@ -133,6 +133,11 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error("invalid " + directory_ + "/sessions.csv");
     }
     names_.push_back(row[0]);
+    const std::string height = row.size() > 2 ? row[2] : "ellipsoidal";
+    if (!gnss_height_.empty() && height != gnss_height_) {
+      throw std::runtime_error(directory_ + "/sessions.csv: GNSS heights of different references");
+    }
+    gnss_height_ = height;
     // relative to the database (absolute in a database written before)
     submap_directories_.push_back((fs::absolute(directory_) / row[1]).lexically_normal().string());
     Session session = load(submap_directories_.back(), nullptr);
@@ -285,6 +290,14 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     std::find(names_.begin(), names_.end(), input.name) != names_.end()) {
     throw std::invalid_argument("MapDatabase::add: an empty, invalid or used name: " + input.name);
   }
+  if (input.gnss_height.empty() || input.gnss_height.find_first_of(",\n") != std::string::npos) {
+    throw std::invalid_argument("MapDatabase::add: an empty or invalid gnss_height");
+  }
+  if (!gnss_height_.empty() && input.gnss_height != gnss_height_) {
+    throw std::invalid_argument(
+      "MapDatabase::add: GNSS heights above " + input.gnss_height + ", the database's above " +
+      gnss_height_);
+  }
   const std::string directory = fs::absolute(input.directory).lexically_normal().string();
   if (sessions_.empty()) {
     readSubmaps(directory, &origin_);
@@ -389,6 +402,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     throw;
   }
 
+  gnss_height_ = input.gnss_height;
   // the session's measurements, then what changed for all
   const std::string path = directory_ + "/sessions/" + input.name;
   fs::create_directories(path);
@@ -593,7 +607,7 @@ void MapDatabase::save() const
              << fs::path(submap_directories_[s])
                   .lexically_relative(fs::absolute(directory_).lexically_normal())
                   .string()
-             << '\n';
+             << ',' << gnss_height_ << '\n';
   }
   writeFile(directory_ + "/sessions.csv", sessions.str());
 }
