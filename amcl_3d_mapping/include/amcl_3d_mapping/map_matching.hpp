@@ -33,9 +33,10 @@ struct MapMatch
 /// match corrected its own: consecutive submaps share the odometry's drift, so each starts
 /// within centimetres however far the drift has gone. Where the place changed, the alignment
 /// keeps fewer points or fails, and the pose graph's robust factors weigh it down; the odometry
-/// bridges the submaps without a match. The global search runs only for the first submap of a run of matches:
-/// an alignment that converges within 0.5 m of a match verified before, or of the correction of
-/// the submap before (matched), is confirmed by it (most of the time of a match is the search's).
+/// bridges the submaps without a match. The global search runs only for the first submap of a run
+/// of matches: an alignment that converges within 0.5 m of a match verified before, or of the
+/// correction of the submap before (matched), is confirmed by it (most of the time of a match is
+/// the search's).
 /// The tiles stay loaded while the submaps use them (consecutive submaps share most).
 class MapMatcher
 {
