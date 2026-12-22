@@ -854,13 +854,22 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
     EXPECT_EQ(database.poses().size(), 2u);
     database.optimizeAll();  // saves
   }
-  mapping::MapDatabase reopened(directory, params);
+  // moved with its submap directories: they are found relative to it
+  const auto moved = std::filesystem::temp_directory_path() / "amcl_3d_test_database_moved";
+  std::filesystem::remove_all(moved);
+  std::filesystem::rename(root, moved);
+  mapping::MapDatabase reopened((moved / "database").string(), params);
   EXPECT_EQ(reopened.sessionNum(), 2u);
   ASSERT_EQ(reopened.poses().size(), 2u);
   const auto map = reopened.writeMap();
   EXPECT_EQ(map.moved_submaps, 0u);
   EXPECT_EQ(map.tiles.tile_num, 0u);
-  std::filesystem::remove_all(root);
+  EXPECT_GT(reopened.optimizeAll().loop_num, 0u);  // reads nothing of the old place
+  std::ifstream sessions((moved / "database" / "sessions.csv").string());
+  std::string row;
+  std::getline(sessions, row);
+  EXPECT_EQ(row, "first,../first");
+  std::filesystem::remove_all(moved);
 }
 
 // A box of the first drive that the second sees through is left out of the map; a box that only
