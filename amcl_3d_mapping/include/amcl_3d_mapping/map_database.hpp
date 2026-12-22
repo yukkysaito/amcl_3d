@@ -22,9 +22,10 @@ namespace mapping
 {
 /// Layout of a map database directory:
 ///   map_origin.csv               the map frame's origin (the first session's)
-///   sessions.csv                 name, submap directory relative to the database (a row per
-///                                session, in the order added): the database and the submap
-///                                directories move together (an absolute path is read as such)
+///   sessions.csv                 name, submap directory relative to the database, the GNSS
+///                                heights' reference (a row per session, in the order added): the
+///                                database and the submap directories move together (an absolute
+///                                path is read as such; without a reference: ellipsoidal)
 ///   sessions/<name>/gnss.csv     stamp [ns], x, y, z, covariance (9 values); map frame
 ///   sessions/<name>/gravity.csv  per keyframe with IMU samples: submap (index in the session),
 ///                                the keyframe's attitude in the submap (qx, qy, qz, qw), the up
@@ -93,6 +94,9 @@ public:
     /// Called from several threads at once (it must be thread-safe).
     std::function<std::vector<Eigen::Vector3d>(size_t keyframe)> scans;
     Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
+    /// What the GNSS heights are above (e.g. "ellipsoidal", "geoid egm2008-1"): the same for all
+    /// the sessions of a database, whose GNSS offset is one (std::invalid_argument otherwise).
+    std::string gnss_height = "ellipsoidal";
   };
 
   struct AddStatistics
@@ -151,6 +155,7 @@ private:
   Eigen::Vector3d origin_ = Eigen::Vector3d::Zero();
   std::vector<std::string> names_;
   std::vector<std::string> submap_directories_;
+  std::string gnss_height_;  // of the sessions (empty: none yet)
   std::vector<Session> sessions_;
   std::vector<Loop> loops_;
   std::vector<Pose> poses_;

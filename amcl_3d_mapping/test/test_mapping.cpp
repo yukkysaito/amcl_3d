@@ -835,6 +835,10 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
     EXPECT_EQ(added.loop_num, 1u);
     EXPECT_EQ(added.cross_loops, 1u);
     EXPECT_THROW(database.add({"second", second_directory, {}, {}}), std::invalid_argument);
+    // GNSS heights of another reference than the database's (one GNSS offset for all)
+    mapping::MapDatabase::SessionInput geoid{"geoid", second_directory, {}, {}};
+    geoid.gnss_height = "geoid egm2008-1";
+    EXPECT_THROW(database.add(geoid), std::invalid_argument);
     ASSERT_EQ(database.poses().size(), 2u);
     const Pose relative =
       amcl_3d::compose(amcl_3d::inverse(database.poses()[0]), database.poses()[1]);
@@ -868,7 +872,7 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
   std::ifstream sessions((moved / "database" / "sessions.csv").string());
   std::string row;
   std::getline(sessions, row);
-  EXPECT_EQ(row, "first,../first");
+  EXPECT_EQ(row, "first,../first,ellipsoidal");
   std::filesystem::remove_all(moved);
 }
 

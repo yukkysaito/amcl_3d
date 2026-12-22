@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Extracts the localization inputs of an Autoware rosbag (mcap) for autoware_evaluation.
 
-  extract_autoware_dataset.py <rosbag_dir> <dataset_dir> [--jobs N]
+  extract_autoware_dataset.py <rosbag_dir> <dataset_dir> [--jobs N] [--tables a,b,...]
+                              [--navsat-topic TOPIC]
 
 Needs a ROS 2 environment with the Autoware message packages (source its setup.bash). Each mcap
 file of <rosbag_dir> is read by its own process. Writes into <dataset_dir>:
@@ -17,6 +18,11 @@ file of <rosbag_dir> is read by its own process. Writes into <dataset_dir>:
   imu_<chunk>.csv        /sensing/imu/imu_data: stamp, wx, wy, wz, ax, ay, az
   gnss_<chunk>.csv       /sensing/gnss/pose_with_covariance: stamp, x, y, z, qx, qy, qz, qw, then
                          the 36 values of the covariance
+  navsat_<chunk>.csv     the receiver's fixes (--navsat-topic; by default the NavSatFix topic
+                         under /sensing/gnss): stamp, latitude, longitude [deg], altitude [m]
+                         (ellipsoidal), for a geoid model's height where the GNSS measured
+
+--tables extracts only those (e.g. navsat: to add it to a dataset; scans is a table too).
 
 Stamps are header stamps in nanoseconds; <chunk> is the index of the mcap file.
 """
@@ -40,7 +46,7 @@ TOPICS = {
     '/sensing/imu/imu_data': 'imu',
     '/sensing/gnss/pose_with_covariance': 'gnss',
 }
-TABLES = ('gt', 'ndt', 'twist', 'velocity', 'imu', 'gnss')
+TABLES = ('gt', 'ndt', 'twist', 'velocity', 'imu', 'gnss', 'navsat')
 
 
 def stamp_ns(stamp):
@@ -65,21 +71,35 @@ def row_of(name, msg):
         return (stamp_ns(msg.header.stamp), v.x, v.y, v.z, w.x, w.y, w.z)
     if name == 'velocity':
         return (stamp_ns(msg.header.stamp), msg.longitudinal_velocity, msg.heading_rate)
+    if name == 'navsat':
+        return (stamp_ns(msg.header.stamp), msg.latitude, msg.longitude, msg.altitude)
     w, a = msg.angular_velocity, msg.linear_acceleration  # imu
     return (stamp_ns(msg.header.stamp), w.x, w.y, w.z, a.x, a.y, a.z)
 
 
-def extract(mcap, out_dir, chunk):
+def navsat_topic(types):
+    """The NavSatFix topic under /sensing/gnss (the first by name), if any."""
+    found = sorted(t for t, kind in types.items()
+                   if kind == 'sensor_msgs/msg/NavSatFix' and t.startswith('/sensing/gnss/'))
+    return found[0] if found else None
+
+
+def extract(mcap, out_dir, chunk, tables, navsat):
     reader = rosbag2_py.SequentialReader()
     reader.open(rosbag2_py.StorageOptions(uri=mcap, storage_id='mcap'),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
     types = {t.name: t.type for t in reader.get_all_topics_and_types()}
-    reader.set_filter(rosbag2_py.StorageFilter(topics=[t for t in TOPICS if t in types]))
-    rows = {name: [] for name in TABLES}
+    topics = dict(TOPICS)
+    navsat = navsat or navsat_topic(types)
+    if navsat:
+        topics[navsat] = 'navsat'
+    topics = {t: name for t, name in topics.items() if name in tables and t in types}
+    reader.set_filter(rosbag2_py.StorageFilter(topics=list(topics)))
+    rows = {name: [] for name in TABLES if name in tables}
     scans = 0
     while reader.has_next():
         topic, data, _ = reader.read_next()
-        name = TOPICS[topic]
+        name = topics[topic]
         msg = deserialize_message(data, get_message(types[topic]))
         if name == 'scans':
             points = point_cloud2.read_points(msg, field_names=['x', 'y', 'z'], skip_nans=True)
@@ -101,15 +121,23 @@ def main():
     parser.add_argument('rosbag_dir')
     parser.add_argument('dataset_dir')
     parser.add_argument('--jobs', type=int, default=os.cpu_count())
+    parser.add_argument('--tables', default=','.join(('scans',) + TABLES))
+    parser.add_argument('--navsat-topic', default=None)
     args = parser.parse_args()
     files = sorted(glob.glob(os.path.join(args.rosbag_dir, '*.mcap')))
     if not files:
         raise SystemExit(f'no mcap file in {args.rosbag_dir}')
+    tables = set(args.tables.split(','))
+    unknown = tables - set(('scans',) + TABLES)
+    if unknown:
+        raise SystemExit(f'unknown tables: {", ".join(sorted(unknown))}')
     os.makedirs(os.path.join(args.dataset_dir, 'scans'), exist_ok=True)
+    n = len(files)
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         # chunks numbered in the order of the file names, not by their suffix: split bags name
         # every file ..._0.mcap
-        for summary in pool.map(extract, files, [args.dataset_dir] * len(files), range(len(files))):
+        for summary in pool.map(extract, files, [args.dataset_dir] * n, range(n), [tables] * n,
+                                [args.navsat_topic] * n):
             print(summary, flush=True)
 
 
