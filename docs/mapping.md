@@ -71,7 +71,8 @@ The scans are Autoware's concatenated clouds before its downsampling for NDT
 (`/sensing/lidar/concatenated/pointcloud`, ~116 000 points after 0.1 m voxels), rebuilt from the
 bag's LiDAR packets by Autoware's sensing launch and stored as the dataset's `scans_dense/`, in the
 format of `scans/` ([evaluation](evaluation.md#dense-scans-and-distribution-to-distribution-matching)).
-Autoware's 1500-point NDT input is too sparse for a map.
+Autoware's 1500-point NDT input is too sparse for a map. The repository has no tool for this step
+yet: it replays the bag through Autoware in real time, outside it.
 
 ## Results (P1, Odaiba)
 
@@ -140,8 +141,8 @@ odometry between submaps ──────┘
 - **Outliers**: GNSS factors are robust, weighted by graduated non-convexity with the
   Geman-McClure kernel (Yang et al., 2020; threshold: Mahalanobis distance 3). The kernel starts
   convex at the largest residual and is tightened by 1.4x per round to the plain kernel, so that
-  outliers are dropped even from the odometry's start, hundreds of metres off. The same factor
-  type is to carry the loops of P3.
+  outliers are dropped even from the odometry's start, hundreds of metres off. The loops of P3
+  are robust factors of the same kind.
 - **Gravity**: each submap's up direction from the accelerometer, the vehicle's own acceleration
   removed (d(speed)/dt along x from the wheel speed, the centripetal speed x yaw rate along y),
   each sample rotated into the submap frame by its keyframe's attitude, averaged over the submap's
@@ -153,7 +154,8 @@ odometry between submaps ──────┘
   reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
 - **Frame**: with GNSS, the GNSS positions define the map frame, and the height offset is given
   (`bias_mean=0,0,<geoid height>`): GNSS alone cannot tell the map's height from the offset.
-  Without GNSS, the first submap is held at its pose (the anchor).
+  Without GNSS that can be used (none, or none within the keyframes' time span), the first
+  submap is held at its pose (the anchor), and each later session loosely at its own start.
 - **Start**: the odometry starts at the localization's pose at the bag's first scan, which may be
   far off (Autoware not yet initialized: 488 m and 111 deg on the Odaiba bag from its start). A
   drive with GNSS is first moved as a whole onto its GNSS positions (`alignToGnss`: a rotation
@@ -165,8 +167,11 @@ odometry between submaps ──────┘
 ./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_mean=0,0,36.4
 ```
 
-Options: `gnss=`, `gravity=` (`false`: without the factor), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
-`map=`. It writes the optimized `submaps.csv` and `keyframes.csv` (moved with their submaps) and
+Options: `gnss=`, `gravity=` (`false`: without the factor), `loops=` (P3), `anchor=`,
+`bias_mean=x,y,z`, `bias_sigma=x,y,z` [m], `backend=cpu|cuda` (the loops' alignments), `map=`, and
+for moving objects (P5) `moving=`, `scans=autoware|raw`, `sensor=x,y,z`, `region=`; a value that
+cannot be read is an error. It prints how the optimization ended (converged, iteration limit,
+stalled or solver failure) and writes the optimized `submaps.csv` and `keyframes.csv` (moved with their submaps) and
 the map, and prints the keyframes' errors against the bag's `/localization/kinematic_state`.
 
 ### GNSS of the Odaiba drive
@@ -251,7 +256,7 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 - **Information**: the alignment's Hessian claims millimetres (thousands of points, as if
   independent), which would let one loop override the odometry; its covariance gets a floor of
   0.05 m and 2 mrad (`floorCovariance`: H^-1 + S^2, also for a singular H).
-- **Rounds** (`optimizeSubmapsWithAlignments`): optimize, find loops at the optimized poses,
+- **Rounds** (`optimizeSubmapsWithLoops`): optimize, find loops at the optimized poses,
   optimize with them; repeat while the loops change (at most 3 rounds). A loop verified before and aligned again within 0.5 m of where
   it was is not searched again.
 
@@ -426,8 +431,8 @@ Layout of the database: see `MapDatabase`; the submap directories stay where the
 
 ### Results (P6)
 
-**KITTI 00, four sessions** (`split_sessions.py` of the evaluation scripts: the drive's submaps
-cut in four, each but the first moved 5 m and 5 deg about its start, no GNSS), added one by one:
+**KITTI 00, four sessions** (the drive's submaps cut in four by a script outside the repository,
+each but the first moved 5 m and 5 deg about its start, no GNSS), added one by one:
 
 | added | its loops (to other sessions) | submaps optimized | loop search | map |
 |---|---|---|---|---|

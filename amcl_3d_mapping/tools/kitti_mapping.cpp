@@ -31,6 +31,7 @@
 #include "amcl_3d_mapping/submap_optimization.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 #include "kitti_dataset.hpp"
+#include "options.hpp"
 #include "trajectory_metrics.hpp"
 
 using amcl_3d::Pose;
@@ -76,11 +77,11 @@ Config parseConfig(int argc, char ** argv)
     const std::string key = arg.substr(0, eq);
     const std::string value = arg.substr(eq + 1);
     if (key == "backend") {
-      config.backend = value;
+      config.backend = mapping::options::parseChoice(key, value, {"cpu", "cuda"});
     } else if (key == "threads") {
-      config.threads = std::stoul(value);
+      config.threads = mapping::options::parseCount(key, value);
     } else if (key == "map") {
-      config.map = value == "true";
+      config.map = mapping::options::parseBool(key, value);
     } else {
       throw std::invalid_argument("unknown option: " + key);
     }
@@ -129,6 +130,7 @@ void writeKeyframes(
          << ',' << k.pose.orientation.y() << ',' << k.pose.orientation.z() << ','
          << k.pose.orientation.w() << '\n';
   }
+  mapping::options::checkWritten(file, path);
 }
 }  // namespace
 
@@ -211,6 +213,7 @@ int main(int argc, char ** argv)
              << r.orientation.x() << ',' << r.orientation.y() << ',' << r.orientation.z() << ','
              << r.orientation.w() << '\n';
       }
+      mapping::options::checkWritten(file, output + "/loops.csv");
     }
     const auto odometry_keyframes = mapping::moveKeyframes(submaps, plain.poses, keyframes);
     const auto loop_keyframes = mapping::moveKeyframes(submaps, closed.poses, keyframes);

@@ -44,8 +44,8 @@ public:
     /// Stops when the step is below this ([m]; 1 rad counts as 10 m).
     double convergence = 1e-4;
     Backend backend = Backend::kCpu;
-    int device = 0;  // CUDA device
-    size_t thread_num = 4;
+    int device = 0;         // CUDA device
+    size_t thread_num = 4;  // 0: all hardware threads
   };
 
   /// A Gaussian on the pose: information in the coordinates of localDifference(pose, mean).

@@ -181,6 +181,24 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
   if (poses_.size() != submap_num) {
     throw std::runtime_error(directory_ + "/poses.csv: a pose per submap expected");
   }
+  // the indices read: submaps of the database (of the session for the gravity)
+  for (size_t s = 0; s < sessions_.size(); ++s) {
+    for (const auto & g : sessions_[s].gravity) {
+      if (g.submap >= sessions_[s].submaps.size()) {
+        throw std::runtime_error("gravity.csv of " + names_[s] + ": no such submap");
+      }
+    }
+    for (const auto & r : removals_[s]) {
+      if (r.submap >= submap_num) {
+        throw std::runtime_error("removed.csv of " + names_[s] + ": no such submap");
+      }
+    }
+  }
+  for (const auto & loop : loops_) {
+    if (loop.from >= submap_num || loop.to >= submap_num) {
+      throw std::runtime_error(directory_ + "/loops.csv: no such submap");
+    }
+  }
   const auto state = readRows(directory_ + "/state.csv");
   if (state.empty() || state[0].size() < 7) {
     throw std::runtime_error("invalid " + directory_ + "/state.csv");
@@ -256,6 +274,11 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   for (const auto & s : session.submaps) {
     poses.push_back(compose(motion, s.origin));
   }
+  // restored if the session cannot be added
+  const size_t loop_num = loops_.size();
+  const std::vector<Pose> previous_poses = poses_;
+  const Eigen::Vector3d previous_bias = gnss_bias_;
+  const Eigen::Quaterniond previous_alignment = gravity_alignment_;
   sessions_.push_back(std::move(session));
   names_.push_back(input.name);
   submap_directories_.push_back(directory);
@@ -291,20 +314,20 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
       found = detector.detect(result.poses, first);
       statistics.loop_seconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+      std::vector<std::pair<size_t, size_t>> pairs;
+      for (const auto & loop : found) {
+        pairs.emplace_back(loop.from, loop.to);
+      }
+      if (pairs == previous) {
+        break;  // the poses are optimized with these loops already
+      }
+      previous = pairs;
       std::vector<Loop> loops = loops_;
       loops.insert(loops.end(), found.begin(), found.end());
       start = std::chrono::steady_clock::now();
       result = optimizeSessions(sessions_, loops, optimization, &result.poses, &fixed);
       statistics.optimization_seconds +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-      std::vector<std::pair<size_t, size_t>> pairs;
-      for (const auto & loop : found) {
-        pairs.emplace_back(loop.from, loop.to);
-      }
-      if (pairs == previous) {
-        break;
-      }
-      previous = pairs;
     }
     loops_.insert(loops_.end(), found.begin(), found.end());
     poses_ = result.poses;
@@ -327,6 +350,10 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     removals_.resize(names_.size() - 1);
     names_.pop_back();
     submap_directories_.pop_back();
+    loops_.resize(loop_num);
+    poses_ = previous_poses;
+    gnss_bias_ = previous_bias;
+    gravity_alignment_ = previous_alignment;
     throw;
   }
 
@@ -545,7 +572,15 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
       directories(), poses_, origin_, map, params_.map, &tiles,
       latest.empty() ? std::function<bool(size_t, const Eigen::Vector3d &)>() : keep);
   }
-  writeFile(map + "/poses.csv", posesContent(poses_));
+  // the pose each submap was last written at: a submap that moved less than the thresholds keeps
+  // its, so that small moves add up until it is rewritten
+  std::vector<Pose> recorded = poses_;
+  for (size_t i = 0; i < written.size() && i < recorded.size(); ++i) {
+    if (!changed[i]) {
+      recorded[i] = written[i];
+    }
+  }
+  writeFile(map + "/poses.csv", posesContent(recorded));
   statistics.seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   return statistics;

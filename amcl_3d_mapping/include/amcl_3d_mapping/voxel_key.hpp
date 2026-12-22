@@ -9,6 +9,7 @@ namespace amcl_3d
 {
 namespace mapping
 {
+/// The primes of Teschner et al. (2003).
 struct VoxelKeyHash
 {
   size_t operator()(const Eigen::Vector3i & v) const

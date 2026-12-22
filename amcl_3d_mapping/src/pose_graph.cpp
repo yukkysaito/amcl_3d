@@ -413,6 +413,21 @@ PoseGraph::PoseGraph(const Params & params) : params_(params), impl_(std::make_u
 
 PoseGraph::~PoseGraph() = default;
 
+const char * PoseGraph::toString(Summary::Termination termination)
+{
+  switch (termination) {
+    case Summary::Termination::kConverged:
+      return "converged";
+    case Summary::Termination::kIterationLimit:
+      return "iteration limit";
+    case Summary::Termination::kStalled:
+      return "stalled";
+    case Summary::Termination::kSolverFailure:
+      return "solver failure";
+  }
+  return "";
+}
+
 size_t PoseGraph::addNode(const Pose & initial)
 {
   impl_->poses.push_back(initial);
@@ -546,12 +561,16 @@ PoseGraph::Summary PoseGraph::optimize()
   };
   updateWeights();
   summary.initial_cost = d.cost();
+  if (!std::isfinite(summary.initial_cost)) {
+    throw std::invalid_argument("PoseGraph::optimize: a factor or a pose is not finite");
+  }
 
   const Eigen::Index size = d.hessian.rows();
   while (true) {
     ++summary.rounds;
     double lambda = 1e-4;
     double cost = d.linearize();
+    summary.termination = Summary::Termination::kIterationLimit;
     for (int iteration = 0; iteration < params_.max_iterations; ++iteration) {
       ++summary.iterations;
       Eigen::SparseMatrix<double> damped = d.hessian;
@@ -563,6 +582,7 @@ PoseGraph::Summary PoseGraph::optimize()
       const Eigen::VectorXd step = solver.solve(-d.gradient);
       summary.solve_time += seconds(solve_start);
       if (solver.info() != Eigen::Success || !step.allFinite()) {
+        summary.termination = Summary::Termination::kSolverFailure;
         break;
       }
       const std::vector<Pose> poses = d.poses;
@@ -584,6 +604,7 @@ PoseGraph::Summary PoseGraph::optimize()
       if (candidate <= cost) {
         lambda = std::max(lambda / 10.0, 1e-9);
         if (length < params_.convergence || cost - candidate <= params_.cost_tolerance * cost) {
+          summary.termination = Summary::Termination::kConverged;
           break;
         }
         cost = d.linearize();
@@ -592,7 +613,12 @@ PoseGraph::Summary PoseGraph::optimize()
         d.bias = bias;
         d.alignment = alignment;
         lambda *= 10.0;
-        if (lambda > 1e8 || length < params_.convergence) {
+        if (length < params_.convergence) {
+          summary.termination = Summary::Termination::kConverged;
+          break;
+        }
+        if (lambda > 1e8) {
+          summary.termination = Summary::Termination::kStalled;
           break;
         }
       }

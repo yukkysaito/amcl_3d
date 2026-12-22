@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "amcl_3d_core/pcd_io.hpp"
+#include "parallel_for.hpp"
 
 namespace amcl_3d
 {
@@ -83,8 +84,7 @@ std::vector<int> MapChangeDetector::countPasses(
   size_t scan_num, const std::function<ScanRays(size_t)> & scan, const VoxelTable & voxels) const
 {
   std::vector<int> passes(voxels.size(), 0);
-#pragma omp parallel for schedule(dynamic)
-  for (int64_t i = 0; i < static_cast<int64_t>(scan_num); ++i) {
+  parallelForDynamic(static_cast<int64_t>(scan_num), 0, [&](int64_t i) {
     const ScanRays rays = scan(static_cast<size_t>(i));
     VoxelSet ends;  // one ray per end voxel
     std::unordered_set<size_t> seen;
@@ -106,7 +106,7 @@ std::vector<int> MapChangeDetector::countPasses(
 #pragma omp atomic
       ++passes[index];
     }
-  }
+  });
   return passes;
 }
 

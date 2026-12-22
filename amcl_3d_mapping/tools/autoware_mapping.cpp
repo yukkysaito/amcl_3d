@@ -33,11 +33,13 @@
 #include "amcl_3d_mapping/lidar_odometry.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 #include "autoware_dataset.hpp"
+#include "options.hpp"
 #include "trajectory_metrics.hpp"
 
 using amcl_3d::Pose;
 using amcl_3d::Time;
 namespace mapping = amcl_3d::mapping;
+namespace options = amcl_3d::mapping::options;
 
 namespace
 {
@@ -66,17 +68,17 @@ Config parseConfig(int argc, char ** argv)
     if (key == "scans") {
       config.scans = value;
     } else if (key == "odometry") {
-      config.odometry = value;
+      config.odometry = options::parseChoice(key, value, {"wheel_imu", "gyro_odometer", "wheel"});
     } else if (key == "start") {
-      config.start = std::stod(value);
+      config.start = options::parseDouble(key, value);
     } else if (key == "duration") {
-      config.duration = std::stod(value);
+      config.duration = options::parseDouble(key, value);
     } else if (key == "backend") {
-      config.backend = value;
+      config.backend = options::parseChoice(key, value, {"cpu", "cuda"});
     } else if (key == "threads") {
-      config.threads = std::stoul(value);
+      config.threads = options::parseCount(key, value);
     } else if (key == "map") {
-      config.map = value == "true";
+      config.map = options::parseBool(key, value);
     } else {
       throw std::invalid_argument("unknown option: " + key);
     }
@@ -179,6 +181,7 @@ int main(int argc, char ** argv)
       }
     }
     submaps.finish();
+    options::checkWritten(trajectory, output + "/trajectory.csv");
 
     double path = 0.0;
     for (size_t i = 1; i < reference.size(); ++i) {

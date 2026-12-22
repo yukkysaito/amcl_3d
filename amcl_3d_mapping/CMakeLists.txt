@@ -26,12 +26,11 @@ if(AMCL3D_USE_CUDA)
   find_package(CUDAToolkit REQUIRED)
 endif()
 
-# amcl_3d_core: the installed package (colcon), or in a standalone build (no ROS) the one next to
-# this package, built with it.
+# amcl_3d_core: the installed package (colcon), or else the one next to this package, built with
+# it (a standalone build, with or without ROS in the environment).
 find_package(ament_cmake QUIET)
-if(ament_cmake_FOUND)
-  find_package(amcl_3d_core REQUIRED)
-else()
+find_package(amcl_3d_core QUIET)
+if(NOT amcl_3d_core_FOUND)
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../amcl_3d_core ${CMAKE_CURRENT_BINARY_DIR}/amcl_3d_core)
 endif()
 

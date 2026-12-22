@@ -60,7 +60,7 @@ ScanRegistration::ScanRegistration(const Params & params)
   if (
     !(params.sigma > 0.0) || !(params.max_mahalanobis_distance > 0.0) ||
     !(params.robust_scale > 0.0) || params.max_iterations <= 0 || !(params.convergence > 0.0) ||
-    params.thread_num == 0 || !(params.max_flatness >= 0.0) || !(params.extended_variance > 0.0)) {
+    !(params.max_flatness >= 0.0) || !(params.extended_variance > 0.0)) {
     throw std::invalid_argument("ScanRegistration: parameters must be positive");
   }
   if (params.backend == Backend::kCuda) {
@@ -265,6 +265,9 @@ ScanRegistration::Result ScanRegistration::align(
         break;
       }
     }
+  }
+  if (inliers == 0) {
+    result.converged = false;  // nothing to align to: the steps were zero
   }
   result.information = scan;
   result.inlier_ratio =

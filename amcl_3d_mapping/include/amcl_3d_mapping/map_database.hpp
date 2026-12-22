@@ -81,6 +81,7 @@ public:
     std::vector<SubmapGravity> gravity;
     /// The scan of each keyframe (keyframes.csv's order), body frame, and the rays' origin in the
     /// body frame (the LiDARs'), for what the session sees through. Without: nothing is left out.
+    /// Called from several threads at once (it must be thread-safe).
     std::function<std::vector<Eigen::Vector3d>(size_t keyframe)> scans;
     Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
   };

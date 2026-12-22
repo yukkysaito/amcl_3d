@@ -70,12 +70,11 @@ public:
   /// The map's points (map frame).
   void addMap(const std::vector<Eigen::Vector3d> & points);
 
-  /// The changes seen by `scan_num` scans, `scan(i)` the i-th (called up to three times per
-  /// scan).
+  /// The changes seen by `scan_num` scans, `scan(i)` the i-th: called several times per scan,
+  /// from several threads at once (it must be thread-safe); an exception it throws is rethrown.
   Changes detect(size_t scan_num, const std::function<ScanRays(size_t)> & scan);
 
   Eigen::Vector3i voxelOf(const Eigen::Vector3d & point) const;
-  const Params & params() const { return params_; }
 
 private:
   using VoxelTable = std::unordered_map<Eigen::Vector3i, size_t, VoxelKeyHash>;  // -> index

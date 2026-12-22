@@ -3,6 +3,7 @@
 #include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -289,6 +290,23 @@ TEST(SubmapStore, WritesTheTileMap)
   std::ifstream metadata(directory + "/map/pointcloud_map_metadata.yaml");
   std::string text((std::istreambuf_iterator<char>(metadata)), std::istreambuf_iterator<char>());
   EXPECT_NE(text.find("amcl_3d_80000_40000.pcd: [80000, 40000]"), std::string::npos);
+
+  // written again over a tile of another map and the scratch file of a run that did not finish:
+  // the whole map replaces them
+  {
+    std::ofstream stale(directory + "/map/pointcloud_map.pcd/amcl_3d_80100_40000.pcd");
+    stale << "stale";
+    std::filesystem::create_directories(directory + "/map/.tiles");
+    std::ofstream left(directory + "/map/.tiles/4000_2000.bin", std::ios::binary);
+    const float point[3] = {5.0f, 5.0f, 0.0f};
+    left.write(reinterpret_cast<const char *>(point), sizeof(point));
+  }
+  const auto again =
+    mapping::writeTileMap(directory + "/submaps", directory + "/map", mapping::TileMapParams{});
+  EXPECT_EQ(again.tile_num, 1u);
+  EXPECT_EQ(again.point_num, 1u);
+  EXPECT_FALSE(
+    std::filesystem::exists(directory + "/map/pointcloud_map.pcd/amcl_3d_80100_40000.pcd"));
   std::filesystem::remove_all(directory);
 }
 
@@ -362,6 +380,18 @@ TEST(PoseGraph, RecoversAChainFromItsRelativePoses)
   const auto summary = graph.optimize();
   EXPECT_LT(largestError(graph, truth), 1e-6);
   EXPECT_LE(summary.iterations, 8);
+  EXPECT_EQ(summary.termination, mapping::PoseGraph::Summary::Termination::kConverged);
+}
+
+TEST(PoseGraph, RejectsAFactorThatIsNotFinite)
+{
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  graph.addNode(Pose());
+  graph.addNode(Pose());
+  Pose measured;
+  measured.position = Eigen::Vector3d(std::nan(""), 0.0, 0.0);
+  graph.addBetween(0, 1, measured, information(0.1, 0.01));
+  EXPECT_THROW(graph.optimize(), std::invalid_argument);
 }
 
 // Positions with gross outliers: graduated non-convexity drops them though the start is off by
@@ -468,6 +498,10 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
   params.gnss_bias_mean = Eigen::Vector3d(0.0, 0.0, 36.0);
   mapping::SubmapMeasurements measurements;
   measurements.gnss = gnss;
+  mapping::GnssMeasurement broken = gnss[3];  // not finite: left out
+  broken.stamp += second / 4;
+  broken.position.x() = std::nan("");
+  measurements.gnss.insert(measurements.gnss.begin() + 4, broken);
   auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
   EXPECT_EQ(result.gnss_num, truth.size());
   EXPECT_EQ(result.gnss_inliers, truth.size());
@@ -501,6 +535,15 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
     error = std::max(error, (result.poses[i].position - truth[i].position).norm());
   }
   EXPECT_LT(error, 0.2);
+
+  // GNSS of which none can be used (after the drive): the first submap is anchored as without
+  for (auto & g : measurements.gnss) {
+    g.stamp += 1000 * second;
+  }
+  result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
+  EXPECT_EQ(result.gnss_num, 0u);
+  EXPECT_LT((result.poses[0].position - submaps[0].origin.position).norm(), 0.05);
+  EXPECT_LT(result.poses[0].orientation.angularDistance(submaps[0].origin.orientation), 1e-3);
 }
 
 // Positions do not observe roll on a straight road; gravity does, through an accelerometer
@@ -784,6 +827,18 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
     EXPECT_LT(relative.orientation.angularDistance(second.orientation), 0.005);
     EXPECT_GT(database.writeMap().tiles.tile_num, 0u);
   }
+  {
+    // a session that cannot be added (its scans cannot be read) leaves the database as it was
+    mapping::MapDatabase database(directory, params);
+    mapping::MapDatabase::SessionInput input{"third", second_directory, {}, {}};
+    input.scans = [](size_t) -> std::vector<Eigen::Vector3d> {
+      throw std::runtime_error("no scan");
+    };
+    EXPECT_THROW(database.add(input), std::runtime_error);
+    EXPECT_EQ(database.sessionNum(), 2u);
+    EXPECT_EQ(database.poses().size(), 2u);
+    database.optimizeAll();  // saves
+  }
   mapping::MapDatabase reopened(directory, params);
   EXPECT_EQ(reopened.sessionNum(), 2u);
   ASSERT_EQ(reopened.poses().size(), 2u);
@@ -977,6 +1032,22 @@ TEST(MapChange, RemovesWhatIsGone)
     removed_high += center.z() > 1.0 && center.z() < 2.0 ? 1 : 0;
   }
   EXPECT_GE(removed_high, 12u);  // of the 24 voxels of its sides from 1 to 2 m
+
+  // a scan that cannot be read the second time (in the threads ray casting): the exception
+  // reaches the caller
+  mapping::MapChangeDetector failing(mapping::MapChangeDetector::Params{});
+  failing.addMap(map);
+  std::atomic<int> reads{0};
+  EXPECT_THROW(
+    failing.detect(
+      21,
+      [&](size_t i) {
+        if (i == 7 && reads++ == 1) {
+          throw std::runtime_error("no scan");
+        }
+        return raycast(Eigen::Vector3d(-20.0 + 2.0 * i, 0.0, 2.0), {wall, fresh});
+      }),
+    std::runtime_error);
 }
 
 // The map built from the scans themselves: a vehicle that drives by is removed (it is seen through
