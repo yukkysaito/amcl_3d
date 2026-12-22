@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -15,9 +18,18 @@ namespace amcl_3d
 {
 namespace mapping
 {
+namespace fs = std::filesystem;
+
 namespace
 {
 using VoxelSet = std::unordered_set<Eigen::Vector3i, VoxelKeyHash>;
+
+/// Sum of the points of a voxel (zero initialized, unlike a default Eigen vector).
+struct PointSum
+{
+  Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+  size_t count = 0;
+};
 }  // namespace
 
 MapChangeDetector::MapChangeDetector(const Params & params, const Eigen::AlignedBox2d & bounds)
@@ -25,7 +37,8 @@ MapChangeDetector::MapChangeDetector(const Params & params, const Eigen::Aligned
 {
   if (
     !(params.voxel_size > 0.0) || !(params.max_range > 0.0) || !(params.end_margin >= 0.0) ||
-    params.min_observations < 1 || !(params.max_removed_occupancy >= 0.0)) {
+    params.min_observations < 1 || !(params.max_removed_occupancy >= 0.0) || params.min_hits < 1 ||
+    !(params.min_added_occupancy >= 0.0) || !(params.point_voxel_size > 0.0)) {
     throw std::invalid_argument("MapChangeDetector: invalid parameters");
   }
 }
@@ -42,6 +55,20 @@ void MapChangeDetector::addMap(const std::vector<Eigen::Vector3d> & points)
       map_.emplace(voxelOf(p), map_.size());
     }
   }
+}
+
+bool MapChangeDetector::nearMap(const Eigen::Vector3i & voxel) const
+{
+  for (int dx = -1; dx <= 1; ++dx) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dz = -1; dz <= 1; ++dz) {
+        if (map_.count(voxel + Eigen::Vector3i(dx, dy, dz)) > 0) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 template <typename Visit>
@@ -111,10 +138,13 @@ std::vector<int> MapChangeDetector::countPasses(
 }
 
 MapChangeDetector::Changes MapChangeDetector::detect(
-  size_t scan_num, const std::function<ScanRays(size_t)> & scan)
+  size_t scan_num, const std::function<ScanRays(size_t)> & scan, bool find_added)
 {
-  // pass 1: the hits of the map's voxels, each once per scan
+  // pass 1: the hits, each voxel once per scan; the voxels away from the map and their points
   std::vector<int> map_hits(map_.size(), 0);
+  VoxelTable fresh;
+  std::vector<int> fresh_hits;
+  std::unordered_map<Eigen::Vector3i, PointSum, VoxelKeyHash> points;  // of the new voxels
   const double range_squared = params_.max_range * params_.max_range;
   for (size_t i = 0; i < scan_num; ++i) {
     const ScanRays rays = scan(i);
@@ -124,15 +154,32 @@ MapChangeDetector::Changes MapChangeDetector::detect(
         continue;
       }
       const Eigen::Vector3i voxel = voxelOf(p);
+      const bool first = hit.insert(voxel).second;
       const auto in_map = map_.find(voxel);
-      if (in_map != map_.end() && hit.insert(voxel).second) {
-        ++map_hits[in_map->second];
+      if (in_map != map_.end()) {
+        map_hits[in_map->second] += first ? 1 : 0;
+        continue;
       }
+      if (!find_added || nearMap(voxel)) {
+        continue;
+      }
+      const auto inserted = fresh.emplace(voxel, fresh_hits.size());
+      if (inserted.second) {
+        fresh_hits.push_back(0);
+      }
+      fresh_hits[inserted.first->second] += first ? 1 : 0;
+      auto & sum = points[(p / params_.point_voxel_size).array().floor().cast<int>()];
+      sum.sum += p;
+      ++sum.count;
     }
   }
 
-  // pass 2: the rays through the map's voxels
-  const std::vector<int> passes = countPasses(scan_num, scan, map_);
+  // pass 2: the rays through the map's voxels and the new ones
+  VoxelTable observed = map_;
+  for (const auto & [voxel, index] : fresh) {
+    observed.emplace(voxel, map_.size() + index);
+  }
+  const std::vector<int> passes = countPasses(scan_num, scan, observed);
   VoxelSet candidates;
   for (const auto & [voxel, index] : map_) {
     const int seen = map_hits[index] + passes[index];
@@ -176,13 +223,30 @@ MapChangeDetector::Changes MapChangeDetector::detect(
       changes.removed.push_back(voxel);
     }
   }
+
+  VoxelSet added;
+  for (const auto & [voxel, index] : fresh) {
+    const int seen = fresh_hits[index] + passes[map_.size() + index];
+    if (
+      fresh_hits[index] >= params_.min_hits &&
+      fresh_hits[index] >= params_.min_added_occupancy * seen) {
+      changes.added.push_back(voxel);
+      added.insert(voxel);
+    }
+  }
+  for (const auto & [key, sum] : points) {
+    const Eigen::Vector3d p = sum.sum / static_cast<double>(sum.count);
+    if (added.count(voxelOf(p)) > 0) {
+      changes.added_points.push_back(p);
+    }
+  }
   return changes;
 }
 
 MapChangeDetector::Changes detectByRegion(
   const MapChangeDetector::Params & params, double region_size,
   const std::vector<Eigen::Vector3d> & origins, const RegionMap & map,
-  const std::function<ScanRays(size_t)> & scan)
+  const std::function<ScanRays(size_t)> & scan, bool find_added)
 {
   if (!(region_size > 0.0)) {
     throw std::invalid_argument("detectByRegion: region_size must be positive");
@@ -210,8 +274,9 @@ MapChangeDetector::Changes detectByRegion(
     const Eigen::AlignedBox2d bounds(region.min().array() - margin, region.max().array() + margin);
     MapChangeDetector detector(params, bounds);
     map(bounds, [&](const std::vector<Eigen::Vector3d> & points) { detector.addMap(points); });
-    const auto found = detector.detect(scans.size(), [&](size_t i) { return scan(scans[i]); });
-    // the region's own voxels (a voxel by its lower corner, as voxelOf)
+    const auto found = detector.detect(
+      scans.size(), [&](size_t i) { return scan(scans[i]); }, find_added);
+    // the region's own voxels and points (a voxel by its lower corner, as voxelOf)
     auto inRegion = [&](const Eigen::Vector3i & v) {
       const Eigen::Vector2d corner = v.head<2>().cast<double>() * params.voxel_size;
       return (corner.array() >= region.min().array() - 1e-9).all() &&
@@ -222,8 +287,123 @@ MapChangeDetector::Changes detectByRegion(
         changes.removed.push_back(v);
       }
     }
+    for (const auto & v : found.added) {
+      if (inRegion(v)) {
+        changes.added.push_back(v);
+      }
+    }
+    for (const auto & p : found.added_points) {
+      if (inRegion(detector.voxelOf(p))) {
+        changes.added_points.push_back(p);
+      }
+    }
   }
   return changes;
+}
+
+MapUpdateStatistics updateTileMap(
+  const TileMap & map, const Eigen::Vector3d & origin, const MapChangeDetector & detector,
+  const MapChangeDetector::Changes & changes, const std::string & output,
+  const MapUpdateParams & params)
+{
+  if (fs::exists(output) && fs::equivalent(output, map.directory())) {
+    throw std::runtime_error("updateTileMap: the output is the map itself: " + output);
+  }
+  const double size = map.tileSize();
+  using TileKey = std::pair<int64_t, int64_t>;
+  auto tileOf = [&](const Eigen::Vector2d & absolute) {
+    return TileKey{
+      static_cast<int64_t>(std::floor(absolute.x() / size)),
+      static_cast<int64_t>(std::floor(absolute.y() / size))};
+  };
+  std::map<TileKey, size_t> existing;  // tile -> index in the map's tiles
+  for (size_t i = 0; i < map.tiles().size(); ++i) {
+    existing[tileOf(map.tiles()[i].corner + Eigen::Vector2d::Constant(0.5 * size))] = i;
+  }
+  // the changes per tile
+  struct TileChanges
+  {
+    size_t removed = 0;
+    size_t added = 0;
+    std::vector<Eigen::Vector3d> points;  // added, absolute
+  };
+  std::map<TileKey, TileChanges> tiles;
+  const double voxel = detector.params().voxel_size;
+  auto centerOf = [&](const Eigen::Vector3i & v) {
+    return (v.cast<double>() + Eigen::Vector3d::Constant(0.5)) * voxel + origin;
+  };
+  VoxelSet removed;
+  for (const auto & v : changes.removed) {
+    removed.insert(v);
+    ++tiles[tileOf(centerOf(v).head<2>())].removed;
+  }
+  for (const auto & v : changes.added) {
+    ++tiles[tileOf(centerOf(v).head<2>())].added;
+  }
+  for (const auto & p : changes.added_points) {
+    const Eigen::Vector3d absolute = p + origin;
+    tiles[tileOf(absolute.head<2>())].points.push_back(absolute);
+  }
+
+  const std::string tile_directory = output + "/pointcloud_map.pcd";
+  fs::create_directories(tile_directory);
+  std::ostringstream metadata;
+  metadata << "x_resolution: " << size << "\ny_resolution: " << size << '\n';
+  std::ofstream report(output + "/changes.csv");
+  MapUpdateStatistics statistics;
+  std::map<TileKey, bool> written;
+  for (const auto & [key, change] : tiles) {
+    if (change.removed + change.added < params.min_changed_voxels) {
+      continue;
+    }
+    std::vector<Eigen::Vector3d> points;
+    std::string name;
+    Eigen::Vector2d corner;
+    size_t dropped = 0;
+    const auto found = existing.find(key);
+    if (found != existing.end()) {
+      const auto & tile = map.tiles()[found->second];
+      name = tile.name;
+      corner = tile.corner;
+      for (const auto & p : map.read(found->second)) {
+        if (removed.count(detector.voxelOf(p - origin)) > 0) {
+          ++dropped;
+        } else {
+          points.push_back(p);
+        }
+      }
+    } else {
+      corner = Eigen::Vector2d(key.first, key.second) * size;
+      name = params.prefix + "_" + std::to_string(std::llround(corner.x())) + "_" +
+             std::to_string(std::llround(corner.y())) + ".pcd";
+      ++statistics.new_tiles;
+    }
+    points.insert(points.end(), change.points.begin(), change.points.end());
+    writePcd(tile_directory + "/" + name, points);
+    metadata << name << ": [" << corner.x() << ", " << corner.y() << "]\n";
+    report << name << ',' << corner.x() << ',' << corner.y() << ',' << change.removed << ','
+           << change.added << ',' << dropped << ',' << change.points.size() << '\n';
+    written[key] = true;
+    ++statistics.updated_tiles;
+    statistics.removed_points += dropped;
+    statistics.added_points += change.points.size();
+  }
+  for (const auto & [key, index] : existing) {
+    if (written.count(key) > 0) {
+      continue;
+    }
+    const auto & tile = map.tiles()[index];
+    fs::copy_file(
+      map.path(index), tile_directory + "/" + tile.name, fs::copy_options::overwrite_existing);
+    metadata << tile.name << ": [" << tile.corner.x() << ", " << tile.corner.y() << "]\n";
+  }
+  statistics.tiles = existing.size() + statistics.new_tiles;
+  std::ofstream file(output + "/pointcloud_map_metadata.yaml");
+  file << metadata.str();
+  if (!file || !report) {
+    throw std::runtime_error("cannot write the map update to " + output);
+  }
+  return statistics;
 }
 
 }  // namespace mapping

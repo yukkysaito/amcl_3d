@@ -424,6 +424,11 @@ SubmapOptimizationResult optimizeSessions(
       graph.addBetween(node[loop.from], node[loop.to], loop.relative, loop.information, true);
     }
   }
+  for (const auto & match : map_matches) {
+    if (isFree(match.submap)) {
+      graph.addPrior(node[match.submap], match.pose, match.information, true);
+    }
+  }
   if (params.gravity) {
     graph.setGravityAlignment(params.gravity_alignment_sigma, params.gravity_alignment_mean);
     const Eigen::Matrix3d information =
@@ -476,33 +481,48 @@ SubmapOptimizationResult optimizeSubmaps(
   if (params.gravity) {
     session.gravity = measureGravity(submaps, keyframes, measurements.imu, measurements.speed);
   }
-  return optimizeSessions({session}, measurements.loops, {}, params);
+  return optimizeSessions({session}, measurements.loops, measurements.map_matches, params);
 }
 
-SubmapOptimizationResult optimizeSubmapsWithLoops(
+SubmapOptimizationResult optimizeSubmapsWithAlignments(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
-  SubmapMeasurements measurements, const SubmapOptimizationParams & params, LoopDetector & detector,
-  int rounds, std::vector<Loop> * loops)
+  SubmapMeasurements measurements, const SubmapOptimizationParams & params,
+  const SubmapAligners & aligners, int rounds, SubmapMeasurements * aligned)
 {
-  const std::vector<Loop> given = measurements.loops;
+  const SubmapMeasurements given = measurements;
   auto result = optimizeSubmaps(submaps, keyframes, measurements, params);
-  std::vector<std::pair<size_t, size_t>> pairs;
+  // what the previous round found: the loops' submaps, the matched submaps
+  std::vector<std::pair<size_t, size_t>> previous_loops;
+  std::vector<size_t> previous_matches;
   for (int round = 0; round < rounds; ++round) {
-    std::vector<Loop> found = detector.detect(result.poses);
-    std::vector<std::pair<size_t, size_t>> found_pairs;
-    for (const auto & loop : found) {
-      found_pairs.emplace_back(loop.from, loop.to);
+    std::vector<Loop> loops;
+    std::vector<MapMatch> matches;
+    if (aligners.loops != nullptr) {
+      loops = aligners.loops->detect(result.poses);
     }
-    if (loops != nullptr) {
-      *loops = found;
+    if (aligners.map != nullptr) {
+      matches = aligners.map->match(result.poses);
     }
-    if (found_pairs == pairs) {
-      break;  // the poses are optimized with these loops already
+    std::vector<std::pair<size_t, size_t>> found_loops;
+    for (const auto & loop : loops) {
+      found_loops.emplace_back(loop.from, loop.to);
     }
-    pairs = found_pairs;
-    measurements.loops = given;
-    measurements.loops.insert(measurements.loops.end(), found.begin(), found.end());
+    std::vector<size_t> found_matches;
+    for (const auto & match : matches) {
+      found_matches.push_back(match.submap);
+    }
+    if (found_loops == previous_loops && found_matches == previous_matches) {
+      break;  // the poses are optimized with these already
+    }
+    previous_loops = found_loops;
+    previous_matches = found_matches;
+    measurements = given;
+    measurements.loops.insert(measurements.loops.end(), loops.begin(), loops.end());
+    measurements.map_matches.insert(measurements.map_matches.end(), matches.begin(), matches.end());
     result = optimizeSubmaps(submaps, keyframes, measurements, params);
+  }
+  if (aligned != nullptr) {
+    *aligned = measurements;
   }
   return result;
 }

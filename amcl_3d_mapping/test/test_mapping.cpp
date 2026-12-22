@@ -1393,9 +1393,9 @@ bool inside(const Eigen::Vector3d & p, const Box & box, double margin)
 }
 }  // namespace
 
-// A wall and the ground stay; a box of the map that is gone now is removed, and only that (a new
-// box, which the map does not hold, changes nothing of it).
-TEST(MapChange, RemovesWhatIsGone)
+// A wall and the ground stay; a box of the map that is gone now is removed, a new box is added,
+// and the map's tiles are rewritten with it.
+TEST(MapChange, RemovesWhatIsGoneAndAddsWhatIsNew)
 {
   const Box wall{{-30.0, 15.0, 0.0}, {30.0, 15.5, 5.0}};
   const Box gone{{4.0, -7.0, 0.0}, {6.0, -5.0, 2.0}};
@@ -1438,6 +1438,53 @@ TEST(MapChange, RemovesWhatIsGone)
         return raycast(Eigen::Vector3d(-20.0 + 2.0 * i, 0.0, 2.0), {wall, fresh});
       }),
     std::runtime_error);
+
+  // added: only the new box
+  ASSERT_FALSE(changes.added_points.empty());
+  for (const auto & p : changes.added_points) {
+    EXPECT_TRUE(inside(p, fresh, 0.25)) << p.transpose();
+  }
+
+  // the tiles rewritten
+  const std::string original = temporaryDirectory("amcl_3d_test_change_map");
+  const std::string updated = temporaryDirectory("amcl_3d_test_change_updated");
+  writeMap(original, map);
+  const mapping::TileMap tiles(original);
+  mapping::MapUpdateParams update;
+  update.min_changed_voxels = 1;  // the boxes are small
+  const auto statistics =
+    mapping::updateTileMap(tiles, Eigen::Vector3d::Zero(), detector, changes, updated, update);
+  EXPECT_EQ(statistics.tiles, tiles.tiles().size());
+  EXPECT_GT(statistics.removed_points, 0u);
+  EXPECT_EQ(statistics.added_points, changes.added_points.size());
+  // the points of the removed voxels dropped, and only those
+  std::set<std::array<int, 3>> removed;
+  for (const auto & v : changes.removed) {
+    removed.insert({v.x(), v.y(), v.z()});
+  }
+  auto in_removed = [&](const Eigen::Vector3d & p) {
+    const Eigen::Vector3i v = detector.voxelOf(p);
+    return removed.count({v.x(), v.y(), v.z()}) > 0;
+  };
+  const auto stored = readMap(original);  // in float: the boxes' points lie on voxel faces
+  EXPECT_EQ(
+    statistics.removed_points,
+    static_cast<size_t>(std::count_if(stored.begin(), stored.end(), in_removed)));
+  const auto result = readMap(updated);
+  size_t left = 0, fresh_found = 0;
+  for (const auto & p : result) {
+    left += in_removed(p) && !inside(p, fresh, 0.25) ? 1 : 0;
+    fresh_found += inside(p, fresh, 0.25) && p.z() > 0.25 ? 1 : 0;
+  }
+  EXPECT_EQ(left, 0u);
+  size_t fresh_added = 0;
+  for (const auto & p : changes.added_points) {
+    fresh_added += p.z() > 0.25 ? 1 : 0;
+  }
+  EXPECT_EQ(fresh_found, fresh_added);
+  EXPECT_EQ(result.size(), map.size() - statistics.removed_points + statistics.added_points);
+  std::filesystem::remove_all(original);
+  std::filesystem::remove_all(updated);
 }
 
 // The map built from the scans themselves: a vehicle that drives by is removed (it is seen through
@@ -1464,7 +1511,9 @@ TEST(MapChange, RemovesWhatMovedThroughTheMapOfTheScans)
   params.max_removed_occupancy = 0.2;
   mapping::MapChangeDetector detector(params);
   detector.addMap(map);
-  const auto changes = detector.detect(scans.size(), [&](size_t i) { return scans[i]; });
+  const auto changes = detector.detect(
+    scans.size(), [&](size_t i) { return scans[i]; }, false);
+  EXPECT_TRUE(changes.added.empty());
   std::set<std::array<int, 3>> removed;
   for (const auto & v : changes.removed) {
     removed.insert({v.x(), v.y(), v.z()});
@@ -1526,5 +1575,8 @@ TEST(MapChange, FindsTheSameChangesRegionByRegion)
     return keys;
   };
   ASSERT_FALSE(at_once.removed.empty());
+  ASSERT_FALSE(at_once.added.empty());
   EXPECT_EQ(sorted(by_region.removed), sorted(at_once.removed));
+  EXPECT_EQ(sorted(by_region.added), sorted(at_once.added));
+  EXPECT_EQ(by_region.added_points.size(), at_once.added_points.size());
 }

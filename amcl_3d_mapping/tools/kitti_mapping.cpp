@@ -197,10 +197,11 @@ int main(int argc, char ** argv)
     loop_params.alignment.registration.thread_num = config.threads;
     loop_params.alignment.search.thread_num = config.threads;
     mapping::LoopDetector detector(submap_directory, submaps, loop_params);
-    std::vector<mapping::Loop> loops;
+    mapping::SubmapMeasurements aligned;
     const auto start = std::chrono::steady_clock::now();
-    const auto closed =
-      mapping::optimizeSubmapsWithLoops(submaps, keyframes, {}, params, detector, 3, &loops);
+    const auto closed = mapping::optimizeSubmapsWithAlignments(
+      submaps, keyframes, {}, params, {&detector, nullptr}, 3, &aligned);
+    const auto & loops = aligned.loops;
     std::printf(
       "loops: %zu (inliers %zu), %.1f s\n", closed.loop_num, closed.loop_inliers,
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
