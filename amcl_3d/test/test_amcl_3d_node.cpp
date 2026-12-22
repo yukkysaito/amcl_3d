@@ -372,12 +372,20 @@ TEST_F(Amcl3dNodeTest, RelocalizesAConfidentlyWrongEstimate)
   ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
   ASSERT_GT(positionError(), 1.0);
   // 5 poor scans start the search (in the background, while the scans go on); it restarts the
-  // particles at the scan's pose, which the following scans settle
-  for (int i = 0; i < 100; ++i) {
+  // particles at the scan's pose, which the following scans settle. The scans are counted from
+  // the restart: how many pass during the search depends on the machine's speed.
+  const auto publish_scan = [&] {
     const int expected_count = pose_count_ + 1;
     points_pub_->publish(toMsg(scan_, "lidar", io_->now()));
     ASSERT_TRUE(spinUntil([&] { return pose_count_ >= expected_count; }, 2s));
     spinUntil([] { return false; }, 20ms);
+  };
+  for (int i = 0; i < 200 && positionError() > 1.0; ++i) {
+    publish_scan();
+  }
+  ASSERT_LT(positionError(), 1.0) << "not relocalized";
+  for (int i = 0; i < 100; ++i) {
+    publish_scan();
   }
   EXPECT_LT(positionError(), 0.1);
   // the yaw (roll and pitch settle slowly from the candidates' spread, as after a global search)
