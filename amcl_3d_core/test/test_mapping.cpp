@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "amcl_3d_core/map/cuda_distance_field_map.hpp"
 #include "amcl_3d_core/mapping/lidar_odometry.hpp"
 #include "amcl_3d_core/mapping/scan_registration.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
@@ -187,6 +188,9 @@ TEST(ScanRegistration, UnconstrainedDirectionFollowsThePrior)
 #ifdef AMCL3D_TEST_WITH_CUDA
 TEST(ScanRegistration, CudaMatchesCpu)
 {
+  if (!amcl_3d::CudaDistanceFieldMap::available()) {
+    GTEST_SKIP() << "no CUDA device";
+  }
   const Pose truth = makePose(1.0, 0.5, 1.8, 0.3);
   const Pose initial = makePose(1.3, 0.3, 1.85, 0.3 + 0.03);
   const auto cpu =
