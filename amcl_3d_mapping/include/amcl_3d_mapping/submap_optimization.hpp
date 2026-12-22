@@ -8,6 +8,7 @@
 
 #include "amcl_3d_core/types.hpp"
 #include "amcl_3d_mapping/loop_closure.hpp"
+#include "amcl_3d_mapping/map_matching.hpp"
 #include "amcl_3d_mapping/pose_graph.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 
@@ -122,7 +123,9 @@ struct SubmapOptimizationResult
   size_t gnss_inliers = 0;  // of them, within the robust threshold at the optimum
   size_t loop_num = 0;
   size_t loop_inliers = 0;  // within the robust threshold at the optimum
-  size_t gravity_num = 0;   // submaps with a gravity factor
+  size_t map_match_num = 0;
+  size_t map_match_inliers = 0;  // within the robust threshold at the optimum
+  size_t gravity_num = 0;        // submaps with a gravity factor
   size_t gravity_inliers = 0;
   Eigen::Quaterniond gravity_alignment = Eigen::Quaterniond::Identity();
   PoseGraph::Summary summary;
@@ -148,17 +151,18 @@ struct Session
 Pose alignToGnss(const Session & session, double min_extent = 50.0);
 
 /// Optimizes the submaps of several sessions, indexed one after another (those of the first
-/// session, then of the second, ...): within each session as optimizeSubmaps() does, the loops by
-/// those indices. The sessions share the GNSS offset and the accelerometer's alignment (one
-/// vehicle). The anchor is the first session's; each other session without GNSS measurements is
-/// held loosely at its first submap (session_*_sigma). The optimization starts from `initial` (a
+/// session, then of the second, ...): within each session as optimizeSubmaps() does, the loops and
+/// the map matches (robust priors in the frame of an existing map) by those indices. The sessions
+/// share the GNSS offset and the accelerometer's alignment (one vehicle). The anchor is the first
+/// session's; each other session without GNSS measurements is held loosely at its first submap
+/// (session_*_sigma); neither for a session with map matches (the map's frame is its). The optimization starts from `initial` (a
 /// pose per submap; by default their origins, each session with GNSS moved by alignToGnss()). With
 /// `fixed` (a flag per submap), the fixed submaps stay at `initial`: only the factors of the others
 /// are optimized (a part of a large map).
 SubmapOptimizationResult optimizeSessions(
   const std::vector<Session> & sessions, const std::vector<Loop> & loops,
-  const SubmapOptimizationParams & params, const std::vector<Pose> * initial = nullptr,
-  const std::vector<bool> * fixed = nullptr);
+  const std::vector<MapMatch> & map_matches, const SubmapOptimizationParams & params,
+  const std::vector<Pose> * initial = nullptr, const std::vector<bool> * fixed = nullptr);
 
 /// Optimizes the submap origins: consecutive submaps related by the odometry (their poses in
 /// `submaps`), each GNSS measurement attached to the submap of the keyframe before it, at the

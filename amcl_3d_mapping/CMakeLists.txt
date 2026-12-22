@@ -40,11 +40,13 @@ add_library(${PROJECT_NAME} SHARED
   src/loop_closure.cpp
   src/map_change.cpp
   src/map_database.cpp
+  src/map_matching.cpp
   src/pose_graph.cpp
   src/scan_registration.cpp
   src/submap_alignment.cpp
   src/submap_optimization.cpp
   src/submap_store.cpp
+  src/tile_map.cpp
   src/voxel_moments_map.cpp
 )
 add_library(${PROJECT_NAME}::${PROJECT_NAME} ALIAS ${PROJECT_NAME})

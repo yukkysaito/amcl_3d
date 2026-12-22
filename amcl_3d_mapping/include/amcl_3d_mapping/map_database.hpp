@@ -6,6 +6,7 @@
 #include <Eigen/Core>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "amcl_3d_core/types.hpp"
 #include "amcl_3d_mapping/loop_closure.hpp"
 #include "amcl_3d_mapping/map_change.hpp"
+#include "amcl_3d_mapping/map_matching.hpp"
 #include "amcl_3d_mapping/submap_optimization.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
 
@@ -39,6 +41,10 @@ namespace mapping
 ///   loops.csv                    from, to (submap indices over the sessions, those of the first
 ///                                session, then of the second, ...), x, y, z, qx, qy, qz, qw,
 ///                                information (36 values), score, inlier ratio
+///   reference.csv                the reference map's directory, relative to the database
+///   matches.csv                  the submaps aligned to the reference map: submap (index over
+///                                the sessions), x, y, z, qx, qy, qz, qw (map frame, relative to
+///                                map_origin.csv), information (36 values), score, inlier ratio
 ///   poses.csv                    the optimized origin of each submap: x, y, z, qx, qy, qz, qw
 ///   state.csv                    the GNSS offset x, y, z and the accelerometer's alignment qx,
 ///                                qy, qz, qw, as last estimated with all the sessions
@@ -55,6 +61,11 @@ namespace mapping
 /// submaps, and the GNSS offset is estimated against it (the frozen sessions' GNSS left out), so
 /// that where they leave it they go on at its heights. A new drive's points in its tiles are kept
 /// in the database but not written.
+///
+/// A finalized map that this database did not build (e.g. Autoware's tile map: no submaps) is its
+/// reference map (setReference()): each added drive's submaps are aligned to it (MapMatcher) and
+/// held there by robust priors, the GNSS offset is estimated against it as against a frozen map,
+/// and the database writes no tile that the reference map has, only those beyond it.
 ///
 /// The map is the points of all the sessions, less what a session's scans saw through
 /// (MapChangeDetector, as for moving objects: hit by few of the scans that saw it): a point of a
@@ -81,6 +92,8 @@ public:
     /// [m] With frozen sessions: the GNSS offset's prior deviation per axis around its last
     /// estimate, estimated against the frozen map through the loops to it.
     Eigen::Vector3d frozen_bias_sigma = Eigen::Vector3d::Constant(10.0);
+    /// The added session's submaps aligned to the reference map, at each round of the loops.
+    MapMatcher::Params matching;
     /// What a session's scans see through, region by region (detectByRegion).
     MapChangeDetector::Params changes;
     double region = 500.0;  // [m]
@@ -115,10 +128,12 @@ public:
     size_t submap_num = 0;   // of the session
     size_t loop_num = 0;     // found for the session
     size_t cross_loops = 0;  // of them, to other sessions
+    size_t map_matches = 0;  // the session's submaps aligned to the reference map
     size_t free_num = 0;     // submaps optimized (the session's and those within local_radius)
     SubmapOptimizationResult optimization;  // of all the sessions, the last round
     double loop_seconds = 0.0;
     double optimization_seconds = 0.0;
+    double matching_seconds = 0.0;
     size_t removed_voxels = 0;  // that the session's scans saw through
     double change_seconds = 0.0;
   };
@@ -146,9 +161,14 @@ public:
   MapStatistics writeMap();
   /// Writes the map, then freezes all the sessions and their tiles (see above). Returns the write.
   MapStatistics freeze();
+  /// Sets the reference map (see above): an Autoware tile map (TileMap) in the map frame of the
+  /// database, set before the first session. Throws std::logic_error if the database has a
+  /// session or a reference map already, std::runtime_error if the map cannot be read.
+  void setReference(const std::string & directory);
 
   size_t sessionNum() const { return names_.size(); }
   size_t frozenNum() const;
+  bool hasReference() const { return reference_map_ != nullptr; }
   const Eigen::Vector3d & gnssBias() const { return gnss_bias_; }
   const std::vector<Pose> & poses() const { return poses_; }
   const Eigen::Vector3d & origin() const { return origin_; }
@@ -162,9 +182,13 @@ private:
   /// per submap of the session, their centres in its frame.
   std::vector<std::vector<Eigen::Vector3f>> findRemovals(
     const SessionInput & input, AddStatistics & statistics) const;
+  /// Whether a finalized map holds the map frame: frozen sessions or a reference map.
+  bool anchored() const { return frozenNum() > 0 || hasReference(); }
   /// The optimization parameters with the shared variables held at their last estimate (but the
-  /// GNSS offset with frozen sessions, estimated against them).
+  /// GNSS offset when anchored(), estimated against the finalized map).
   SubmapOptimizationParams heldParams() const;
+  /// Reads the reference map; the database's tiles it has.
+  void loadReference(const std::string & directory);
   /// The sessions as optimized: a frozen session's GNSS left out (its submaps are held, its GNSS
   /// would only pull the offset).
   std::vector<Session> optimizedSessions() const;
@@ -181,6 +205,9 @@ private:
   std::string gnss_height_;   // of the sessions (empty: none yet)
   std::vector<bool> frozen_;  // per session
   std::set<TileIndex> frozen_tiles_;
+  std::unique_ptr<TileMap> reference_map_;
+  std::set<TileIndex> reference_tiles_;  // the database's tiles that the reference map has
+  std::vector<MapMatch> matches_;        // submap indices over the sessions
   std::vector<Session> sessions_;
   std::vector<Loop> loops_;
   std::vector<Pose> poses_;

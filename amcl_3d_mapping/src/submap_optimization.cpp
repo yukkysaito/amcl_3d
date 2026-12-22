@@ -216,8 +216,8 @@ std::vector<SubmapGravity> measureGravity(
 
 SubmapOptimizationResult optimizeSessions(
   const std::vector<Session> & sessions, const std::vector<Loop> & loops,
-  const SubmapOptimizationParams & params, const std::vector<Pose> * initial,
-  const std::vector<bool> * fixed)
+  const std::vector<MapMatch> & map_matches, const SubmapOptimizationParams & params,
+  const std::vector<Pose> * initial, const std::vector<bool> * fixed)
 {
   SubmapOptimizationResult result;
   std::vector<size_t> first;  // index of each session's first submap
@@ -252,6 +252,16 @@ SubmapOptimizationResult optimizeSessions(
       !loop.relative.position.allFinite() || !loop.relative.orientation.coeffs().allFinite() ||
       !loop.information.allFinite()) {
       throw std::invalid_argument("optimizeSessions: a loop not finite");
+    }
+  }
+  for (const auto & match : map_matches) {
+    if (match.submap >= submap_num) {
+      throw std::invalid_argument("optimizeSessions: a map match of an unknown submap");
+    }
+    if (
+      !match.pose.position.allFinite() || !match.pose.orientation.coeffs().allFinite() ||
+      !match.information.allFinite()) {
+      throw std::invalid_argument("optimizeSessions: a map match not finite");
     }
   }
   for (const auto & session : sessions) {
@@ -304,11 +314,19 @@ SubmapOptimizationResult optimizeSessions(
     }
   }
 
-  // the fixed submaps' priors
+  // the fixed submaps' priors, then the map matches' (robust)
   const Matrix6d held = diagonalInformation(1e-6, 1e-8, 1e-8);
+  size_t held_num = 0;
   for (size_t i = 0; i < submap_num; ++i) {
     if (included[i] && !isFree(i)) {
       graph.addPrior(node[i], poses[i], held);
+      ++held_num;
+    }
+  }
+  for (const auto & match : map_matches) {
+    if (isFree(match.submap)) {
+      graph.addPrior(node[match.submap], match.pose, match.information, true);
+      ++result.map_match_num;
     }
   }
   // the betweens: the odometry's, then the loops'
@@ -376,10 +394,14 @@ SubmapOptimizationResult optimizeSessions(
     gnss_used[s] = used;
   }
 
-  // the priors: the anchor, the sessions' without GNSS used (a frame of their own otherwise)
+  // the priors: the anchor, the sessions' without GNSS used nor map matches (a frame of their
+  // own otherwise); the fixed submaps' and the map matches' were added before
   for (size_t s = 0; s < sessions.size(); ++s) {
     const auto & submaps = sessions[s].submaps;
-    if (submaps.empty() || !isFree(first[s])) {
+    const bool matched = std::any_of(map_matches.begin(), map_matches.end(), [&](const auto & m) {
+      return m.submap >= first[s] && m.submap < first[s] + submaps.size();
+    });
+    if (submaps.empty() || !isFree(first[s]) || matched) {
       continue;
     }
     if (s == 0 && params.anchor && gnss_used[s] == 0) {
@@ -439,6 +461,10 @@ SubmapOptimizationResult optimizeSessions(
     ++result.loop_num;
     result.loop_inliers += between_inliers[i] ? 1 : 0;
   }
+  const auto prior_inliers = graph.priorInliers();
+  for (size_t i = held_num; i < held_num + result.map_match_num; ++i) {
+    result.map_match_inliers += prior_inliers[i] ? 1 : 0;
+  }
   return result;
 }
 
@@ -450,7 +476,7 @@ SubmapOptimizationResult optimizeSubmaps(
   if (params.gravity) {
     session.gravity = measureGravity(submaps, keyframes, measurements.imu, measurements.speed);
   }
-  return optimizeSessions({session}, measurements.loops, params);
+  return optimizeSessions({session}, measurements.loops, {}, params);
 }
 
 SubmapOptimizationResult optimizeSubmapsWithLoops(
