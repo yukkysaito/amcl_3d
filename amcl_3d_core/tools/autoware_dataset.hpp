@@ -51,6 +51,7 @@ struct Dataset
   /// loadRawScan()), by LiDAR: the sweep start stamps in time order (empty if not extracted).
   std::map<std::string, std::vector<int64_t>> raw_sweeps;
   std::string directory;
+  std::string scan_directory = "scans";  // under `directory`
 };
 
 /// A row of a <name>_<chunk>.csv: the stamp [ns] and the other columns.
@@ -64,9 +65,10 @@ struct Row
 /// lateral).
 std::vector<Row> loadRows(const std::string & directory, const std::string & name);
 
-/// Reads the trajectories, the scan stamps and the twists of `odometry` under `directory`.
-/// Throws std::runtime_error for a missing or empty dataset.
-Dataset load(const std::string & directory, Odometry odometry);
+/// Reads the trajectories, the scan stamps and the twists of `odometry` under `directory`, the
+/// scans from its subdirectory `scans` (e.g. scans_dense, the concatenated clouds before Autoware's
+/// downsampling, in the same format). Throws std::runtime_error for a missing or empty dataset.
+Dataset load(const std::string & directory, Odometry odometry, const std::string & scans = "scans");
 
 /// Points of the scan at `stamp`, in the base frame.
 amcl_3d::PointCloud loadScan(const Dataset & dataset, int64_t stamp);

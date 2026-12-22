@@ -97,6 +97,33 @@ else()
   target_compile_options(${PROJECT_NAME} PRIVATE -Wno-unknown-pragmas)
 endif()
 
+# Mapping (offline map building, docs/mapping.md): a library of its own on top of the core, plain
+# C++ as well, with the same optional CUDA backend.
+add_library(amcl_3d_mapping SHARED
+  src/mapping/lidar_odometry.cpp
+  src/mapping/scan_registration.cpp
+  src/mapping/submap_store.cpp
+  src/mapping/voxel_moments_map.cpp
+)
+add_library(${PROJECT_NAME}::amcl_3d_mapping ALIAS amcl_3d_mapping)
+set_target_properties(amcl_3d_mapping PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(amcl_3d_mapping PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic>)
+target_include_directories(amcl_3d_mapping PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(AMCL3D_USE_CUDA)
+  target_sources(amcl_3d_mapping PRIVATE src/mapping/cuda/device_registration.cu)
+  target_compile_options(amcl_3d_mapping PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>)
+  target_link_libraries(amcl_3d_mapping PRIVATE CUDA::cudart)
+else()
+  target_sources(amcl_3d_mapping PRIVATE src/mapping/cuda/device_registration_stub.cpp)
+endif()
+target_link_libraries(amcl_3d_mapping PUBLIC ${PROJECT_NAME})
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(amcl_3d_mapping PRIVATE OpenMP::OpenMP_CXX)
+else()
+  target_compile_options(amcl_3d_mapping PRIVATE -Wno-unknown-pragmas)
+endif()
+
 # Evaluation on public datasets (no extra dependency)
 option(AMCL3D_BUILD_TOOLS "Build evaluation tools" ON)
 if(AMCL3D_BUILD_TOOLS)
@@ -107,6 +134,8 @@ if(AMCL3D_BUILD_TOOLS)
   foreach(tool kitti_evaluation autoware_evaluation likelihood_benchmark global_search_evaluation)
     target_link_libraries(${tool} ${PROJECT_NAME})
   endforeach()
+  add_executable(autoware_mapping tools/autoware_mapping.cpp tools/autoware_dataset.cpp)
+  target_link_libraries(autoware_mapping amcl_3d_mapping)
 endif()
 
 set(TEST_SOURCES
@@ -129,18 +158,22 @@ set(TEST_SOURCES
   test/test_cuda_distance_field_map.cpp
   test/test_cuda_ndt_likelihood.cpp
 )
+set(MAPPING_TEST_SOURCES
+  test/test_mapping.cpp
+)
 
 find_package(ament_cmake QUIET)
 if(ament_cmake_FOUND)
   install(DIRECTORY include/ DESTINATION include)
-  install(TARGETS ${PROJECT_NAME}
+  install(TARGETS ${PROJECT_NAME} amcl_3d_mapping
     EXPORT ${PROJECT_NAME}Targets
     ARCHIVE DESTINATION lib
     LIBRARY DESTINATION lib
     RUNTIME DESTINATION bin
   )
   if(AMCL3D_BUILD_TOOLS)
-    install(TARGETS kitti_evaluation likelihood_benchmark DESTINATION lib/${PROJECT_NAME})
+    install(TARGETS kitti_evaluation likelihood_benchmark autoware_mapping
+      DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
   ament_export_dependencies(Eigen3 PCL)
@@ -149,8 +182,11 @@ if(ament_cmake_FOUND)
     find_package(ament_cmake_gtest REQUIRED)
     ament_add_gtest(test_${PROJECT_NAME} ${TEST_SOURCES} TIMEOUT 120)
     target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
+    ament_add_gtest(test_amcl_3d_mapping ${MAPPING_TEST_SOURCES} TIMEOUT 120)
+    target_link_libraries(test_amcl_3d_mapping amcl_3d_mapping)
     if(AMCL3D_USE_CUDA)
       target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)
+      target_compile_definitions(test_amcl_3d_mapping PRIVATE AMCL3D_TEST_WITH_CUDA)
     endif()
   endif()
   ament_package()
@@ -162,9 +198,13 @@ else()
     enable_testing()
     add_executable(test_${PROJECT_NAME} ${TEST_SOURCES})
     target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME} GTest::gtest_main)
+    add_executable(test_amcl_3d_mapping ${MAPPING_TEST_SOURCES})
+    target_link_libraries(test_amcl_3d_mapping amcl_3d_mapping GTest::gtest_main)
     if(AMCL3D_USE_CUDA)
       target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)
+      target_compile_definitions(test_amcl_3d_mapping PRIVATE AMCL3D_TEST_WITH_CUDA)
     endif()
     add_test(NAME test_${PROJECT_NAME} COMMAND test_${PROJECT_NAME})
+    add_test(NAME test_amcl_3d_mapping COMMAND test_amcl_3d_mapping)
   endif()
 endif()
