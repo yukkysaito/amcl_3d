@@ -4,8 +4,10 @@
 #include <Eigen/Core>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "amcl_3d_core/types.hpp"
@@ -84,6 +86,12 @@ private:
 
 /// Reads submaps.csv and map_origin.csv of a submap directory. Throws std::runtime_error.
 std::vector<SubmapInfo> readSubmaps(const std::string & directory, Eigen::Vector3d * origin);
+/// The submaps of a submap directory, for what reads their points from several directories.
+struct SubmapDirectory
+{
+  std::string path;
+  std::vector<SubmapInfo> submaps;
+};
 /// A keyframe of keyframes.csv: its pose as the odometry estimated it.
 struct Keyframe
 {
@@ -107,6 +115,9 @@ struct TileMapParams
   double tile_size = 20.0;  // [m]
   double voxel_size = 0.2;  // [m]
   std::string prefix = "amcl_3d";
+  /// [m] from a submap's origin to its farthest point at most (SubmapWriter: its length and
+  /// max_range), for the submaps that reach the tiles to rewrite.
+  double submap_reach = 100.0;
 };
 struct TileMapStatistics
 {
@@ -117,6 +128,24 @@ TileMapStatistics writeTileMap(
   const std::string & submap_directory, const std::string & output_directory,
   const TileMapParams & params, const std::unordered_map<int, Pose> * poses = nullptr,
   const std::function<bool(const Eigen::Vector3d &)> & keep = nullptr);
+
+/// A tile of the map: its index, the absolute coordinates of its corner / tile_size.
+using TileIndex = std::pair<int64_t, int64_t>;
+/// writeTileMap() of the submaps of several directories at `poses` (a pose per submap, those of
+/// the first directory, then of the second, ...; map frame, relative to `origin`). With `tiles`,
+/// only those are written (replaced, or removed if no point falls in them; the other tiles of the
+/// directory are kept), from the submaps within submap_reach of them. The metadata lists every
+/// tile of the directory. With `keep`, only the points (map frame) it accepts, given the index of
+/// their directory.
+TileMapStatistics writeTileMap(
+  const std::vector<SubmapDirectory> & sessions, const std::vector<Pose> & poses,
+  const Eigen::Vector3d & origin, const std::string & output_directory,
+  const TileMapParams & params, const std::set<TileIndex> * tiles = nullptr,
+  const std::function<bool(size_t, const Eigen::Vector3d &)> & keep = nullptr);
+/// The tiles that the points of a submap at `pose` (map frame, relative to `origin`) fall in.
+std::set<TileIndex> submapTiles(
+  const std::string & directory, int id, const Pose & pose, const Eigen::Vector3d & origin,
+  double tile_size);
 
 }  // namespace mapping
 }  // namespace amcl_3d

@@ -119,6 +119,7 @@ struct PoseGraph::Impl
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();  // 0: fixed
   Eigen::Quaterniond alignment = Eigen::Quaterniond::Identity();
+  Eigen::Quaterniond alignment_mean = Eigen::Quaterniond::Identity();
   Eigen::Vector3d alignment_sigma = Eigen::Vector3d::Zero();  // 0: fixed
   std::vector<Prior> priors;
   std::vector<Between> betweens;
@@ -316,7 +317,8 @@ struct PoseGraph::Impl
       cost += 0.5 * r.dot(omega * r);
     }
     cost += sharedPrior(biasVariable(), bias - bias_mean, bias_sigma);
-    cost += sharedPrior(alignmentVariable(), logMap(alignment), alignment_sigma);
+    cost += sharedPrior(
+      alignmentVariable(), logMap(alignment * alignment_mean.conjugate()), alignment_sigma);
     double * values = hessian.valuePtr();
     for (const auto & b : blocks) {
       for (size_t c = 0; c < dimension(b.column); ++c) {
@@ -353,7 +355,7 @@ struct PoseGraph::Impl
       sum += 0.5 * f.weight * r.dot(f.information * r);
     }
     const Eigen::Vector3d bias_residual = bias - bias_mean;
-    const Eigen::Vector3d alignment_residual = logMap(alignment);
+    const Eigen::Vector3d alignment_residual = logMap(alignment * alignment_mean.conjugate());
     for (int axis = 0; axis < 3; ++axis) {
       if (bias_sigma[axis] > 0.0) {
         sum += 0.5 * std::pow(bias_residual[axis] / bias_sigma[axis], 2);
@@ -451,13 +453,14 @@ void PoseGraph::addGravity(
   impl_->gravities.push_back({node, up.normalized(), information, robust});
 }
 
-void PoseGraph::setGravityAlignment(const Eigen::Vector3d & sigma)
+void PoseGraph::setGravityAlignment(const Eigen::Vector3d & sigma, const Eigen::Quaterniond & mean)
 {
   if (!(sigma.array() >= 0.0).all()) {
     throw std::invalid_argument("PoseGraph::setGravityAlignment: negative deviation");
   }
   impl_->alignment_sigma = sigma;
-  impl_->alignment = Eigen::Quaterniond::Identity();
+  impl_->alignment_mean = mean.normalized();
+  impl_->alignment = impl_->alignment_mean;
 }
 
 size_t PoseGraph::nodeNum() const { return impl_->poses.size(); }

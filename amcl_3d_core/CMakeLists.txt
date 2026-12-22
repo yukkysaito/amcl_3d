@@ -104,6 +104,7 @@ add_library(amcl_3d_mapping SHARED
   src/mapping/lidar_odometry.cpp
   src/mapping/loop_closure.cpp
   src/mapping/map_change.cpp
+  src/mapping/map_database.cpp
   src/mapping/pose_graph.cpp
   src/mapping/scan_registration.cpp
   src/mapping/submap_alignment.cpp
@@ -144,6 +145,8 @@ if(AMCL3D_BUILD_TOOLS)
   target_link_libraries(autoware_mapping amcl_3d_mapping)
   add_executable(autoware_map_optimization tools/autoware_map_optimization.cpp tools/autoware_dataset.cpp)
   target_link_libraries(autoware_map_optimization amcl_3d_mapping)
+  add_executable(autoware_map_database tools/autoware_map_database.cpp tools/autoware_dataset.cpp)
+  target_link_libraries(autoware_map_database amcl_3d_mapping)
   add_executable(kitti_mapping tools/kitti_mapping.cpp tools/kitti_dataset.cpp)
   target_link_libraries(kitti_mapping amcl_3d_mapping)
 endif()
@@ -183,7 +186,7 @@ if(ament_cmake_FOUND)
   )
   if(AMCL3D_BUILD_TOOLS)
     install(TARGETS kitti_evaluation likelihood_benchmark autoware_mapping autoware_map_optimization
-      kitti_mapping
+      autoware_map_database kitti_mapping
       DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)

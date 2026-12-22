@@ -1,5 +1,6 @@
 #include "amcl_3d_core/mapping/loop_closure.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -14,12 +15,24 @@ namespace mapping
 {
 LoopDetector::LoopDetector(
   const std::string & directory, const std::vector<SubmapInfo> & submaps, const Params & params)
-: directory_(directory), submaps_(submaps), params_(params), aligner_(params.alignment)
+: LoopDetector(std::vector<SubmapDirectory>{{directory, submaps}}, params)
+{
+}
+
+LoopDetector::LoopDetector(const std::vector<SubmapDirectory> & sessions, const Params & params)
+: params_(params), aligner_(params.alignment)
 {
   if (
     !(params.candidate_distance > 0.0) || !(params.min_path_gap >= 0.0) ||
-    !(params.source_voxel_size > 0.0) || params.cache_size < 2) {
+    !(params.source_voxel_size > 0.0) || params.cache_size < 2 || params.max_candidates < 1) {
     throw std::invalid_argument("LoopDetector: invalid parameters");
+  }
+  for (const auto & session : sessions) {
+    for (const auto & submap : session.submaps) {
+      submaps_.push_back(submap);
+      session_.push_back(directories_.size());
+    }
+    directories_.push_back(session.path);
   }
 }
 
@@ -33,7 +46,7 @@ std::shared_ptr<const LoopDetector::Submap> LoopDetector::submap(size_t index)
     return found->second.first;
   }
   std::vector<Eigen::Vector3d> points;
-  for (const auto & p : readSubmapPoints(directory_, submaps_[index].id)) {
+  for (const auto & p : readSubmapPoints(directories_[session_[index]], submaps_[index].id)) {
     points.push_back(p.cast<double>());
   }
   auto prepared = std::make_shared<const Submap>(Submap{
@@ -48,17 +61,20 @@ std::shared_ptr<const LoopDetector::Submap> LoopDetector::submap(size_t index)
   return prepared;
 }
 
-std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statistics * statistics)
+std::vector<Loop> LoopDetector::detect(
+  const std::vector<Pose> & poses, size_t first, Statistics * statistics)
 {
   const auto start = std::chrono::steady_clock::now();
   if (poses.size() != submaps_.size()) {
     throw std::invalid_argument("LoopDetector::detect: a pose per submap expected");
   }
   Statistics stats;
-  // distance along the path, between the origins
+  // distance along the session's path, between the origins
   std::vector<double> path(poses.size(), 0.0);
   for (size_t i = 1; i < poses.size(); ++i) {
-    path[i] = path[i - 1] + (poses[i].position - poses[i - 1].position).norm();
+    if (session_[i] == session_[i - 1]) {
+      path[i] = path[i - 1] + (poses[i].position - poses[i - 1].position).norm();
+    }
   }
 
   // the origins in cells of candidate_distance, for the nearest earlier one
@@ -74,9 +90,9 @@ std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statisti
   }
 
   std::vector<Loop> loops;
-  for (size_t to = 0; to < poses.size(); ++to) {
-    size_t from = to;
-    double nearest = params_.candidate_distance;
+  for (size_t to = first; to < poses.size(); ++to) {
+    // the nearest earlier submap of each session: (distance, index)
+    std::map<size_t, std::pair<double, size_t>> nearest;
     const CellKey cell = cellOf(poses[to]);
     for (int64_t dx = -1; dx <= 1; ++dx) {
       for (int64_t dy = -1; dy <= 1; ++dy) {
@@ -84,50 +100,68 @@ std::vector<Loop> LoopDetector::detect(const std::vector<Pose> & poses, Statisti
         if (found == cells.end()) {
           continue;
         }
-        for (const size_t i : found->second) {  // in order: the earliest of equals, as before
-          if (i >= to || path[to] - path[i] < params_.min_path_gap) {
-            break;
+        for (const size_t i : found->second) {  // in order: the earliest of equals
+          if (
+            i >= to || (session_[i] == session_[to] && path[to] - path[i] < params_.min_path_gap)) {
+            break;  // the later ones are nearer along the path
           }
           const double d = (poses[i].position - poses[to].position).head<2>().norm();
-          if (d < nearest || (d == nearest && i < from)) {
-            nearest = d;
-            from = i;
+          if (d >= params_.candidate_distance) {
+            continue;
+          }
+          const auto [entry, added] = nearest.try_emplace(session_[i], d, i);
+          if (!added && std::make_pair(d, i) < entry->second) {
+            entry->second = {d, i};
           }
         }
       }
     }
-    if (from == to) {
-      continue;
+    std::vector<std::pair<double, size_t>> candidates;
+    for (const auto & entry : nearest) {
+      candidates.push_back(entry.second);
     }
-    ++stats.candidates;
-    const auto verified = verified_.find({from, to});
-    const auto target = submap(from);
-    const auto source = submap(to);
-    const auto result = aligner_.align(
-      target->target, attitudeOf(poses[from].orientation), source->source,
-      compose(inverse(poses[from]), poses[to]),
-      verified != verified_.end() ? &verified->second.relative : nullptr);
-    if (!result.accepted) {
-      continue;
+    std::sort(candidates.begin(), candidates.end());
+    if (candidates.size() > params_.max_candidates) {
+      candidates.resize(params_.max_candidates);
     }
-    Loop loop;
-    loop.from = from;
-    loop.to = to;
-    loop.relative = result.pose;
-    loop.information = result.information;
-    loop.score =
-      result.score > 0.0 || verified == verified_.end() ? result.score : verified->second.score;
-    loop.inlier_ratio = result.inlier_ratio;
-    loops.push_back(loop);
-    verified_[{from, to}] = loop;
-    stats.searched += result.searched ? 1 : 0;
-    ++stats.accepted;
+    for (const auto & candidate : candidates) {
+      align(candidate.second, to, poses, stats, loops);
+    }
   }
   stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   if (statistics != nullptr) {
     *statistics = stats;
   }
   return loops;
+}
+
+void LoopDetector::align(
+  size_t from, size_t to, const std::vector<Pose> & poses, Statistics & stats,
+  std::vector<Loop> & loops)
+{
+  ++stats.candidates;
+  const auto verified = verified_.find({from, to});
+  const auto target = submap(from);
+  const auto source = submap(to);
+  const auto result = aligner_.align(
+    target->target, attitudeOf(poses[from].orientation), source->source,
+    compose(inverse(poses[from]), poses[to]),
+    verified != verified_.end() ? &verified->second.relative : nullptr);
+  if (!result.accepted) {
+    return;
+  }
+  Loop loop;
+  loop.from = from;
+  loop.to = to;
+  loop.relative = result.pose;
+  loop.information = result.information;
+  loop.score =
+    result.score > 0.0 || verified == verified_.end() ? result.score : verified->second.score;
+  loop.inlier_ratio = result.inlier_ratio;
+  loops.push_back(loop);
+  verified_[{from, to}] = loop;
+  stats.searched += result.searched ? 1 : 0;
+  ++stats.accepted;
 }
 
 }  // namespace mapping

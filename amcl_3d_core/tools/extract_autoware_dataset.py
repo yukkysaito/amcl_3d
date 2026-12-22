@@ -69,8 +69,7 @@ def row_of(name, msg):
     return (stamp_ns(msg.header.stamp), w.x, w.y, w.z, a.x, a.y, a.z)
 
 
-def extract(mcap, out_dir):
-    chunk = os.path.splitext(os.path.basename(mcap))[0].rsplit('_', 1)[-1]
+def extract(mcap, out_dir, chunk):
     reader = rosbag2_py.SequentialReader()
     reader.open(rosbag2_py.StorageOptions(uri=mcap, storage_id='mcap'),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
@@ -108,7 +107,9 @@ def main():
         raise SystemExit(f'no mcap file in {args.rosbag_dir}')
     os.makedirs(os.path.join(args.dataset_dir, 'scans'), exist_ok=True)
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        for summary in pool.map(extract, files, [args.dataset_dir] * len(files)):
+        # chunks numbered in the order of the file names, not by their suffix: split bags name
+        # every file ..._0.mcap
+        for summary in pool.map(extract, files, [args.dataset_dir] * len(files), range(len(files))):
             print(summary, flush=True)
 
 

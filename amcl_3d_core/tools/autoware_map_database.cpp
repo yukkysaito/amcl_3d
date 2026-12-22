@@ -1,0 +1,301 @@
+// A map of many drives, kept up to date as drives are added (mapping::MapDatabase): each drive's
+// submaps (autoware_mapping) added with its GNSS and gravity, its loops to the earlier drives
+// found, all the drives optimized from where they were, and the tiles that changed rewritten.
+//
+//   autoware_map_database <database_dir> add <submap_dir> [key=value ...]
+//   autoware_map_database <database_dir> map
+//   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
+//
+// add optimizes the session and the submaps within local_radius of it, the others held;
+// optimize frees all the submaps, the GNSS offset and the accelerometer's alignment.
+//
+//   name=                the session's name (default: the submap directory's parent's name)
+//   dataset=             the drive's dataset (extract_autoware_dataset.py): its GNSS, IMU and
+//                        wheel speed, and its localization to compare with; none: the odometry
+//                        and the loops alone
+//   gnss=true gravity=true
+//   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
+//   bias_mean=0,0,0      [m] e.g. 0,0,<the geoid height>: GNSS heights are ellipsoidal, a map's
+//                        orthometric, and the GNSS positions alone define the map frame
+//   scans=none           none | autoware | dense | raw: the dataset's scans whose rays leave out
+//                        what they see through (what moved, what went away since the earlier
+//                        drives): Autoware's localization input, the concatenated clouds
+//                        (scans_dense/) or the decoded LiDAR sweeps (raw_lidar/, deskewed)
+//   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs')
+//   backend=cpu          cpu | cuda (the loops' alignments)
+//   map=true             rewrite the tiles that changed (<database_dir>/map)
+//
+// Prints the loops found, the optimization, the time of each step and, with a dataset, the
+// session's keyframes against its localization.
+#include <Eigen/Geometry>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "amcl_3d_core/mapping/map_database.hpp"
+#include "autoware_dataset.hpp"
+
+using namespace amcl_3d;
+
+namespace
+{
+struct Config
+{
+  std::string name;
+  std::string dataset;
+  bool gnss = true;
+  bool gravity = true;
+  Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
+  Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
+  std::string scans = "none";
+  Eigen::Vector3d sensor = Eigen::Vector3d(0.0, 0.0, 2.0);
+  std::string backend = "cpu";
+  bool map = true;
+};
+
+Eigen::Vector3d parseVector(const std::string & value)
+{
+  Eigen::Vector3d v;
+  std::stringstream stream(value);
+  std::string field;
+  for (int i = 0; i < 3; ++i) {
+    if (!std::getline(stream, field, ',')) {
+      throw std::invalid_argument("expected x,y,z: " + value);
+    }
+    v[i] = std::stod(field);
+  }
+  return v;
+}
+
+Config parseConfig(int argc, char ** argv, int first)
+{
+  Config config;
+  for (int i = first; i < argc; ++i) {
+    const std::string arg = argv[i];
+    const auto eq = arg.find('=');
+    if (eq == std::string::npos) {
+      throw std::invalid_argument("expected key=value: " + arg);
+    }
+    const std::string key = arg.substr(0, eq);
+    const std::string value = arg.substr(eq + 1);
+    if (key == "name") {
+      config.name = value;
+    } else if (key == "dataset") {
+      config.dataset = value;
+    } else if (key == "gnss") {
+      config.gnss = value == "true";
+    } else if (key == "gravity") {
+      config.gravity = value == "true";
+    } else if (key == "bias_sigma") {
+      config.bias_sigma = parseVector(value);
+    } else if (key == "bias_mean") {
+      config.bias_mean = parseVector(value);
+    } else if (key == "scans") {
+      if (value != "none" && value != "autoware" && value != "dense" && value != "raw") {
+        throw std::invalid_argument("scans must be none, autoware, dense or raw: " + value);
+      }
+      config.scans = value;
+    } else if (key == "sensor") {
+      config.sensor = parseVector(value);
+    } else if (key == "backend") {
+      config.backend = value;
+    } else if (key == "map") {
+      config.map = value == "true";
+    } else {
+      throw std::invalid_argument("unknown option: " + key);
+    }
+  }
+  return config;
+}
+
+mapping::MapDatabase::Params databaseParams(const Config & config)
+{
+  mapping::MapDatabase::Params params;
+  params.optimization.gnss_bias_mean = config.bias_mean;
+  params.optimization.gnss_bias_sigma = config.bias_sigma;
+  params.loops.alignment.registration.backend = config.backend == "cuda"
+                                                  ? mapping::ScanRegistration::Backend::kCuda
+                                                  : mapping::ScanRegistration::Backend::kCpu;
+  return params;
+}
+
+void printMap(mapping::MapDatabase & database)
+{
+  const auto map = database.writeMap();
+  std::printf(
+    "map: %zu submaps new or moved, %zu tiles rewritten (%zu points), %.1f s\n", map.moved_submaps,
+    map.tiles.tile_num, map.tiles.point_num, map.seconds);
+}
+
+double median(std::vector<double> values)
+{
+  if (values.empty()) {
+    return 0.0;
+  }
+  std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+  return values[values.size() / 2];
+}
+
+/// The session's keyframes (the last session's, moved with its submaps) against the dataset's
+/// localization (in the database's frame).
+void printErrors(
+  const std::string & database_directory, size_t session, const autoware_dataset::Dataset & dataset,
+  const Eigen::Vector3d & origin)
+{
+  std::vector<double> horizontal, vertical;
+  std::ifstream file(database_directory + "/keyframes.csv");
+  std::string line;
+  while (std::getline(file, line)) {
+    std::stringstream stream(line);
+    std::vector<double> v;
+    std::string field;
+    while (std::getline(stream, field, ',')) {
+      v.push_back(std::stod(field));
+    }
+    if (v.size() < 10 || static_cast<size_t>(v[0]) != session) {
+      continue;
+    }
+    const auto stamp = static_cast<int64_t>(v[1]);
+    if (!dataset.ground_truth.covers(stamp)) {
+      continue;
+    }
+    const Eigen::Vector3d truth = dataset.ground_truth.at(stamp).position + dataset.origin - origin;
+    const Eigen::Vector3d error = Eigen::Vector3d(v[3], v[4], v[5]) - truth;
+    horizontal.push_back(error.head<2>().norm());
+    vertical.push_back(std::abs(error.z()));
+  }
+  std::printf(
+    "the session against its localization: horizontal median %.3f m, vertical median %.3f m "
+    "(%zu keyframes)\n",
+    median(horizontal), median(vertical), horizontal.size());
+}
+}  // namespace
+
+int main(int argc, char ** argv)
+{
+  if (argc < 3) {
+    std::cerr << "usage: autoware_map_database <database_dir> add <submap_dir> [key=value ...]\n"
+                 "       autoware_map_database <database_dir> map\n"
+                 "       autoware_map_database <database_dir> optimize [key=value ...]\n";
+    return 1;
+  }
+  try {
+    const std::string database_directory = argv[1];
+    const std::string command = argv[2];
+    if (command == "map") {
+      mapping::MapDatabase database(database_directory, databaseParams(Config{}));
+      printMap(database);
+      return 0;
+    }
+    if (command == "optimize") {
+      const Config config = parseConfig(argc, argv, 3);
+      mapping::MapDatabase database(database_directory, databaseParams(config));
+      const auto r = database.optimizeAll();
+      std::printf(
+        "optimization of %zu submaps: %d iterations, cost %.1f -> %.1f, loops %zu (inliers %zu), "
+        "bias %.3f %.3f %.3f, %.2f s\n",
+        database.poses().size(), r.summary.iterations, r.summary.initial_cost, r.summary.final_cost,
+        r.loop_num, r.loop_inliers, r.gnss_bias.x(), r.gnss_bias.y(), r.gnss_bias.z(),
+        r.summary.total_time);
+      if (config.map) {
+        printMap(database);
+      }
+      return 0;
+    }
+    if (command != "add" || argc < 4) {
+      throw std::invalid_argument("expected add <submap_dir> or map");
+    }
+    const std::string submap_directory = argv[3];
+    const Config config = parseConfig(argc, argv, 4);
+    mapping::MapDatabase database(database_directory, databaseParams(config));
+
+    mapping::MapDatabase::SessionInput input;
+    input.name = config.name.empty()
+                   ? std::filesystem::absolute(submap_directory).parent_path().filename().string()
+                   : config.name;
+    input.directory = submap_directory;
+    std::unique_ptr<autoware_dataset::Dataset> dataset;
+    if (!config.dataset.empty()) {
+      dataset = std::make_unique<autoware_dataset::Dataset>(autoware_dataset::load(
+        config.dataset, autoware_dataset::Odometry::kGyroOdometer,
+        config.scans == "dense" ? "scans_dense" : "scans"));
+      Eigen::Vector3d origin;
+      const auto submaps = mapping::readSubmaps(submap_directory, &origin);
+      // GNSS in the submap directory's frame
+      const Eigen::Vector3d shift = dataset->origin - origin;
+      if (config.gnss) {
+        for (const auto & [stamp, g] : dataset->gnss) {
+          mapping::GnssMeasurement m;
+          m.stamp = stamp;
+          m.position = g.pose.position + shift;
+          m.covariance = g.covariance.topLeftCorner<3, 3>();
+          input.gnss.push_back(m);
+        }
+      }
+      if (config.gravity) {
+        std::vector<mapping::ImuSample> imu;
+        for (const auto & row : autoware_dataset::loadRows(config.dataset, "imu")) {
+          imu.push_back(
+            {row.stamp, Eigen::Vector3d(row.values[0], row.values[1], row.values[2]),
+             Eigen::Vector3d(row.values[3], row.values[4], row.values[5])});
+        }
+        std::vector<mapping::SpeedSample> speed;
+        for (const auto & row : autoware_dataset::loadRows(config.dataset, "velocity")) {
+          speed.push_back({row.stamp, row.values[0]});
+        }
+        input.gravity =
+          mapping::measureGravity(submaps, mapping::readKeyframes(submap_directory), imu, speed);
+      }
+    }
+
+    std::unique_ptr<autoware_dataset::ScanReader> scans;
+    if (config.scans != "none") {
+      if (!dataset) {
+        throw std::invalid_argument("scans need a dataset");
+      }
+      scans = std::make_unique<autoware_dataset::ScanReader>(*dataset, config.scans == "raw");
+      const auto keyframes = mapping::readKeyframes(submap_directory);
+      input.scans = [&scans, keyframes](size_t i) {
+        std::vector<Eigen::Vector3d> points;
+        for (const auto & p : (*scans)(keyframes[i].stamp)) {
+          points.emplace_back(p.x, p.y, p.z);
+        }
+        return points;
+      };
+      input.sensor = config.sensor;
+    }
+    const auto added = database.add(input);
+    const auto & r = added.optimization;
+    const auto & s = r.summary;
+    std::printf(
+      "session %s (%zu of the map): %zu submaps, %zu gnss, %zu gravity\n"
+      "loops: %zu found for the session (%zu to other sessions), %zu in the map (inliers %zu), "
+      "%.1f s\n"
+      "optimization of %zu of the %zu submaps: %d iterations, cost %.1f -> %.1f, bias %.3f %.3f "
+      "%.3f, %.2f s\n",
+      input.name.c_str(), database.sessionNum(), added.submap_num, input.gnss.size(),
+      input.gravity.size(), added.loop_num, added.cross_loops, r.loop_num, r.loop_inliers,
+      added.loop_seconds, added.free_num, database.poses().size(), s.iterations, s.initial_cost,
+      s.final_cost, r.gnss_bias.x(), r.gnss_bias.y(), r.gnss_bias.z(), added.optimization_seconds);
+    if (input.scans) {
+      std::printf("seen through: %zu voxels, %.1f s\n", added.removed_voxels, added.change_seconds);
+    }
+    if (dataset) {
+      printErrors(database_directory, database.sessionNum() - 1, *dataset, database.origin());
+    }
+    if (config.map) {
+      printMap(database);
+    }
+  } catch (const std::exception & e) {
+    std::cerr << "error: " << e.what() << '\n';
+    return 1;
+  }
+  return 0;
+}

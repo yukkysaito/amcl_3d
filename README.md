@@ -317,7 +317,9 @@ reference_check.py <dataset_dir> <map_dir> --trajectory trajectory.csv
 Offline map building, in progress: LiDAR odometry aided by the wheel speed and IMU, submaps on
 disk and an Autoware divided point cloud map (`autoware_mapping`), a pose graph of the submaps
 with GNSS, gravity and loop closure (`autoware_map_optimization`; `kitti_mapping` runs the whole
-pipeline on KITTI) and the removal of moving objects from a new map (`moving=true`). See
+pipeline on KITTI), the removal of moving objects from a new map (`moving=true`), and a map of
+many drives kept up to date as drives are added, each aligned to the others by loops across them
+and optimized with the part of the map around it (`autoware_map_database`). See
 [docs/mapping.md](docs/mapping.md).
 
 ## Limitations

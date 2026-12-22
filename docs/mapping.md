@@ -11,6 +11,7 @@ It is built in phases, each evaluated before the next:
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
 | P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | |
 | P5 | removal of moving objects; scale (10 km x 10 km) | this document |
+| P6 | a map of many drives, kept up to date as drives are added | this document |
 
 Odometry drifts (below, mostly in roll and pitch, which turn into height); P1 makes each submap
 locally consistent, and the later phases make the map globally consistent.
@@ -150,11 +151,18 @@ odometry between submaps ──────┘
   Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the reference's attitude at every stop,
   whatever the heading. Deviation per submap 0.01 rad (the compensated accelerometer against the
   reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
-- **Anchor**: the first submap is held at its pose (its frame is the reference's here); without
-  it the GNSS defines the frame.
+- **Frame**: with GNSS, the GNSS positions define the map frame, and the height offset is given
+  (`bias_mean=0,0,<geoid height>`): GNSS alone cannot tell the map's height from the offset.
+  Without GNSS, the first submap is held at its pose (the anchor).
+- **Start**: the odometry starts at the localization's pose at the bag's first scan, which may be
+  far off (Autoware not yet initialized: 488 m and 111 deg on the Odaiba bag from its start). A
+  drive with GNSS is first moved as a whole onto its GNSS positions (`alignToGnss`: a rotation
+  about the vertical and a translation, least squares, again without the measurements more than
+  3x the median off); the pose graph then corrects its shape. Held at the localization's start
+  pose instead, the Odaiba drive from its first scan ended 723 m off.
 
 ```bash
-./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_mean=0,0,36.4
 ```
 
 Options: `gnss=`, `gravity=` (`false`: without the factor), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
@@ -172,7 +180,7 @@ distance ~3): consistent outliers.
 ### Results (P2, Odaiba)
 
 The submaps of P1 (331, 6.8 km), the first held at the reference, the height offset estimated
-(`bias_sigma=0,0,100`):
+(`bias_sigma=0,0,100`; measured before the frame was the GNSS's, above):
 
 | keyframes against the reference | horizontal median / p95 / max | vertical median / p95 / max | drift over 100 m | over 400 m |
 |---|---|---|---|---|
@@ -249,7 +257,7 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 
 ```bash
 ./kitti_mapping <kitti_dataset_dir> 06 <output_dir> backend=cuda
-./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100 backend=cuda
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_mean=0,0,36.4 backend=cuda
 ```
 
 `kitti_mapping` runs the whole pipeline on a KITTI odometry sequence (no wheel speed, IMU or GNSS):
@@ -365,3 +373,126 @@ submaps):
 
 The removed voxels are kept for the whole map until the tiles are written: a small fraction of
 the map (8 % of the voxels on this drive).
+
+## Many drives (P6)
+
+A year of drives is recorded one by one, each a few kilometres, many over the same streets. A map
+of them is built drive by drive, and kept up to date as drives come: `MapDatabase`
+([map_database.hpp](../amcl_3d_core/include/amcl_3d_core/mapping/map_database.hpp)) keeps on disk
+what was found for the drives so far (sessions), so that adding one does not redo it:
+
+```
+drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──> poses, loops ──> writeMap ──> map/
+                                              │ 1. the session alone, the others held: GNSS places it
+                                              │ 2. its loops: its submaps against all earlier ones
+                                              │    (its own and every other session's)
+                                              │ 3. optimized with the submaps within 500 m of it
+                                              └ 4. what its scans see through (moving, gone)
+```
+
+- **Sessions in one graph** (`optimizeSessions`): the submaps of all the sessions, indexed one
+  after another; within a session, the odometry, GNSS and gravity factors of P2. The sessions
+  share the GNSS offset and the accelerometer's alignment (one vehicle). A session without GNSS is
+  held loosely (10 m, 0.1 rad) where its own start put it, so that one no loop relates stays put.
+- **Loops across sessions** (`LoopDetector` over several submap directories): for each submap of
+  the added session, the nearest earlier submap of each session within 30 m (of its own, at least
+  100 m back along its path, as in P3), the nearest three of them aligned (P3's search and
+  verification). Pairs among the earlier sessions are not searched again: their loops are kept
+  (`loops.csv`).
+- **Local optimization**: adding a session optimizes its submaps and those of the others within
+  `local_radius` (500 m) of it, from their last poses; the rest, the GNSS offset and the
+  alignment are held (factors only between a free submap and a held one). So adding a drive costs
+  what is around it, not the map. `optimize` frees everything (e.g. after many drives, or for
+  drives without GNSS whose loops bend a large part of the map).
+- **Tiles**: only those of the submaps added or moved (2 cm, 0.2 mrad) since the map was written
+  are rewritten, where they were and where they are, from the submaps that reach them
+  (`writeTileMap` with `tiles`).
+- **The latest wins**: the scans of an added session (the dense ones: `scans=dense` or `raw`) are
+  ray cast through the map around it, all sessions' points (`MapChangeDetector`, as for moving
+  objects in P5: 0.25 m voxels hit by at most 20 % of the scans that saw them). The voxels seen
+  through are kept with the session, in the frame of its nearest submap (they move with it). A
+  point of a session is left out where that session or a later one saw through: what moved
+  through a drive, and what went away since the earlier drives (a parked vehicle, a removed
+  sign); what a later drive saw there again is kept.
+
+```bash
+# each drive: its submaps (autoware_mapping), then
+./autoware_map_database <database_dir> add <output_dir>/submaps name=2026-08-25 dataset=<dataset_dir> \
+  scans=dense bias_mean=0,0,36.3 backend=cuda
+./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
+```
+
+Layout of the database: see `MapDatabase`; the submap directories stay where they are.
+
+### Results (P6)
+
+**KITTI 00, four sessions** (`split_sessions.py` of the evaluation scripts: the drive's submaps
+cut in four, each but the first moved 5 m and 5 deg about its start, no GNSS), added one by one:
+
+| added | its loops (to other sessions) | submaps optimized | loop search | map |
+|---|---|---|---|---|
+| session 0 | 0 | 45 of 45 | 0 s | 307 tiles |
+| session 1 | 10 (10) | 90 of 90 | 22 s | 439 tiles |
+| session 2 | 20 (20) | 135 of 135 | 27 s | 584 tiles |
+| session 3 | 20 (20) | 180 of 180 | 21 s | 682 tiles |
+
+Aligned ATE of the keyframes 0.788 m, against 0.786 m with the whole drive at once (P3); 48 of
+the 50 loops inliers. The drive is within 500 m, so every add optimizes all of it; `optimize`
+afterwards gives the same.
+
+**The two X2 drives with every sensor** (08-25 Odaiba, 6.8 km; 11-17, 1.9 km around Odaiba, 0.2
+km of it over the first drive's road), with GNSS, gravity and the dense scans:
+
+| added | loops (to the other) | submaps optimized | its keyframes against its localization (horizontal / vertical median) | seen through | tiles rewritten |
+|---|---|---|---|---|---|
+| 08-25 | 1 (0) | 331 of 331 | 0.88 / 1.07 m | 3.2 M voxels, 523 s | 1654 |
+| 11-17 | 10 (10) | 190 of 423 | 0.82 / 0.82 m | 0.24 M voxels, 117 s | 985 of 2210 |
+
+- The second drive was aligned to the first through the 0.2 km they share, and only the part of
+  the first within 500 m of it was optimized and rewritten.
+- The tiles left as they were differ from the whole map written again by the submaps' moves
+  below the 2 cm threshold: 159 tiles, their points 7 mm apart at the median (18 mm at most).
+- What the scans saw through, by height above the ground (a sample of the tiles; the November
+  drive alone with P5 for comparison): the vehicles' height is taken most, as expected, more on
+  the Odaiba drive (expressway and tunnel traffic).
+
+| | ground (< 0.3 m) | 0.3-3 m | above 3 m | all |
+|---|---|---|---|---|
+| the database (both drives) | 3.2 % | 30.9 % | 8.8 % | 17.3 % |
+| November drive alone (P5) | 2.6 % | 18.9 % | 7.9 % | 10.0 % |
+
+- The removals take 1.8 GB at most (region 500 m), the time of P5 per keyframe (0.09 s for the
+  Odaiba drive's dense scans).
+
+**Five X2 drives** (08-25 Odaiba 7.3 km; 11-05 1.9 km; 11-24 13:38, 13:49, 14:27, consecutive,
+3.0, 10.0 and 8.0 km; about 30 km, 10 km of them over another drive's road), each from its bag's
+first scan, added in that order with `bias_mean=0,0,36.3` (the GNSS heights against the
+localization: 35.4-37.4 m per drive):
+
+| added | loops to the others | submaps optimized | against its localization (horizontal / vertical median) | seen through | time, peak memory |
+|---|---|---|---|---|---|
+| 08-25 | 0 | 331 of 331 | 0.88 / 1.17 m | 3.2 M voxels | 524 s, 1.8 GB |
+| 11-05 | 8 | 188 of 421 | 0.72 / 1.42 m | 0.6 M | 285 s, 2.4 GB |
+| 11-24 13:38 | 9 | 316 of 565 | 1.74 / 0.54 m | 1.1 M | 471 s, 2.8 GB |
+| 11-24 13:49 | 98 | 746 of 1049 | 1.47 / 0.87 m | 5.2 M | 1553 s, 7.2 GB |
+| 11-24 14:27 | 251 (7 rejected) | 992 of 1437 | 1.03 / 0.78 m | 7.1 M | 1832 s, 7.8 GB |
+
+- Against the localization the error is the GNSS's: its positions are 0.6-1.5 m off the
+  localization per drive (median), and the November drives' localization ran on another
+  Autoware map than the August one.
+- The drives agree with one another where they meet: the optimized poses against the loops'
+  alignments, median 1-10 mm and 0.00-0.03 deg per pair of drives, 90 % within 2.2 cm.
+- The peak memory grows with the map: the removals of all the drives are read to write the tiles
+  (below, Limits).
+
+**Drives that cannot be added yet**: the four other November bags (11-05, 11-06, 11-10, 11-12)
+recorded no LiDAR packets, IMU, GNSS or localization input; only the localization's output, the
+wheel speed, the obstacle segmentation's points and the cameras.
+
+**Limits**:
+
+- The held part does not move when a session is added: a long drive without GNSS whose loops
+  close a large cycle needs `optimize` to spread the correction.
+- The removals of all sessions are read for the tiles to write: a year of drives would want them
+  by tile.
+- Sessions are only added (none removed or replaced).

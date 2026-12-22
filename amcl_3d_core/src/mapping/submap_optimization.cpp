@@ -3,6 +3,8 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -50,7 +52,101 @@ std::unordered_map<int, size_t> indexOf(const std::vector<SubmapInfo> & submaps)
   }
   return index;
 }
+
+/// The keyframe at or before `stamp` and the position interpolated to the next one; null outside
+/// the keyframes' time span.
+const Keyframe * positionAt(
+  const std::vector<Keyframe> & keyframes, int64_t stamp, Eigen::Vector3d & position)
+{
+  const auto next = std::lower_bound(
+    keyframes.begin(), keyframes.end(), stamp,
+    [](const Keyframe & k, int64_t t) { return k.stamp < t; });
+  if (next == keyframes.begin() || next == keyframes.end()) {
+    return nullptr;
+  }
+  const Keyframe & before = *(next - 1);
+  const double t =
+    static_cast<double>(stamp - before.stamp) / static_cast<double>(next->stamp - before.stamp);
+  position = (1.0 - t) * before.pose.position + t * next->pose.position;
+  return &before;
+}
+
+/// The rotation about z and translation moving `from` onto `to` (least squares) among `used`.
+Pose fitYawAndTranslation(
+  const std::vector<Eigen::Vector3d> & from, const std::vector<Eigen::Vector3d> & to,
+  const std::vector<bool> & used)
+{
+  Eigen::Vector3d from_mean = Eigen::Vector3d::Zero();
+  Eigen::Vector3d to_mean = Eigen::Vector3d::Zero();
+  size_t n = 0;
+  for (size_t i = 0; i < from.size(); ++i) {
+    if (used[i]) {
+      from_mean += from[i];
+      to_mean += to[i];
+      ++n;
+    }
+  }
+  from_mean /= static_cast<double>(n);
+  to_mean /= static_cast<double>(n);
+  double sin_sum = 0.0;
+  double cos_sum = 0.0;
+  for (size_t i = 0; i < from.size(); ++i) {
+    if (used[i]) {
+      const Eigen::Vector3d a = from[i] - from_mean;
+      const Eigen::Vector3d b = to[i] - to_mean;
+      sin_sum += a.x() * b.y() - a.y() * b.x();
+      cos_sum += a.x() * b.x() + a.y() * b.y();
+    }
+  }
+  Pose motion;
+  motion.orientation =
+    Eigen::Quaterniond(Eigen::AngleAxisd(std::atan2(sin_sum, cos_sum), Eigen::Vector3d::UnitZ()));
+  motion.position = to_mean - motion.orientation * from_mean;
+  return motion;
+}
 }  // namespace
+
+Pose alignToGnss(const Session & session, double min_extent)
+{
+  std::vector<Eigen::Vector3d> from;
+  std::vector<Eigen::Vector3d> to;
+  for (const auto & g : session.gnss) {
+    Eigen::Vector3d position;
+    if (positionAt(session.keyframes, g.stamp, position) != nullptr) {
+      from.push_back(position);
+      to.push_back(g.position);
+    }
+  }
+  Pose identity;
+  if (from.size() < 3) {
+    return identity;
+  }
+  Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+  for (const auto & p : to) {
+    mean += p.head<2>();
+  }
+  mean /= static_cast<double>(to.size());
+  double extent = 0.0;
+  for (const auto & p : to) {
+    extent = std::max(extent, (p.head<2>() - mean).norm());
+  }
+  if (extent < min_extent) {
+    return identity;
+  }
+  std::vector<bool> used(from.size(), true);
+  Pose motion = fitYawAndTranslation(from, to, used);
+  std::vector<double> distances(from.size());
+  for (size_t i = 0; i < from.size(); ++i) {
+    distances[i] = (motion.position + motion.orientation * from[i] - to[i]).norm();
+  }
+  std::vector<double> sorted = distances;
+  std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+  const double limit = 3.0 * sorted[sorted.size() / 2];
+  for (size_t i = 0; i < from.size(); ++i) {
+    used[i] = distances[i] <= limit;
+  }
+  return fitYawAndTranslation(from, to, used);
+}
 
 std::vector<SubmapGravity> measureGravity(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
@@ -99,92 +195,187 @@ std::vector<SubmapGravity> measureGravity(
   return result;
 }
 
-SubmapOptimizationResult optimizeSubmaps(
-  const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
-  const SubmapMeasurements & measurements, const SubmapOptimizationParams & params)
+SubmapOptimizationResult optimizeSessions(
+  const std::vector<Session> & sessions, const std::vector<Loop> & loops,
+  const SubmapOptimizationParams & params, const std::vector<Pose> * initial,
+  const std::vector<bool> * fixed)
 {
   SubmapOptimizationResult result;
-  PoseGraph graph(params.graph);
-  for (const auto & s : submaps) {
-    graph.addNode(s.origin);
-  }
-  if (submaps.empty()) {
-    return result;
-  }
-  if (params.anchor) {
-    graph.addPrior(
-      0, submaps.front().origin,
-      diagonalInformation(
-        params.anchor_translation_sigma, params.anchor_rotation_sigma,
-        params.anchor_rotation_sigma));
-  }
-  for (size_t i = 1; i < submaps.size(); ++i) {
-    const Pose & from = submaps[i - 1].origin;
-    const Pose & to = submaps[i].origin;
-    const double distance = (to.position - from.position).norm();
-    graph.addBetween(
-      i - 1, i, compose(inverse(from), to),
-      diagonalInformation(
-        params.translation_sigma + params.translation_drift * distance,
-        params.rotation_sigma + params.tilt_drift * distance,
-        params.rotation_sigma + params.yaw_drift * distance));
-  }
-
-  const auto index = indexOf(submaps);
-  for (const auto & k : keyframes) {
-    if (index.count(k.submap) == 0) {
-      throw std::invalid_argument("optimizeSubmaps: a keyframe of an unknown submap");
+  std::vector<size_t> first;  // index of each session's first submap
+  std::vector<Pose> poses;    // the estimate of each submap
+  for (const auto & session : sessions) {
+    first.push_back(poses.size());
+    for (const auto & s : session.submaps) {
+      poses.push_back(s.origin);
     }
   }
+  const size_t submap_num = poses.size();
+  if (
+    (initial != nullptr && initial->size() != submap_num) ||
+    (fixed != nullptr && fixed->size() != submap_num)) {
+    throw std::invalid_argument("optimizeSessions: an initial pose and a flag per submap expected");
+  }
+  if (initial != nullptr) {
+    poses = *initial;
+  } else {
+    for (size_t s = 0; s < sessions.size(); ++s) {
+      const Pose motion = alignToGnss(sessions[s]);
+      for (size_t i = 0; i < sessions[s].submaps.size(); ++i) {
+        poses[first[s] + i] = compose(motion, poses[first[s] + i]);
+      }
+    }
+  }
+  for (const auto & loop : loops) {
+    if (loop.from >= submap_num || loop.to >= submap_num) {
+      throw std::invalid_argument("optimizeSessions: a loop of an unknown submap");
+    }
+  }
+  result.poses = poses;
+  if (
+    submap_num == 0 ||
+    (fixed != nullptr && std::find(fixed->begin(), fixed->end(), false) == fixed->end())) {
+    return result;  // nothing to optimize
+  }
+
+  // the graph's nodes: the free submaps and the fixed ones a factor relates to a free one
+  auto isFree = [&](size_t i) { return fixed == nullptr || !(*fixed)[i]; };
+  constexpr size_t kNone = std::numeric_limits<size_t>::max();
+  std::vector<size_t> node(submap_num, kNone);
+  auto relates = [&](size_t a, size_t b) { return isFree(a) || isFree(b); };
+  std::vector<bool> included(submap_num);
+  for (size_t i = 0; i < submap_num; ++i) {
+    included[i] = isFree(i);
+  }
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    for (size_t i = first[s] + 1; i < first[s] + sessions[s].submaps.size(); ++i) {
+      if (relates(i - 1, i)) {
+        included[i - 1] = included[i] = true;
+      }
+    }
+  }
+  for (const auto & loop : loops) {
+    if (relates(loop.from, loop.to)) {
+      included[loop.from] = included[loop.to] = true;
+    }
+  }
+  PoseGraph graph(params.graph);
+  for (size_t i = 0; i < submap_num; ++i) {
+    if (included[i]) {
+      node[i] = graph.addNode(poses[i]);
+    }
+  }
+
+  // the priors: the anchor, the sessions', the fixed submaps'
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    const auto & submaps = sessions[s].submaps;
+    if (submaps.empty() || !isFree(first[s])) {
+      continue;
+    }
+    if (s == 0 && params.anchor && sessions[s].gnss.empty()) {
+      graph.addPrior(
+        node[first[s]], submaps.front().origin,
+        diagonalInformation(
+          params.anchor_translation_sigma, params.anchor_rotation_sigma,
+          params.anchor_rotation_sigma));
+    } else if (s > 0 && sessions[s].gnss.empty()) {
+      graph.addPrior(
+        node[first[s]], submaps.front().origin,
+        diagonalInformation(
+          params.session_translation_sigma, params.session_rotation_sigma,
+          params.session_rotation_sigma));
+    }
+  }
+  const Matrix6d held = diagonalInformation(1e-6, 1e-8, 1e-8);
+  for (size_t i = 0; i < submap_num; ++i) {
+    if (included[i] && !isFree(i)) {
+      graph.addPrior(node[i], poses[i], held);
+    }
+  }
+  // the betweens: the odometry's, then the loops'
+  size_t odometry_num = 0;
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    const auto & submaps = sessions[s].submaps;
+    for (size_t i = 1; i < submaps.size(); ++i) {
+      if (!relates(first[s] + i - 1, first[s] + i)) {
+        continue;
+      }
+      const Pose & from = submaps[i - 1].origin;
+      const Pose & to = submaps[i].origin;
+      const double distance = (to.position - from.position).norm();
+      graph.addBetween(
+        node[first[s] + i - 1], node[first[s] + i], compose(inverse(from), to),
+        diagonalInformation(
+          params.translation_sigma + params.translation_drift * distance,
+          params.rotation_sigma + params.tilt_drift * distance,
+          params.rotation_sigma + params.yaw_drift * distance));
+      ++odometry_num;
+    }
+  }
+
   graph.setPositionBias(params.gnss_bias_mean, params.gnss_bias_sigma);
   const auto interval = static_cast<int64_t>(params.gnss_interval * 1e9);
-  int64_t last = 0;
-  for (const auto & g : measurements.gnss) {
-    if (result.gnss_num > 0 && g.stamp - last < interval) {
-      continue;
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    const auto & session = sessions[s];
+    const auto index = indexOf(session.submaps);
+    for (const auto & k : session.keyframes) {
+      if (index.count(k.submap) == 0) {
+        throw std::invalid_argument("optimizeSessions: a keyframe of an unknown submap");
+      }
     }
-    // the keyframes around the measurement
-    const auto next = std::lower_bound(
-      keyframes.begin(), keyframes.end(), g.stamp,
-      [](const Keyframe & k, int64_t stamp) { return k.stamp < stamp; });
-    if (next == keyframes.begin() || next == keyframes.end()) {
-      continue;
+    const auto & keyframes = session.keyframes;
+    size_t used = 0;
+    int64_t last = 0;
+    for (const auto & g : session.gnss) {
+      if (used > 0 && g.stamp - last < interval) {
+        continue;
+      }
+      Eigen::Vector3d position;
+      const Keyframe * before = positionAt(keyframes, g.stamp, position);
+      if (before == nullptr) {
+        continue;
+      }
+      Eigen::LLT<Eigen::Matrix3d> covariance(g.covariance);
+      if (covariance.info() != Eigen::Success) {
+        continue;  // not positive definite
+      }
+      const size_t i = index.at(before->submap);
+      if (!isFree(first[s] + i)) {
+        continue;
+      }
+      const Pose & origin = session.submaps[i].origin;
+      graph.addPosition(
+        node[first[s] + i], origin.orientation.conjugate() * (position - origin.position),
+        g.position, covariance.solve(Eigen::Matrix3d::Identity()));
+      last = g.stamp;
+      ++used;
     }
-    const Keyframe & before = *(next - 1);
-    const double t =
-      static_cast<double>(g.stamp - before.stamp) / static_cast<double>(next->stamp - before.stamp);
-    const Eigen::Vector3d position = (1.0 - t) * before.pose.position + t * next->pose.position;
-    Eigen::LLT<Eigen::Matrix3d> covariance(g.covariance);
-    if (covariance.info() != Eigen::Success) {
-      continue;  // not positive definite
-    }
-    const size_t node = index.at(before.submap);
-    const Pose & origin = submaps[node].origin;
-    graph.addPosition(
-      node, origin.orientation.conjugate() * (position - origin.position), g.position,
-      covariance.solve(Eigen::Matrix3d::Identity()));
-    last = g.stamp;
-    ++result.gnss_num;
+    result.gnss_num += used;
   }
 
-  for (const auto & loop : measurements.loops) {
-    graph.addBetween(loop.from, loop.to, loop.relative, loop.information, true);
+  for (const auto & loop : loops) {
+    if (relates(loop.from, loop.to)) {
+      graph.addBetween(node[loop.from], node[loop.to], loop.relative, loop.information, true);
+    }
   }
-  const size_t first_loop = submaps.size() - 1;  // the betweens: the odometry's, then the loops'
   if (params.gravity) {
-    graph.setGravityAlignment(params.gravity_alignment_sigma);
+    graph.setGravityAlignment(params.gravity_alignment_sigma, params.gravity_alignment_mean);
     const Eigen::Matrix3d information =
       Eigen::Matrix3d::Identity() / (params.gravity_sigma * params.gravity_sigma);
-    for (const auto & g :
-         measureGravity(submaps, keyframes, measurements.imu, measurements.speed)) {
-      graph.addGravity(g.submap, g.up, information);
-      ++result.gravity_num;
+    for (size_t s = 0; s < sessions.size(); ++s) {
+      for (const auto & g : sessions[s].gravity) {
+        if (isFree(first[s] + g.submap)) {
+          graph.addGravity(node[first[s] + g.submap], g.up, information);
+          ++result.gravity_num;
+        }
+      }
     }
   }
 
   result.summary = graph.optimize();
-  for (size_t i = 0; i < submaps.size(); ++i) {
-    result.poses.push_back(graph.pose(i));
+  for (size_t i = 0; i < submap_num; ++i) {
+    if (isFree(i)) {
+      result.poses[i] = graph.pose(node[i]);
+    }
   }
   result.gnss_bias = graph.positionBias();
   for (const bool inlier : graph.positionInliers()) {
@@ -195,11 +386,22 @@ SubmapOptimizationResult optimizeSubmaps(
   }
   result.gravity_alignment = graph.gravityAlignment();
   const auto between_inliers = graph.betweenInliers();
-  for (size_t i = first_loop; i < between_inliers.size(); ++i) {
+  for (size_t i = odometry_num; i < between_inliers.size(); ++i) {
     ++result.loop_num;
     result.loop_inliers += between_inliers[i] ? 1 : 0;
   }
   return result;
+}
+
+SubmapOptimizationResult optimizeSubmaps(
+  const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
+  const SubmapMeasurements & measurements, const SubmapOptimizationParams & params)
+{
+  Session session{submaps, keyframes, measurements.gnss, {}};
+  if (params.gravity) {
+    session.gravity = measureGravity(submaps, keyframes, measurements.imu, measurements.speed);
+  }
+  return optimizeSessions({session}, measurements.loops, params);
 }
 
 SubmapOptimizationResult optimizeSubmapsWithLoops(
