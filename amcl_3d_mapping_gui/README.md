@@ -17,10 +17,11 @@ run its sensing).
 godot --path amcl_3d_mapping_gui    # or open project.godot in the editor and press F5
 ```
 
-The first time, check **Settings**: the paths found are the repository (from where the project
-is), the tools (`<workspace>/install/amcl_3d_mapping/lib/amcl_3d_mapping`) and Autoware's setup.
-Set the sensing map (any Autoware map: the sensing launch loads one) and the vehicle. The settings
-are kept in Godot's user directory (`~/.local/share/godot/app_userdata/amcl_3d mapping/`).
+**Settings** asks for two places, each shown found or not: the colcon workspace where amcl_3d is
+built, and an Autoware workspace (only to add drives). They are found by themselves when they lie
+next to this repository; a bar at the top says what is missing. The vehicle and sensor models are
+the defaults of a new drive; the rest is under *Advanced*. The settings are kept in Godot's user
+directory (`~/.local/share/godot/app_userdata/amcl_3d mapping/`).
 
 ## Use
 
@@ -43,5 +44,7 @@ are kept in Godot's user directory (`~/.local/share/godot/app_userdata/amcl_3d m
 The 3D view shows the map (`autoware_map_database preview`: one point per 0.5 m voxel), the
 reference map, each drive's path (its keyframes, coloured per drive or by its error against the
 bag's localization), the loops (yellow across drives), what the drives saw through (removed), and
-the frozen and reference tiles. Drag to orbit, right- or shift-drag to pan, wheel to zoom; click a
-path to select its drive, double-click to centre there.
+the frozen and reference tiles. It starts from above, north up, and is moved as a map: drag to
+move it (the point under the cursor follows it), right-drag (or ctrl-drag) to turn and tilt it,
+wheel to zoom at the cursor; **Top view** goes back to above, north up, **Fit all** shows
+everything. Click a path to select its drive, double-click to centre there.

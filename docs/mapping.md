@@ -56,7 +56,7 @@ scan ──> LidarOdometry ──(keyframes)──> SubmapWriter ──> submaps
 
 ```bash
 extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
-autoware_dense_scans.py <rosbag_dir> <dataset_dir> --map <autoware_map_dir> \
+autoware_dense_scans.py <rosbag_dir> <dataset_dir> \
   --vehicle-model j6_gen2 --sensor-model aip_x2_gen2 --vehicle-id <id>   # Autoware's environment
 ./autoware_mapping <dataset_dir> <output_dir> start=25 backend=cuda
 ```

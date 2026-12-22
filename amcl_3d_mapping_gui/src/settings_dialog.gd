@@ -1,109 +1,156 @@
-## Edits the settings: the paths of the tools and of Autoware, the vehicle's defaults.
+## Edits the settings: the two workspaces (each shown found or not), the vehicle's defaults, and,
+## folded, the rest.
 class_name SettingsDialog
 extends ConfirmationDialog
 
-const FIELDS := [
-	# key, label, kind (dir, file, text, number), hint
-	["repository", "amcl_3d repository", "dir", "its Python tools (extract_autoware_dataset.py)"],
-	["tools", "Mapping tools", "dir", "the directory of autoware_mapping and autoware_map_database"],
-	["tools_setup", "Tools setup.bash", "file", "sourced before the tools (optional)"],
-	["autoware_setup", "Autoware setup.bash", "file", "an Autoware workspace's install/setup.bash (datasets, dense scans)"],
-	["sensing_map", "Sensing map", "dir", "an Autoware map for the sensing replay (any; the sensing does not use it)"],
-	["vehicle_model", "Vehicle model", "text", "e.g. j6_gen2"],
-	["sensor_model", "Sensor model", "text", "e.g. aip_x2_gen2"],
-	["vehicle_id", "Vehicle id", "text", "the default vehicle of a drive (its calibration)"],
-	["backend", "Backend", "choice:cuda,cpu", "of the registration and the loops"],
-	["domain_id", "ROS domain id", "number", "of the sensing replay (kept off a running Autoware)"],
-	["preview_voxel", "Preview voxel [m]", "number", "the 3D view's point spacing"],
-]
-
 var _settings: Settings
-var _inputs := {}
+var _amcl_3d := LineEdit.new()
+var _autoware := LineEdit.new()
+var _amcl_3d_status := Label.new()
+var _autoware_status := Label.new()
+var _vehicle_model := LineEdit.new()
+var _sensor_model := LineEdit.new()
+var _backend := OptionButton.new()
+var _domain_id := SpinBox.new()
+var _preview_voxel := SpinBox.new()
 var _file_dialog := FileDialog.new()
-var _browsing := ""
+var _browsing: LineEdit
 
 
 func _init(settings: Settings) -> void:
 	_settings = settings
 	title = "Settings"
-	min_size = Vector2i(760, 0)
-	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 8)
-	for field in FIELDS:
-		var label := Label.new()
-		label.text = field[1]
-		label.tooltip_text = field[3]
-		label.mouse_filter = Control.MOUSE_FILTER_PASS
-		grid.add_child(label)
-		var kind: String = field[2]
-		var input: Control
-		if kind.begins_with("choice:"):
-			var options := OptionButton.new()
-			for choice in kind.trim_prefix("choice:").split(","):
-				options.add_item(choice)
-			input = options
-		else:
-			var edit := LineEdit.new()
-			edit.placeholder_text = field[3]
-			input = edit
-		input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		input.tooltip_text = field[3]
-		grid.add_child(input)
-		_inputs[field[0]] = input
-		if kind == "dir" or kind == "file":
-			var browse := Button.new()
-			browse.text = "…"
-			browse.pressed.connect(_browse.bind(field[0], kind))
-			grid.add_child(browse)
-		else:
-			grid.add_child(Control.new())
-	add_child(grid)
+	min_size = Vector2i(720, 0)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	add_child(box)
+
+	_section(box, "Workspaces")
+	_workspace(box, "amcl_3d", _amcl_3d, _amcl_3d_status,
+		"The colcon workspace where amcl_3d is built (it has install/amcl_3d_mapping).")
+	_workspace(box, "Autoware", _autoware, _autoware_status,
+		"An Autoware workspace, built (install/setup.bash): to add drives.")
+
+	_section(box, "Vehicle (defaults of a new drive)")
+	var grid := _grid(box)
+	_row(grid, "Vehicle model", _vehicle_model)
+	_row(grid, "Sensor model", _sensor_model)
+
+	var toggle := Button.new()
+	toggle.text = "▸ Advanced"
+	toggle.flat = true
+	toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	box.add_child(toggle)
+	var advanced := _grid(box)
+	advanced.visible = false
+	toggle.pressed.connect(func() -> void:
+		advanced.visible = not advanced.visible
+		toggle.text = ("▾ " if advanced.visible else "▸ ") + "Advanced"
+		reset_size())
+	_backend.add_item("cuda")
+	_backend.add_item("cpu")
+	_row(advanced, "Backend", _backend, "of the scan registration and the loops")
+	_domain_id.max_value = 232
+	_row(advanced, "ROS domain id", _domain_id, "of the sensing replay, apart from a running Autoware")
+	_preview_voxel.min_value = 0.1
+	_preview_voxel.max_value = 5.0
+	_preview_voxel.step = 0.1
+	_preview_voxel.suffix = "m"
+	_row(advanced, "View point spacing", _preview_voxel, "the 3D view's points: one per voxel of this size")
+
 	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
 	_file_dialog.use_native_dialog = false
-	_file_dialog.dir_selected.connect(_chosen)
-	_file_dialog.file_selected.connect(_chosen)
+	_file_dialog.dir_selected.connect(func(path: String) -> void:
+		_browsing.text = path
+		_update_status())
 	add_child(_file_dialog)
 	confirmed.connect(_save)
 	about_to_popup.connect(_load)
 
 
+func _section(box: VBoxContainer, text: String) -> void:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_color_override("font_color", Color(0.55, 0.6, 0.7))
+	box.add_child(label)
+
+
+func _grid(box: VBoxContainer) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 6)
+	box.add_child(grid)
+	return grid
+
+
+func _row(grid: GridContainer, text: String, input: Control, hint := "") -> void:
+	var label := Label.new()
+	label.text = text
+	label.custom_minimum_size = Vector2(150, 0)
+	grid.add_child(label)
+	input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	input.tooltip_text = hint
+	grid.add_child(input)
+
+
+## A workspace: its path, a button to choose it, and whether it was found.
+func _workspace(box: VBoxContainer, text: String, edit: LineEdit, status: Label, hint: String) -> void:
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = text
+	label.custom_minimum_size = Vector2(150, 0)
+	row.add_child(label)
+	edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	edit.placeholder_text = hint
+	edit.tooltip_text = hint
+	edit.text_changed.connect(func(_t: String) -> void: _update_status())
+	row.add_child(edit)
+	var choose := Button.new()
+	choose.text = "Choose…"
+	choose.pressed.connect(func() -> void:
+		_browsing = edit
+		if edit.text != "":
+			_file_dialog.current_dir = edit.text
+		_file_dialog.popup_centered_ratio(0.6))
+	row.add_child(choose)
+	box.add_child(row)
+	status.add_theme_font_size_override("font_size", 12)
+	var indent := MarginContainer.new()
+	indent.add_theme_constant_override("margin_left", 160)
+	indent.add_child(status)
+	box.add_child(indent)
+
+
+func _update_status() -> void:
+	_show_status(_amcl_3d_status, Settings.is_amcl_3d_workspace(_amcl_3d.text),
+		"found its mapping tools", "no mapping tools in it: build it (colcon build), or choose another")
+	_show_status(_autoware_status, Settings.is_autoware_workspace(_autoware.text),
+		"found", "not built here (no install/setup.bash): needed to add drives")
+
+
+static func _show_status(label: Label, ok: bool, good: String, bad: String) -> void:
+	label.text = ("✓ " + good) if ok else ("✗ " + bad)
+	label.add_theme_color_override("font_color", Color("#7bd88f") if ok else Color("#ff6b6b"))
+
+
 func _load() -> void:
-	for field in FIELDS:
-		var input: Control = _inputs[field[0]]
-		var value := str(_settings.get_value(field[0]))
-		if input is OptionButton:
-			var options := input as OptionButton
-			for i in options.item_count:
-				if options.get_item_text(i) == value:
-					options.select(i)
-		else:
-			(input as LineEdit).text = value
+	_amcl_3d.text = str(_settings.get_value("amcl_3d_workspace"))
+	_autoware.text = str(_settings.get_value("autoware_workspace"))
+	_vehicle_model.text = str(_settings.get_value("vehicle_model"))
+	_sensor_model.text = str(_settings.get_value("sensor_model"))
+	_backend.select(0 if _settings.get_value("backend") == "cuda" else 1)
+	_domain_id.value = int(_settings.get_value("domain_id"))
+	_preview_voxel.value = float(_settings.get_value("preview_voxel"))
+	_update_status()
 
 
 func _save() -> void:
-	for field in FIELDS:
-		var input: Control = _inputs[field[0]]
-		var kind: String = field[2]
-		if input is OptionButton:
-			var options := input as OptionButton
-			_settings.set_value(field[0], options.get_item_text(options.selected))
-		elif kind == "number":
-			_settings.set_value(field[0], (input as LineEdit).text.to_float())
-		else:
-			_settings.set_value(field[0], (input as LineEdit).text.strip_edges())
-
-
-func _browse(key: String, kind: String) -> void:
-	_browsing = key
-	_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR if kind == "dir" else FileDialog.FILE_MODE_OPEN_FILE
-	_file_dialog.filters = PackedStringArray() if kind == "dir" else PackedStringArray(["*.bash"])
-	var current := (_inputs[key] as LineEdit).text
-	if current != "":
-		_file_dialog.current_dir = current if kind == "dir" else current.get_base_dir()
-	_file_dialog.popup_centered_ratio(0.6)
-
-
-func _chosen(path: String) -> void:
-	(_inputs[_browsing] as LineEdit).text = path
+	_settings.set_value("amcl_3d_workspace", _amcl_3d.text.strip_edges())
+	_settings.set_value("autoware_workspace", _autoware.text.strip_edges())
+	_settings.set_value("vehicle_model", _vehicle_model.text.strip_edges())
+	_settings.set_value("sensor_model", _sensor_model.text.strip_edges())
+	_settings.set_value("backend", _backend.get_item_text(_backend.selected))
+	_settings.set_value("domain_id", int(_domain_id.value))
+	_settings.set_value("preview_voxel", _preview_voxel.value)

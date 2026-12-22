@@ -216,12 +216,7 @@ func _validate() -> String:
 	var bias := _bias.text.split(",")
 	if bias.size() != 3 or not Array(bias).all(func(v: String) -> bool: return v.strip_edges().is_valid_float()):
 		return "The GNSS offset is x,y,z."
-	var missing := _settings.missing("autoware")
-	if missing == "":
-		missing = _settings.missing("tools")
-	if missing == "" and _dense.button_pressed and not DirAccess.dir_exists_absolute(str(_settings.get_value("sensing_map"))):
-		missing = "Set the sensing map (an Autoware map) in Settings."
-	return missing
+	return _settings.missing("autoware")
 
 
 func _submit() -> void:
@@ -254,7 +249,6 @@ func _steps() -> Array:
 		var arguments := PackedStringArray([
 			_settings.python_tool("amcl_3d_mapping/tools/autoware_dense_scans.py"),
 			Settings.quote(_bag.text.strip_edges()), Settings.quote(dataset),
-			"--map", Settings.quote(_settings.get_value("sensing_map")),
 			"--vehicle-model", Settings.quote(_vehicle_model.text.strip_edges()),
 			"--sensor-model", Settings.quote(_sensor_model.text.strip_edges()),
 			"--vehicle-id", Settings.quote(_vehicle_id.text.strip_edges()),

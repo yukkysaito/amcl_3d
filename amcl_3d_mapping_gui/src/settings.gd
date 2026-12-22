@@ -1,34 +1,45 @@
-## The tool's settings (user://settings.cfg): where the tools and Autoware are, the defaults of the
-## drives, the last database.
+## The tool's settings (user://settings.cfg). Two places to know: the workspace where amcl_3d is
+## built (its mapping tools) and Autoware's workspace (for adding drives); both are found when
+## they lie next to this repository. The rest has defaults.
 class_name Settings
 extends RefCounted
 
 const PATH := "user://settings.cfg"
+const TOOLS := "install/amcl_3d_mapping/lib/amcl_3d_mapping"
 
 ## key: [section, default]
 const DEFAULTS := {
-	"repository": ["paths", ""],  # the amcl_3d repository (its Python tools)
-	"tools": ["paths", ""],  # the directory of autoware_mapping, autoware_map_database
-	"tools_setup": ["paths", ""],  # a setup.bash sourced before the tools (optional)
-	"autoware_setup": ["paths", ""],  # an Autoware workspace's install/setup.bash
-	"sensing_map": ["paths", ""],  # an Autoware map for the sensing replay
+	"amcl_3d_workspace": ["paths", ""],  # the colcon workspace where amcl_3d is built
+	"autoware_workspace": ["paths", ""],  # an Autoware workspace (built: install/setup.bash)
 	"last_database": ["paths", ""],
 	"last_bag_directory": ["paths", ""],
 	"vehicle_model": ["vehicle", "j6_gen2"],
 	"sensor_model": ["vehicle", "aip_x2_gen2"],
 	"vehicle_id": ["vehicle", ""],
-	"domain_id": ["run", 77],
 	"backend": ["run", "cuda"],
+	"domain_id": ["run", 77],
 	"preview_voxel": ["view", 0.5],
 }
 
+## The repository: this project's parent directory.
+var repository := ProjectSettings.globalize_path("res://").trim_suffix("/").get_base_dir()
 var _config := ConfigFile.new()
 
 
 func _init() -> void:
 	_config.load(PATH)
-	if get_value("repository") == "":
-		_detect()
+	if get_value("amcl_3d_workspace") == "":
+		for candidate in [repository.get_base_dir().get_base_dir(), repository.get_base_dir(), repository]:
+			if is_amcl_3d_workspace(candidate):
+				_config.set_value("paths", "amcl_3d_workspace", candidate)
+				break
+	if get_value("autoware_workspace") == "":
+		var workspace := repository.get_base_dir()
+		for parent in [workspace, workspace.get_base_dir()]:
+			for name in ["autoware", "pilot-auto", "pilot-auto.x2"]:
+				if is_autoware_workspace(parent.path_join(name)):
+					_config.set_value("paths", "autoware_workspace", parent.path_join(name))
+					break
 
 
 func get_value(key: String) -> Variant:
@@ -41,61 +52,40 @@ func set_value(key: String, value: Variant) -> void:
 	_config.save(PATH)
 
 
-## The paths found from where this project lies (<repository>/amcl_3d_mapping_gui) and the usual
-## colcon and Autoware layouts.
-func _detect() -> void:
-	var project := ProjectSettings.globalize_path("res://").trim_suffix("/")
-	var repository := project.get_base_dir()
-	if FileAccess.file_exists(repository + "/amcl_3d_core/tools/extract_autoware_dataset.py"):
-		_config.set_value("paths", "repository", repository)
-	var workspace := repository.get_base_dir()
-	for candidate in [
-		workspace + "/install/amcl_3d_mapping/lib/amcl_3d_mapping",
-		repository + "/install/amcl_3d_mapping/lib/amcl_3d_mapping",
-		repository + "/build/amcl_3d_mapping",
-	]:
-		if FileAccess.file_exists(candidate + "/autoware_map_database"):
-			_config.set_value("paths", "tools", candidate)
-			var setup: String = candidate.split("/install/")[0] + "/install/setup.bash"
-			if "/install/" in candidate and FileAccess.file_exists(setup):
-				_config.set_value("paths", "tools_setup", setup)
-			break
-	for candidate in [workspace + "/pilot-auto.x2", workspace + "/autoware"]:
-		if FileAccess.file_exists(candidate + "/install/setup.bash"):
-			_config.set_value("paths", "autoware_setup", candidate + "/install/setup.bash")
-			break
+static func is_amcl_3d_workspace(path: String) -> bool:
+	return FileAccess.file_exists(path.path_join(TOOLS).path_join("autoware_map_database"))
 
 
-## What is missing to run `what` ("tools", "autoware"): a message, or "".
+static func is_autoware_workspace(path: String) -> bool:
+	return FileAccess.file_exists(path.path_join("install/setup.bash"))
+
+
+## What is missing to run `what` ("tools": the mapping tools, "autoware": adding drives): a
+## message, or "".
 func missing(what: String) -> String:
-	if what == "tools" and not FileAccess.file_exists(str(get_value("tools")) + "/autoware_map_database"):
-		return tr("Set the directory of the mapping tools (autoware_map_database) in Settings.")
-	if what == "autoware":
-		if not FileAccess.file_exists(str(get_value("autoware_setup"))):
-			return tr("Set Autoware's install/setup.bash in Settings.")
-		if not FileAccess.file_exists(str(get_value("repository")) + "/amcl_3d_core/tools/extract_autoware_dataset.py"):
-			return tr("Set the amcl_3d repository in Settings.")
+	if not is_amcl_3d_workspace(str(get_value("amcl_3d_workspace"))):
+		return "Settings: choose the workspace where amcl_3d is built (colcon build)."
+	if what == "autoware" and not is_autoware_workspace(str(get_value("autoware_workspace"))):
+		return "Settings: choose Autoware's workspace (to add drives)."
 	return ""
 
 
-## A bash command line: the setups sourced, then `command`.
+## A bash command line: the workspaces' setups sourced (Autoware's first), then `command`.
 func shell(command: String, with_autoware := false) -> String:
 	var lines := PackedStringArray()
 	if with_autoware:
-		lines.append("source %s" % quote(get_value("autoware_setup")))
-	var tools_setup: String = get_value("tools_setup")
-	if tools_setup != "":
-		lines.append("source %s" % quote(tools_setup))
+		lines.append("source %s" % quote(str(get_value("autoware_workspace")).path_join("install/setup.bash")))
+	lines.append("source %s" % quote(str(get_value("amcl_3d_workspace")).path_join("install/setup.bash")))
 	lines.append(command)
 	return " && ".join(lines)
 
 
 func tool(name: String) -> String:
-	return quote(str(get_value("tools")) + "/" + name)
+	return quote(str(get_value("amcl_3d_workspace")).path_join(TOOLS).path_join(name))
 
 
 func python_tool(relative: String) -> String:
-	return "python3 " + quote(str(get_value("repository")) + "/" + relative)
+	return "python3 " + quote(repository.path_join(relative))
 
 
 static func quote(value: Variant) -> String:

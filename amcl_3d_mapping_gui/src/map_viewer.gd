@@ -1,13 +1,15 @@
 ## The 3D view of a map database: the map's points (its preview), the reference map's, what the
-## drives saw through, each drive's path, the loops, the frozen and the reference tiles. Orbit
-## with the left button, pan with the right or middle one (or shift), zoom with the wheel;
-## click a path to select its drive, double-click to centre there.
+## drives saw through, each drive's path, the loops, the frozen and the reference tiles.
+## As a map: drag to move it (the point under the cursor follows it), right-drag (or ctrl-drag) to
+## turn it and tilt it, wheel to zoom at the cursor; click a path to select its drive,
+## double-click to centre there. It starts from above, north up (top_view()).
 class_name MapViewer
 extends SubViewportContainer
 
 signal session_picked(index: int)  ## -1: none
 
 const POINTS_PER_MESH := 1_000_000
+const HELP := "drag: move · right-drag or ctrl-drag: turn and tilt · wheel: zoom · click a path: select · double-click: centre"
 const PALETTE := [
 	Color("#4cc9f0"), Color("#f72585"), Color("#b5e48c"), Color("#ffb703"), Color("#9d4edd"),
 	Color("#06d6a0"), Color("#ff6b6b"), Color("#48bfe3"), Color("#f4a261"), Color("#e9c46a"),
@@ -37,11 +39,12 @@ var _removed_material := ShaderMaterial.new()
 var _line_material := StandardMaterial3D.new()  ## paths and loops: over the points
 var _tile_material := StandardMaterial3D.new()  ## tile outlines: on the ground, faint
 
-# the orbit
-var _target := Vector3.ZERO  ## map frame
-var _distance := 300.0
-var _yaw := -PI / 2.0
-var _pitch := 0.9
+# the camera: looking at _target (map frame) from the direction (yaw, pitch); _height is the
+# height of the view there [m] (the zoom)
+var _target := Vector3.ZERO
+var _height := 300.0
+var _yaw := -PI / 2.0  ## with pitch PI / 2: north up
+var _pitch := PI / 2.0  ## from the horizontal; PI / 2: from above
 var _dragging := -1
 var _drag_moved := 0.0
 
@@ -151,7 +154,7 @@ func _frame_points(points: PackedVector3Array) -> void:
 	for p in points:
 		box = box.expand(p)
 	_target = box.get_center()
-	_distance = clampf(box.size.length() * 0.9, 30.0, 50000.0)
+	_height = clampf(maxf(box.size.x, box.size.y) * 1.15, 30.0, 50000.0)
 	_update_camera()
 
 
@@ -325,26 +328,45 @@ func _apply_layers() -> void:
 		_nodes[name].visible = layers[name]
 
 
+## From above, north up.
+func top_view() -> void:
+	_yaw = -PI / 2.0
+	_pitch = PI / 2.0
+	_update_camera()
+
+
 func _update_camera() -> void:
-	_pitch = clampf(_pitch, 0.05, PI / 2.0 - 0.01)
-	var offset := Vector3(cos(_pitch) * cos(_yaw), cos(_pitch) * sin(_yaw), sin(_pitch)) * _distance
-	var eye := _frame.basis * (_target + offset)
-	var target := _frame.basis * _target
-	_camera.position = eye
-	_camera.look_at(target, Vector3.UP)
-	_camera.far = maxf(10000.0, _distance * 20.0)
-	_camera.near = clampf(_distance * 0.001, 0.05, 5.0)
+	_pitch = clampf(_pitch, 0.1, PI / 2.0)
+	var toward := Vector3(cos(_pitch) * cos(_yaw), cos(_pitch) * sin(_yaw), sin(_pitch))  # to the eye
+	var up := Vector3(-sin(_pitch) * cos(_yaw), -sin(_pitch) * sin(_yaw), cos(_pitch))  # the view's
+	var distance := _height / (2.0 * tan(deg_to_rad(_camera.fov) / 2.0))
+	_camera.position = _frame.basis * (_target + toward * distance)
+	_camera.look_at(_frame.basis * _target, _frame.basis * up)
+	_camera.far = maxf(10000.0, distance * 20.0)
+	_camera.near = clampf(distance * 0.001, 0.05, 5.0)
+
+
+## Where the ray through a point of the view meets the horizontal plane through the target (map
+## frame), or null (above the horizon).
+func _ground_at(position_: Vector2) -> Variant:
+	var at := position_ * Vector2(_viewport.size) / size
+	var to_map := _frame.basis.inverse()
+	var origin := to_map * _camera.project_ray_origin(at)
+	var direction := to_map * _camera.project_ray_normal(at)
+	if direction.z > -1e-3:
+		return null
+	var t := (_target.z - origin.z) / direction.z
+	if t > 50.0 * _height:  # near the horizon
+		return null
+	return origin + direction * t
 
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var button := event as InputEventMouseButton
-		if button.button_index == MOUSE_BUTTON_WHEEL_UP and button.pressed:
-			_distance = maxf(2.0, _distance * 0.85)
-			_update_camera()
-		elif button.button_index == MOUSE_BUTTON_WHEEL_DOWN and button.pressed:
-			_distance = minf(100000.0, _distance / 0.85)
-			_update_camera()
+		if button.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			if button.pressed:
+				_zoom_at(button.position, 0.85 if button.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 0.85)
 		elif button.pressed:
 			_dragging = button.button_index
 			_drag_moved = 0.0
@@ -358,19 +380,27 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and _dragging >= 0:
 		var motion := event as InputEventMouseMotion
 		_drag_moved += motion.relative.length()
-		var pan := _dragging != MOUSE_BUTTON_LEFT or motion.shift_pressed
-		if pan:
-			var scale := _distance * 0.0015
-			var right := Vector3(-sin(_yaw), cos(_yaw), 0.0)
-			var forward := Vector3(cos(_yaw), sin(_yaw), 0.0)
-			_target += right * motion.relative.x * scale - forward * motion.relative.y * scale
+		if _dragging == MOUSE_BUTTON_LEFT and not motion.ctrl_pressed:
+			var before: Variant = _ground_at(motion.position - motion.relative)
+			var after: Variant = _ground_at(motion.position)
+			if before != null and after != null:
+				_target += (before as Vector3) - (after as Vector3)
 		else:
-			_yaw -= motion.relative.x * 0.008
-			_pitch += motion.relative.y * 0.006
+			_yaw -= motion.relative.x * 0.006
+			_pitch += motion.relative.y * 0.005
 		_update_camera()
 		accept_event()
 
 
+## Zooms by `factor` keeping the point under the cursor there.
+func _zoom_at(position_: Vector2, factor: float) -> void:
+	var before: Variant = _ground_at(position_)
+	_height = clampf(_height * factor, 5.0, 100000.0)
+	_update_camera()
+	var after: Variant = _ground_at(position_)
+	if before != null and after != null:
+		_target += (before as Vector3) - (after as Vector3)
+		_update_camera()
 ## The keyframe nearest to the screen position (within 12 px), as (session, index), or (-1, -1).
 func _keyframe_at(position_: Vector2) -> Vector2i:
 	var best := Vector2i(-1, -1)
@@ -400,5 +430,5 @@ func _centre_at(position_: Vector2) -> void:
 	var hit := _keyframe_at(position_)
 	if hit.x >= 0:
 		_target = _model.sessions[hit.x].keyframes[hit.y]
-		_distance = minf(_distance, 150.0)
+		_height = minf(_height, 200.0)
 		_update_camera()

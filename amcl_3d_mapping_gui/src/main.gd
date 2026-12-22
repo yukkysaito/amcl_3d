@@ -21,6 +21,8 @@ var _progress := ProgressBar.new()
 var _stage := Label.new()
 var _cancel := Button.new()
 var _status := Label.new()
+var _setup := PanelContainer.new()
+var _setup_label := Label.new()
 var _settings_dialog: SettingsDialog
 var _add_dialog: AddDriveDialog
 var _open_dialog := FileDialog.new()
@@ -38,6 +40,7 @@ func _ready() -> void:
 	runner.line_added.connect(_job_line)
 	_build()
 	_settings_dialog = SettingsDialog.new(settings)
+	_settings_dialog.confirmed.connect(_refresh_ui)
 	add_child(_settings_dialog)
 	_add_dialog = AddDriveDialog.new(settings)
 	_add_dialog.requested.connect(_add_drive)
@@ -58,9 +61,6 @@ func _ready() -> void:
 		open_database(last)
 	else:
 		_refresh_ui()
-	var problem := settings.missing("tools")
-	if problem != "":
-		_status_text(problem, true)
 
 
 func _process(_delta: float) -> void:
@@ -100,6 +100,8 @@ func _refresh_ui() -> void:
 	var anchored := has and (model.frozen_num() > 0 or model.reference != "")
 	var unfrozen := has and model.sessions.size() > model.frozen_num()
 	var tools_ok := settings.missing("tools") == ""
+	_setup_label.text = settings.missing("autoware")
+	_setup.visible = _setup_label.text != ""
 	_buttons["add"].disabled = not has
 	_buttons["optimize"].disabled = not (has and unfrozen and tools_ok)
 	_buttons["map"].disabled = not (has and not model.is_empty() and tools_ok)
@@ -320,6 +322,7 @@ func _build() -> void:
 	root.add_theme_constant_override("separation", 0)
 	add_child(root)
 	root.add_child(_top_bar())
+	root.add_child(_setup_bar())
 	var split := HSplitContainer.new()
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.split_offset = 0
@@ -332,6 +335,20 @@ func _build() -> void:
 	right.add_child(_view_panel())
 	right.add_child(_job_panel())
 	root.add_child(_status_bar())
+
+
+## What the settings miss, with a button to them; hidden when nothing is missing.
+func _setup_bar() -> Control:
+	_setup.add_theme_stylebox_override("panel", _box(Color("#5c3d0a"), 0, Vector4(14, 6, 14, 6)))
+	var row := HBoxContainer.new()
+	_setup.add_child(row)
+	_setup_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(_setup_label)
+	var open := Button.new()
+	open.text = "Open Settings"
+	open.pressed.connect(_action.bind("settings"))
+	row.add_child(open)
+	return _setup
 
 
 func _top_bar() -> Control:
@@ -457,13 +474,18 @@ func _view_panel() -> Control:
 	slider.value_changed.connect(func(v: float) -> void: _viewer.point_size = v)
 	size_row.add_child(slider)
 	box.add_child(size_row)
-	var fit := Button.new()
-	fit.text = "Fit all"
-	fit.pressed.connect(_viewer.frame_everything)
-	box.add_child(fit)
+	var view_row := HBoxContainer.new()
+	for b in [["Top view", "From above, north up", _viewer.top_view], ["Fit all", "Everything in view", _viewer.frame_everything]]:
+		var button := Button.new()
+		button.text = b[0]
+		button.tooltip_text = b[1]
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(b[2])
+		view_row.add_child(button)
+	box.add_child(view_row)
 	holder.add_child(overlay)
 	var help := Label.new()
-	help.text = "drag: orbit · right/shift-drag: pan · wheel: zoom · click a path: select · double-click: centre"
+	help.text = MapViewer.HELP
 	help.add_theme_color_override("font_color", Color(0.6, 0.64, 0.72, 0.8))
 	help.add_theme_font_size_override("font_size", 12)
 	help.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)

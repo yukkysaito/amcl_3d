@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Rebuilds Autoware's concatenated LiDAR clouds of a rosbag as the dense scans of its dataset.
 
-  autoware_dense_scans.py <rosbag_dir> <dataset_dir> --map <autoware_map_dir>
+  autoware_dense_scans.py <rosbag_dir> <dataset_dir>
       --vehicle-model <model> --sensor-model <model> --vehicle-id <id>
       [--start S] [--duration S] [--voxel 0.1] [--domain-id 77] [--keep-recording]
 
 Needs the environment of an Autoware workspace (source its install/setup.bash) and the dataset of
 the bag (extract_autoware_dataset.py: its scans/ give the stamps). Autoware's sensing (the logging
-simulator, sensing only) decodes and concatenates the bag's LiDAR packets while the bag plays in
-real time; /sensing/lidar/concatenated/pointcloud is recorded with the localization scans, then
-written into <dataset_dir>/scans_dense/<stamp_ns>.bin: float32 x, y, z in base_link, one point per
-voxel (the first one, as Autoware's pickup-based voxel grid filter), each named by the stamp of the
-localization scan within 20 ms of it (clouds without one are skipped).
+simulator, sensing only, no map) decodes and concatenates the bag's LiDAR packets while the bag
+plays in real time; /sensing/lidar/concatenated/pointcloud is recorded with the localization
+scans, then written into <dataset_dir>/scans_dense/<stamp_ns>.bin: float32 x, y, z in base_link,
+one point per voxel (the first one, as Autoware's pickup-based voxel grid filter), each named by
+the stamp of the localization scan within 20 ms of it (clouds without one are skipped).
 
 The packets, the IMU and the vehicle status are played: the topics of the bag that end in
 _packets under /sensing/lidar, the IMU topics under /sensing/imu and /vehicle/status/*_status.
@@ -121,10 +121,10 @@ def record(args, recording, logs):
         progress(0.0, 'starting Autoware sensing')
         launch = start('launch', [
             'ros2', 'launch', 'autoware_launch', 'logging_simulator.launch.xml',
-            f'map_path:={args.map}', f'vehicle_model:={args.vehicle_model}',
+            f'vehicle_model:={args.vehicle_model}',
             f'sensor_model:={args.sensor_model}', f'vehicle_id:={args.vehicle_id}',
             'sensing:=true', 'localization:=false', 'perception:=false', 'planning:=false',
-            'control:=false', 'map:=true', 'system:=false', 'rviz:=false',
+            'control:=false', 'map:=false', 'system:=false', 'rviz:=false',
             'launch_vehicle_interface:=true'])
         wait_for_topic(CONCATENATED, env, 180)
         time.sleep(5.0)  # the drivers' and the concatenation's subscriptions
@@ -201,7 +201,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('rosbag')
     parser.add_argument('dataset')
-    parser.add_argument('--map', required=True, help="an Autoware map (the simulator's)")
     parser.add_argument('--vehicle-model', required=True)
     parser.add_argument('--sensor-model', required=True)
     parser.add_argument('--vehicle-id', required=True, help="the bag's vehicle (its calibration)")
