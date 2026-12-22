@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -872,8 +874,85 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
   std::ifstream sessions((moved / "database" / "sessions.csv").string());
   std::string row;
   std::getline(sessions, row);
-  EXPECT_EQ(row, "first,../first,ellipsoidal");
+  EXPECT_EQ(row, "first,../first,ellipsoidal,0");
   std::filesystem::remove_all(moved);
+}
+
+// A frozen map does not change: the next drive is joined to it by its loop, its GNSS offset (here
+// 1 m up and 0.4 m aside) estimated against it, and only what lies outside its tiles is written.
+TEST(MapDatabase, ExtendsAFrozenMap)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_frozen";
+  std::filesystem::remove_all(root);
+  // the boxes and a strip of ground beyond the first drive's reach (50 m)
+  auto scene = boxes();
+  for (double x = 56.0; x <= 70.0; x += 0.25) {
+    for (double y = -10.0; y <= 10.0; y += 0.25) {
+      scene.emplace_back(x, y, 0.0);
+    }
+  }
+  Pose second;
+  second.position = Eigen::Vector3d(25.0, 0.0, 0.0);
+  // two keyframes a second and a metre apart, the GNSS at the first (at the submap's origin: the
+  // submap's attitude has nothing else to hold it)
+  auto writeSession = [&](const std::string & name, const Pose & truth) {
+    const std::string directory = (root / name).string();
+    mapping::SubmapWriter writer({}, directory, Eigen::Vector3d::Zero());
+    Pose next = truth;
+    next.position.x() += 1.0;
+    writer.add(0, truth, scanAt(scene, truth));
+    writer.add(1000000000, next, scanAt(scene, next));
+    writer.finish();
+    return directory;
+  };
+  auto gnssAt = [](const Eigen::Vector3d & position) {
+    mapping::GnssMeasurement m;
+    m.stamp = 1;  // just after the first keyframe (a GNSS is placed from the keyframe before it)
+    m.position = position;
+    m.covariance = Eigen::Matrix3d::Identity() * 0.25;
+    return std::vector<mapping::GnssMeasurement>{m};
+  };
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  auto tiles = [&] {  // the tile files' contents
+    std::map<std::string, std::string> contents;
+    for (const auto & entry :
+         std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
+      std::ifstream file(entry.path(), std::ios::binary);
+      contents[entry.path().filename().string()] =
+        std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    return contents;
+  };
+  std::map<std::string, std::string> frozen;
+  {
+    mapping::MapDatabase database(directory, params);
+    database.add({"first", writeSession("first", Pose()), gnssAt(Eigen::Vector3d::Zero()), {}});
+    database.freeze();
+    EXPECT_EQ(database.frozenNum(), 1u);
+    frozen = tiles();
+  }
+  const Eigen::Vector3d offset(0.4, 0.0, 1.0);
+  mapping::MapDatabase database(directory, params);  // reopened: still frozen
+  EXPECT_EQ(database.frozenNum(), 1u);
+  const auto added =
+    database.add({"second", writeSession("second", second), gnssAt(second.position + offset), {}});
+  EXPECT_EQ(added.cross_loops, 1u);
+  ASSERT_EQ(database.poses().size(), 2u);
+  EXPECT_LT((database.poses()[0].position).norm(), 1e-9);  // held
+  EXPECT_LT((database.poses()[1].position - second.position).norm(), 0.05);
+  EXPECT_LT((database.gnssBias() - offset).norm(), 0.05);
+  database.writeMap();
+  const auto written = tiles();
+  for (const auto & [name, content] : frozen) {
+    ASSERT_EQ(written.count(name), 1u) << name;
+    EXPECT_EQ(written.at(name), content) << name;
+  }
+  EXPECT_GT(written.size(), frozen.size());  // the strip's tiles beyond the frozen ones
+  database.optimizeAll();
+  EXPECT_LT((database.poses()[0].position).norm(), 1e-9);
+  std::filesystem::remove_all(root);
 }
 
 // A box of the first drive that the second sees through is left out of the map; a box that only

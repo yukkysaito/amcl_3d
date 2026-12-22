@@ -23,9 +23,10 @@ namespace mapping
 /// Layout of a map database directory:
 ///   map_origin.csv               the map frame's origin (the first session's)
 ///   sessions.csv                 name, submap directory relative to the database, the GNSS
-///                                heights' reference (a row per session, in the order added): the
-///                                database and the submap directories move together (an absolute
-///                                path is read as such; without a reference: ellipsoidal)
+///                                heights' reference, 1 if frozen (a row per session, in the order
+///                                added): the database and the submap directories move together
+///                                (an absolute path is read as such; without a reference:
+///                                ellipsoidal; without the last column: not frozen)
 ///   sessions/<name>/gnss.csv     stamp [ns], x, y, z, covariance (9 values); map frame
 ///   sessions/<name>/gravity.csv  per keyframe with IMU samples: submap (index in the session),
 ///                                the keyframe's attitude in the submap (qx, qy, qz, qw), the up
@@ -44,9 +45,16 @@ namespace mapping
 ///   keyframes.csv                session, stamp [ns], submap id, x, y, z, qx, qy, qz, qw: the
 ///                                keyframes moved with their submaps
 ///   map/                         the tile map (writeTileMap) and map/poses.csv, the poses of the
-///                                submaps it was written at
+///                                submaps it was written at; map/frozen_tiles.csv, the tiles of
+///                                the frozen sessions (x, y: TileIndex), never rewritten
 /// The submap directories (autoware_mapping's) stay where they are: the database needs them to be
 /// optimized or extended.
+///
+/// A finalized map is frozen (freeze()): its sessions' submaps are held where they are and its
+/// tiles never rewritten; the drives added after it are joined to it by their loops to its
+/// submaps, and the GNSS offset is estimated against it (the frozen sessions' GNSS left out), so
+/// that where they leave it they go on at its heights. A new drive's points in its tiles are kept
+/// in the database but not written.
 ///
 /// The map is the points of all the sessions, less what a session's scans saw through
 /// (MapChangeDetector, as for moving objects: hit by few of the scans that saw it): a point of a
@@ -70,6 +78,9 @@ public:
     /// A submap moved this much since the map was written has its tiles rewritten.
     double moved_translation = 0.02;  // [m]
     double moved_rotation = 2e-4;     // [rad]
+    /// [m] With frozen sessions: the GNSS offset's prior deviation per axis around its last
+    /// estimate, estimated against the frozen map through the loops to it.
+    Eigen::Vector3d frozen_bias_sigma = Eigen::Vector3d::Constant(10.0);
     /// What a session's scans see through, region by region (detectByRegion).
     MapChangeDetector::Params changes;
     double region = 500.0;  // [m]
@@ -130,10 +141,15 @@ public:
   /// Optimizes all the submaps, the GNSS offset and the accelerometer's alignment with the loops
   /// found so far (e.g. after many sessions were added) and saves the result.
   SubmapOptimizationResult optimizeAll();
-  /// Rewrites the tiles of the submaps added or moved since the last write (all at the first).
+  /// Rewrites the tiles of the submaps added or moved since the last write (all at the first),
+  /// but the frozen tiles.
   MapStatistics writeMap();
+  /// Writes the map, then freezes all the sessions and their tiles (see above). Returns the write.
+  MapStatistics freeze();
 
   size_t sessionNum() const { return names_.size(); }
+  size_t frozenNum() const;
+  const Eigen::Vector3d & gnssBias() const { return gnss_bias_; }
   const std::vector<Pose> & poses() const { return poses_; }
   const Eigen::Vector3d & origin() const { return origin_; }
 
@@ -146,8 +162,15 @@ private:
   /// per submap of the session, their centres in its frame.
   std::vector<std::vector<Eigen::Vector3f>> findRemovals(
     const SessionInput & input, AddStatistics & statistics) const;
-  /// The optimization parameters with the shared variables held at their last estimate.
+  /// The optimization parameters with the shared variables held at their last estimate (but the
+  /// GNSS offset with frozen sessions, estimated against them).
   SubmapOptimizationParams heldParams() const;
+  /// The sessions as optimized: a frozen session's GNSS left out (its submaps are held, its GNSS
+  /// would only pull the offset).
+  std::vector<Session> optimizedSessions() const;
+  /// Whether submap `i` (over the sessions) is of a frozen session.
+  std::vector<bool> frozenSubmaps() const;
+  void writeSessions() const;
   void save() const;
 
   std::string directory_;
@@ -155,7 +178,9 @@ private:
   Eigen::Vector3d origin_ = Eigen::Vector3d::Zero();
   std::vector<std::string> names_;
   std::vector<std::string> submap_directories_;
-  std::string gnss_height_;  // of the sessions (empty: none yet)
+  std::string gnss_height_;   // of the sessions (empty: none yet)
+  std::vector<bool> frozen_;  // per session
+  std::set<TileIndex> frozen_tiles_;
   std::vector<Session> sessions_;
   std::vector<Loop> loops_;
   std::vector<Pose> poses_;
