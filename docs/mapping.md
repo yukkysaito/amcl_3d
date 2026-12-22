@@ -436,12 +436,21 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   point of a session is left out where that session or a later one saw through: what moved
   through a drive, and what went away since the earlier drives (a parked vehicle, a removed
   sign); what a later drive saw there again is kept.
+- **A finalized map** (`freeze`): the map is written, then its sessions are frozen. Their submaps
+  are held where they are, and their tiles (`map/frozen_tiles.csv`) are never rewritten. The
+  drives added after it are joined to it by their loops to its submaps (whose points must be
+  kept). The GNSS offset is estimated against it, all three axes, around its last estimate
+  (`frozen_bias_sigma`, 10 m), with the frozen sessions' GNSS left out, so that a drive whose
+  GNSS is off the map (a drive's GNSS heights are often a metre off another's) goes on at the
+  map's heights where it leaves it. A new drive's points within the frozen tiles are kept in the
+  database (for updating the finalized map later) but not written.
 
 ```bash
 # each drive: its submaps (autoware_mapping), then
 ./autoware_map_database <database_dir> add <output_dir>/submaps name=2026-08-25 dataset=<dataset_dir> \
   scans=dense bias_mean=0,0,36.3 backend=cuda
 ./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
+./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
 ```
 
 Layout of the database: see `MapDatabase`; the submap directories stay where they are, recorded

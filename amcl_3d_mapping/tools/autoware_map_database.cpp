@@ -4,10 +4,13 @@
 //
 //   autoware_map_database <database_dir> add <submap_dir> [key=value ...]
 //   autoware_map_database <database_dir> map
+//   autoware_map_database <database_dir> freeze
 //   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
 //
 // add optimizes the session and the submaps within local_radius of it, the others held;
-// optimize frees all the submaps, the GNSS offset and the accelerometer's alignment.
+// optimize frees all the submaps, the GNSS offset and the accelerometer's alignment. freeze writes
+// the map, then finalizes it: its submaps and tiles never change again, and the drives added
+// after it are joined to it, the GNSS offset estimated against it (mapping::MapDatabase).
 //
 //   name=                the session's name (default: the submap directory's parent's name)
 //   dataset=             the drive's dataset (extract_autoware_dataset.py): its GNSS, IMU and
@@ -187,6 +190,7 @@ int main(int argc, char ** argv)
   if (argc < 3) {
     std::cerr << "usage: autoware_map_database <database_dir> add <submap_dir> [key=value ...]\n"
                  "       autoware_map_database <database_dir> map\n"
+                 "       autoware_map_database <database_dir> freeze\n"
                  "       autoware_map_database <database_dir> optimize [key=value ...]\n";
     return 1;
   }
@@ -199,6 +203,17 @@ int main(int argc, char ** argv)
       }
       mapping::MapDatabase database(database_directory, databaseParams(Config{}));
       printMap(database);
+      return 0;
+    }
+    if (command == "freeze") {
+      if (argc > 3) {
+        throw std::invalid_argument("freeze takes no option");
+      }
+      mapping::MapDatabase database(database_directory, databaseParams(Config{}));
+      const auto map = database.freeze();
+      std::printf(
+        "map: %zu submaps new or moved, %zu tiles rewritten; %zu sessions frozen\n",
+        map.moved_submaps, map.tiles.tile_num, database.frozenNum());
       return 0;
     }
     if (command == "optimize") {
@@ -218,7 +233,7 @@ int main(int argc, char ** argv)
       return 0;
     }
     if (command != "add" || argc < 4) {
-      throw std::invalid_argument("expected add <submap_dir>, optimize or map");
+      throw std::invalid_argument("expected add <submap_dir>, optimize, map or freeze");
     }
     const std::string submap_directory = argv[3];
     const Config config = parseConfig(argc, argv, 4, command);

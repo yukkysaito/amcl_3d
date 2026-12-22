@@ -138,6 +138,7 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error(directory_ + "/sessions.csv: GNSS heights of different references");
     }
     gnss_height_ = height;
+    frozen_.push_back(row.size() > 3 && row[3] == "1");
     // relative to the database (absolute in a database written before)
     submap_directories_.push_back((fs::absolute(directory_) / row[1]).lexically_normal().string());
     Session session = load(submap_directories_.back(), nullptr);
@@ -235,6 +236,11 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error(directory_ + "/loops.csv: no such submap");
     }
   }
+  if (fs::exists(directory_ + "/map/frozen_tiles.csv")) {
+    for (const auto & row : readRows(directory_ + "/map/frozen_tiles.csv")) {
+      frozen_tiles_.insert({std::stoll(row.at(0)), std::stoll(row.at(1))});
+    }
+  }
   const auto state = readRows(directory_ + "/state.csv");
   if (state.empty() || state[0].size() < 7) {
     throw std::runtime_error("invalid " + directory_ + "/state.csv");
@@ -245,11 +251,36 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
     readPose({"0", "0", "0", state[0][3], state[0][4], state[0][5], state[0][6]}, 0).orientation;
 }
 
+size_t MapDatabase::frozenNum() const
+{
+  return static_cast<size_t>(std::count(frozen_.begin(), frozen_.end(), true));
+}
+
+std::vector<Session> MapDatabase::optimizedSessions() const
+{
+  std::vector<Session> sessions = sessions_;
+  for (size_t s = 0; s < sessions.size(); ++s) {
+    if (frozen_[s]) {
+      sessions[s].gnss.clear();
+    }
+  }
+  return sessions;
+}
+
+std::vector<bool> MapDatabase::frozenSubmaps() const
+{
+  std::vector<bool> frozen;
+  for (size_t s = 0; s < sessions_.size(); ++s) {
+    frozen.insert(frozen.end(), sessions_[s].submaps.size(), frozen_[s]);
+  }
+  return frozen;
+}
+
 SubmapOptimizationParams MapDatabase::heldParams() const
 {
   SubmapOptimizationParams params = params_.optimization;
   params.gnss_bias_mean = gnss_bias_;
-  params.gnss_bias_sigma.setZero();
+  params.gnss_bias_sigma = frozenNum() > 0 ? params_.frozen_bias_sigma : Eigen::Vector3d::Zero();
   params.gravity_alignment_mean = gravity_alignment_;
   params.gravity_alignment_sigma.setZero();
   return params;
@@ -326,23 +357,28 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   sessions_.push_back(std::move(session));
   names_.push_back(input.name);
   submap_directories_.push_back(directory);
+  frozen_.push_back(false);
   std::vector<std::vector<Eigen::Vector3f>> removed;
   try {
-    // the session alone (the others held), then the submaps within local_radius of it
-    const bool local = first > 0 && params_.local_radius > 0.0;
+    // the session alone (the others held), then the submaps within local_radius of it; never the
+    // frozen ones
+    const bool local = (first > 0 && params_.local_radius > 0.0) || frozenNum() > 0;
     const SubmapOptimizationParams optimization = local ? heldParams() : params_.optimization;
+    const std::vector<Session> sessions = optimizedSessions();
+    const std::vector<bool> frozen = frozenSubmaps();
     std::vector<bool> fixed(poses.size(), false);
     std::fill(fixed.begin(), fixed.begin() + static_cast<std::ptrdiff_t>(first), true);
     auto start = std::chrono::steady_clock::now();
-    auto result = optimizeSessions(sessions_, loops_, optimization, &poses, &fixed);
+    auto result = optimizeSessions(sessions, loops_, optimization, &poses, &fixed);
     if (local) {
       for (size_t i = 0; i < first; ++i) {
-        fixed[i] = std::none_of(
+        const bool near = std::any_of(
           result.poses.begin() + static_cast<std::ptrdiff_t>(first), result.poses.end(),
           [&](const Pose & pose) {
             return (pose.position - result.poses[i].position).head<2>().norm() <=
                    params_.local_radius;
           });
+        fixed[i] = frozen[i] || (params_.local_radius > 0.0 && !near);
       }
     } else {
       std::fill(fixed.begin(), fixed.end(), false);
@@ -371,7 +407,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
         std::vector<Loop> loops = loops_;
         loops.insert(loops.end(), found.begin(), found.end());
         start = std::chrono::steady_clock::now();
-        result = optimizeSessions(sessions_, loops, optimization, &result.poses, &fixed);
+        result = optimizeSessions(sessions, loops, optimization, &result.poses, &fixed);
         statistics.optimization_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
       }
@@ -384,8 +420,10 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     }
     statistics.optimization = result;
     statistics.free_num = static_cast<size_t>(std::count(fixed.begin(), fixed.end(), false));
+    if (!local || frozenNum() > 0) {
+      gnss_bias_ = result.gnss_bias;  // estimated against the frozen map
+    }
     if (!local) {
-      gnss_bias_ = result.gnss_bias;
       gravity_alignment_ = result.gravity_alignment;
     }
     if (input.scans) {
@@ -393,6 +431,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     }
   } catch (...) {
     sessions_.resize(names_.size() - 1);
+    frozen_.pop_back();
     names_.pop_back();
     submap_directories_.pop_back();
     loops_.resize(loop_num);
@@ -554,9 +593,28 @@ void MapDatabase::forEachRemoval(
   }
 }
 
+void MapDatabase::writeSessions() const
+{
+  auto sessions = rowStream();
+  for (size_t s = 0; s < names_.size(); ++s) {
+    sessions << names_[s] << ','
+             << fs::path(submap_directories_[s])
+                  .lexically_relative(fs::absolute(directory_).lexically_normal())
+                  .string()
+             << ',' << gnss_height_ << ',' << (frozen_[s] ? 1 : 0) << '\n';
+  }
+  writeFile(directory_ + "/sessions.csv", sessions.str());
+}
+
 SubmapOptimizationResult MapDatabase::optimizeAll()
 {
-  const auto result = optimizeSessions(sessions_, loops_, params_.optimization, &poses_);
+  SubmapOptimizationParams params = params_.optimization;
+  std::vector<bool> fixed = frozenSubmaps();
+  if (frozenNum() > 0) {
+    params.gnss_bias_mean = gnss_bias_;
+    params.gnss_bias_sigma = params_.frozen_bias_sigma;
+  }
+  const auto result = optimizeSessions(optimizedSessions(), loops_, params, &poses_, &fixed);
   poses_ = result.poses;
   gnss_bias_ = result.gnss_bias;
   gravity_alignment_ = result.gravity_alignment;
@@ -601,15 +659,7 @@ void MapDatabase::save() const
   }
   writeFile(directory_ + "/keyframes.csv", keyframes.str());
   // last: the sessions it lists are complete
-  auto sessions = rowStream();
-  for (size_t s = 0; s < names_.size(); ++s) {
-    sessions << names_[s] << ','
-             << fs::path(submap_directories_[s])
-                  .lexically_relative(fs::absolute(directory_).lexically_normal())
-                  .string()
-             << ',' << gnss_height_ << '\n';
-  }
-  writeFile(directory_ + "/sessions.csv", sessions.str());
+  writeSessions();
 }
 
 MapDatabase::MapStatistics MapDatabase::writeMap()
@@ -661,6 +711,9 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
         }
       });
   }
+  for (const auto & tile : frozen_tiles_) {
+    tiles.erase(tile);
+  }
   if (!tiles.empty()) {
     // the latest session that saw through each voxel of the tiles
     const MapChangeDetector voxels(params_.changes);
@@ -704,6 +757,27 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
   writeFile(map + "/poses.csv", posesContent(recorded));
   statistics.seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  return statistics;
+}
+
+MapDatabase::MapStatistics MapDatabase::freeze()
+{
+  const MapStatistics statistics = writeMap();
+  size_t index = 0;
+  for (size_t s = 0; s < sessions_.size(); ++s) {
+    for (const auto & submap : sessions_[s].submaps) {
+      const auto tiles = submapTiles(
+        submap_directories_[s], submap.id, poses_[index++], origin_, params_.map.tile_size);
+      frozen_tiles_.insert(tiles.begin(), tiles.end());
+    }
+  }
+  std::fill(frozen_.begin(), frozen_.end(), true);
+  auto rows = rowStream();
+  for (const auto & tile : frozen_tiles_) {
+    rows << tile.first << ',' << tile.second << '\n';
+  }
+  writeFile(directory_ + "/map/frozen_tiles.csv", rows.str());
+  writeSessions();
   return statistics;
 }
 
