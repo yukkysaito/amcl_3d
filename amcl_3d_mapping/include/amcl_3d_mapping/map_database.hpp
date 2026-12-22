@@ -4,6 +4,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
@@ -26,8 +27,11 @@ namespace mapping
 ///   sessions/<name>/gravity.csv  per keyframe with IMU samples: submap (index in the session),
 ///                                the keyframe's attitude in the submap (qx, qy, qz, qw), the up
 ///                                in its body frame (x, y, z), samples
-///   sessions/<name>/removed.csv  submap (index over the sessions), x, y, z: the centres of the
-///                                voxels the session's scans saw through, in that submap's frame
+///   sessions/<name>/removed.bin  the centres of the voxels the session's scans saw through, each
+///                                in the frame of the session's submap nearest to it (x, y, z,
+///                                float32), grouped by that submap
+///   sessions/<name>/removed_index.csv  a row per group: submap (index over the sessions), first
+///                                row, rows, radius [m] (of the farthest from the submap's origin)
 ///   loops.csv                    from, to (submap indices over the sessions, those of the first
 ///                                session, then of the second, ...), x, y, z, qx, qy, qz, qw,
 ///                                information (36 values), score, inlier ratio
@@ -131,8 +135,10 @@ private:
   /// directory's frame to the map's.
   Session load(const std::string & directory, Eigen::Vector3d * shift) const;
   std::vector<SubmapDirectory> directories() const;
-  /// The voxels that the scans of the session just added see through, at the optimized poses.
-  void findRemovals(const SessionInput & input, AddStatistics & statistics);
+  /// The voxels that the scans of the session just added see through, at the optimized poses:
+  /// per submap of the session, their centres in its frame.
+  std::vector<std::vector<Eigen::Vector3f>> findRemovals(
+    const SessionInput & input, AddStatistics & statistics) const;
   /// The optimization parameters with the shared variables held at their last estimate.
   SubmapOptimizationParams heldParams() const;
   void save() const;
@@ -145,13 +151,25 @@ private:
   std::vector<Session> sessions_;
   std::vector<Loop> loops_;
   std::vector<Pose> poses_;
-  /// A voxel a session saw through: its centre in the frame of a submap of the session.
-  struct Removal
+  /// The voxels a session saw through anchored to one of its submaps (on disk, removed.bin): read
+  /// only for the tiles to write, so that the memory does not grow with the sessions.
+  struct RemovalGroup
   {
     size_t submap = 0;  // index over the sessions
-    Eigen::Vector3d point = Eigen::Vector3d::Zero();
+    uint64_t first = 0;
+    uint64_t num = 0;
+    double radius = 0.0;  // [m]
   };
-  std::vector<std::vector<Removal>> removals_;  // per session
+  /// Writes a session's removals (per submap of the session, from submap `first` on).
+  static std::vector<RemovalGroup> writeRemovals(
+    const std::string & path, size_t first,
+    const std::vector<std::vector<Eigen::Vector3f>> & by_submap);
+  /// Calls visit(submap, centre in its frame) for the removals of the groups that select()
+  /// accepts.
+  void forEachRemoval(
+    size_t session, const std::function<bool(const RemovalGroup &)> & select,
+    const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const;
+  std::vector<std::vector<RemovalGroup>> removals_;  // per session
   Eigen::Vector3d gnss_bias_ = Eigen::Vector3d::Zero();
   Eigen::Quaterniond gravity_alignment_ = Eigen::Quaterniond::Identity();
 };

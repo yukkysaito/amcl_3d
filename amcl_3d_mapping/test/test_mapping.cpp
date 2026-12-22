@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <random>
 #include <set>
 #include <string>
@@ -928,20 +929,59 @@ TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
     database.add(input);
   }
   database.writeMap();
-  size_t gone_points = 0, come_points = 0, total = 0;
-  for (const auto & entry :
-       std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
-    for (const auto & p : amcl_3d::readPcd(entry.path().string())) {
-      ++total;
-      if (p.z() > 0.5 && std::abs(p.x()) < 1.2) {
-        gone_points += std::abs(p.y() - 15.0) < 1.2 ? 1 : 0;
-        come_points += std::abs(p.y() + 15.0) < 1.2 ? 1 : 0;
+  auto count = [&] {  // all the points, of the box gone, of the box come
+    std::array<size_t, 3> counts{0, 0, 0};
+    for (const auto & entry :
+         std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
+      for (const auto & p : amcl_3d::readPcd(entry.path().string())) {
+        ++counts[0];
+        if (p.z() > 0.5 && std::abs(p.x()) < 1.2) {
+          counts[1] += std::abs(p.y() - 15.0) < 1.2 ? 1 : 0;
+          counts[2] += std::abs(p.y() + 15.0) < 1.2 ? 1 : 0;
+        }
       }
     }
+    return counts;
+  };
+  const auto written = count();
+  EXPECT_GT(written[0], 10000u);
+  EXPECT_LT(written[1], 20u);  // of about 200 (0.2 m voxels) before
+  EXPECT_GT(written[2], 150u);
+
+  // reopened, the whole map rewritten with the removals read from disk: the same map
+  auto rewrite = [&] {
+    std::filesystem::remove(directory + "/map/poses.csv");
+    mapping::MapDatabase reopened(directory, params);
+    reopened.writeMap();
+  };
+  rewrite();
+  EXPECT_EQ(count(), written);
+
+  // a database of the earlier layout (removed.csv: submap, x, y, z) is read the same
+  for (const std::string name : {"first", "second"}) {
+    const std::string path = directory + "/sessions/" + name;
+    std::ifstream index(path + "/removed_index.csv");
+    std::ifstream points(path + "/removed.bin", std::ios::binary);
+    std::ofstream csv(path + "/removed.csv");
+    csv << std::setprecision(9);
+    size_t submap = 0, first = 0, num = 0;
+    double radius = 0.0;
+    char comma;
+    while (index >> submap >> comma >> first >> comma >> num >> comma >> radius) {
+      for (size_t i = 0; i < num; ++i) {
+        float xyz[3];
+        points.read(reinterpret_cast<char *>(xyz), sizeof(xyz));
+        csv << submap << ',' << xyz[0] << ',' << xyz[1] << ',' << xyz[2] << '\n';
+      }
+    }
+    csv.close();
+    std::filesystem::remove(path + "/removed_index.csv");
+    std::filesystem::remove(path + "/removed.bin");
   }
-  EXPECT_GT(total, 10000u);
-  EXPECT_LT(gone_points, 20u);  // of about 200 (0.2 m voxels) before
-  EXPECT_GT(come_points, 150u);
+  rewrite();
+  EXPECT_EQ(count(), written);
+  EXPECT_TRUE(std::filesystem::exists(directory + "/sessions/first/removed_index.csv"));
+  EXPECT_FALSE(std::filesystem::exists(directory + "/sessions/first/removed.csv"));
   std::filesystem::remove_all(root);
 }
 
