@@ -60,7 +60,8 @@ namespace mapping
 /// tiles never rewritten; the drives added after it are joined to it by their loops to its
 /// submaps, and the GNSS offset is estimated against it (the frozen sessions' GNSS left out), so
 /// that where they leave it they go on at its heights. A new drive's points in its tiles are kept
-/// in the database but not written.
+/// in the database but not written until the map is updated: freezing with `update` rewrites the
+/// frozen tiles that the new drives reach, with their points and less what they saw through.
 ///
 /// A finalized map that this database did not build (e.g. Autoware's tile map: no submaps) is its
 /// reference map (setReference()): each added drive's submaps are aligned to it (MapMatcher) and
@@ -141,6 +142,7 @@ public:
   struct MapStatistics
   {
     size_t moved_submaps = 0;  // new or moved since the map was written
+    size_t updated_tiles = 0;  // frozen tiles rewritten (freeze(true))
     TileMapStatistics tiles;   // rewritten
     double seconds = 0.0;
   };
@@ -158,9 +160,12 @@ public:
   SubmapOptimizationResult optimizeAll();
   /// Rewrites the tiles of the submaps added or moved since the last write (all at the first),
   /// but the frozen tiles.
-  MapStatistics writeMap();
+  MapStatistics writeMap() { return write(false); }
   /// Writes the map, then freezes all the sessions and their tiles (see above). Returns the write.
-  MapStatistics freeze();
+  /// With `update`, the frozen tiles that the sessions not frozen yet reach (their points and
+  /// what they saw through) are rewritten too, with them: the finalized map updated with the
+  /// drives added since (the latest wins, as everywhere).
+  MapStatistics freeze(bool update = false);
   /// Sets the reference map (see above): an Autoware tile map (TileMap) in the map frame of the
   /// database, set before the first session. Throws std::logic_error if the database has a
   /// session or a reference map already, std::runtime_error if the map cannot be read.
@@ -194,6 +199,8 @@ private:
   std::vector<Session> optimizedSessions() const;
   /// Whether submap `i` (over the sessions) is of a frozen session.
   std::vector<bool> frozenSubmaps() const;
+  /// writeMap(), and with `update` the frozen tiles that the sessions not frozen reach.
+  MapStatistics write(bool update);
   void writeSessions() const;
   void save() const;
 

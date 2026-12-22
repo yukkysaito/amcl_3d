@@ -1159,12 +1159,11 @@ TEST(MapDatabase, JoinsAReferenceMap)
   std::filesystem::remove_all(root);
 }
 
-// A box of the first drive that the second sees through is left out of the map; a box that only
-// the second drive saw (the first saw through where it stands later) is kept: the latest wins.
-TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
+namespace
 {
-  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_changes";
-  std::filesystem::remove_all(root);
+/// Ground and walls, and a box at (0, 15) in the first drive or at (0, -15) in the second.
+std::vector<Eigen::Vector3d> changingScene(bool first)
+{
   auto box = [](double cx, double cy) {
     std::vector<Eigen::Vector3d> points;
     for (double z = 0.0; z <= 3.0; z += 0.1) {
@@ -1187,58 +1186,72 @@ TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
       scene.emplace_back(x, -30.0, z);
     }
   }
-  const auto gone = box(0.0, 15.0);   // in the first drive only
-  const auto come = box(0.0, -15.0);  // in the second drive only
-  auto withBox = [&](const std::vector<Eigen::Vector3d> & b) {
-    auto points = scene;
-    points.insert(points.end(), b.begin(), b.end());
-    return points;
+  const auto b = box(0.0, first ? 15.0 : -15.0);
+  scene.insert(scene.end(), b.begin(), b.end());
+  return scene;
+}
+
+/// A drive along x through `points` added to the database, with its scans.
+mapping::MapDatabase::AddStatistics addDrive(
+  mapping::MapDatabase & database, const std::filesystem::path & root, const std::string & name,
+  const std::vector<Eigen::Vector3d> & points)
+{
+  const std::string submaps = (root / name).string();
+  std::vector<Pose> poses;
+  {
+    mapping::SubmapWriter writer({}, submaps, Eigen::Vector3d::Zero());
+    for (int i = 0; i < 9; ++i) {
+      Pose pose;
+      pose.position = Eigen::Vector3d(-12.0 + 3.0 * i, 0.0, 2.0);
+      poses.push_back(pose);
+      writer.add(i, pose, scanAt(points, pose));
+    }
+    writer.finish();
+  }
+  mapping::MapDatabase::SessionInput input{name, submaps, {}, {}};
+  input.scans = [&](size_t i) {
+    std::vector<Eigen::Vector3d> scan;
+    for (const auto & p : scanAt(points, poses.at(i))) {
+      scan.emplace_back(p.x, p.y, p.z);
+    }
+    return scan;
   };
+  input.sensor = Eigen::Vector3d::Zero();
+  return database.add(input);
+}
+
+/// The points of the database's map: all, of the first drive's box, of the second's.
+std::array<size_t, 3> countBoxes(const std::string & directory)
+{
+  std::array<size_t, 3> counts{0, 0, 0};
+  for (const auto & entry :
+       std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
+    for (const auto & p : amcl_3d::readPcd(entry.path().string())) {
+      ++counts[0];
+      if (p.z() > 0.5 && std::abs(p.x()) < 1.2) {
+        counts[1] += std::abs(p.y() - 15.0) < 1.2 ? 1 : 0;
+        counts[2] += std::abs(p.y() + 15.0) < 1.2 ? 1 : 0;
+      }
+    }
+  }
+  return counts;
+}
+}  // namespace
+
+// A box of the first drive that the second sees through is left out of the map; a box that only
+// the second drive saw (the first saw through where it stands later) is kept: the latest wins.
+TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_changes";
+  std::filesystem::remove_all(root);
   mapping::MapDatabase::Params params;
   params.loops.max_candidates = 1;
   const std::string directory = (root / "database").string();
   mapping::MapDatabase database(directory, params);
-  for (const auto & [name, points] :
-       {std::make_pair(std::string("first"), withBox(gone)),
-        std::make_pair(std::string("second"), withBox(come))}) {
-    const std::string submaps = (root / name).string();
-    std::vector<Pose> poses;
-    {
-      mapping::SubmapWriter writer({}, submaps, Eigen::Vector3d::Zero());
-      for (int i = 0; i < 9; ++i) {
-        Pose pose;
-        pose.position = Eigen::Vector3d(-12.0 + 3.0 * i, 0.0, 2.0);
-        poses.push_back(pose);
-        writer.add(i, pose, scanAt(points, pose));
-      }
-      writer.finish();
-    }
-    mapping::MapDatabase::SessionInput input{name, submaps, {}, {}};
-    input.scans = [&](size_t i) {
-      std::vector<Eigen::Vector3d> scan;
-      for (const auto & p : scanAt(points, poses.at(i))) {
-        scan.emplace_back(p.x, p.y, p.z);
-      }
-      return scan;
-    };
-    input.sensor = Eigen::Vector3d::Zero();
-    database.add(input);
-  }
+  addDrive(database, root, "first", changingScene(true));
+  addDrive(database, root, "second", changingScene(false));
   database.writeMap();
-  auto count = [&] {  // all the points, of the box gone, of the box come
-    std::array<size_t, 3> counts{0, 0, 0};
-    for (const auto & entry :
-         std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
-      for (const auto & p : amcl_3d::readPcd(entry.path().string())) {
-        ++counts[0];
-        if (p.z() > 0.5 && std::abs(p.x()) < 1.2) {
-          counts[1] += std::abs(p.y() - 15.0) < 1.2 ? 1 : 0;
-          counts[2] += std::abs(p.y() + 15.0) < 1.2 ? 1 : 0;
-        }
-      }
-    }
-    return counts;
-  };
+  auto count = [&] { return countBoxes(directory); };
   const auto written = count();
   EXPECT_GT(written[0], 10000u);
   EXPECT_LT(written[1], 20u);  // of about 200 (0.2 m voxels) before
@@ -1278,6 +1291,33 @@ TEST(MapDatabase, KeepsWhatTheLatestSessionSaw)
   EXPECT_EQ(count(), written);
   EXPECT_TRUE(std::filesystem::exists(directory + "/sessions/first/removed_index.csv"));
   EXPECT_FALSE(std::filesystem::exists(directory + "/sessions/first/removed.csv"));
+  std::filesystem::remove_all(root);
+}
+
+// A frozen map keeps the first drive's box through a later drive that saw it gone and a new box,
+// until it is frozen again with update: then its tiles show what the later drive saw.
+TEST(MapDatabase, UpdatesAFrozenMap)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_update";
+  std::filesystem::remove_all(root);
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase database(directory, params);
+  addDrive(database, root, "first", changingScene(true));
+  database.freeze();
+  const auto frozen = countBoxes(directory);
+  EXPECT_GT(frozen[1], 150u);
+  EXPECT_LT(frozen[2], 20u);
+  addDrive(database, root, "second", changingScene(false));
+  EXPECT_EQ(database.writeMap().updated_tiles, 0u);
+  EXPECT_EQ(countBoxes(directory), frozen);  // the frozen tiles as they were
+  const auto updated = database.freeze(true);
+  EXPECT_GT(updated.updated_tiles, 0u);
+  EXPECT_EQ(database.frozenNum(), 2u);
+  const auto now = countBoxes(directory);
+  EXPECT_LT(now[1], 20u);
+  EXPECT_GT(now[2], 150u);
   std::filesystem::remove_all(root);
 }
 

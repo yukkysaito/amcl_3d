@@ -756,7 +756,7 @@ void MapDatabase::save() const
   writeSessions();
 }
 
-MapDatabase::MapStatistics MapDatabase::writeMap()
+MapDatabase::MapStatistics MapDatabase::write(bool update)
 {
   const auto start = std::chrono::steady_clock::now();
   const std::string map = directory_ + "/map";
@@ -805,11 +805,42 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
         }
       });
   }
+  // with `update`, the frozen tiles that the sessions not frozen reach: their points' and what
+  // they saw through
+  std::set<TileIndex> updated;
+  if (update) {
+    auto frozenTile = [&](const TileIndex & tile) {
+      if (frozen_tiles_.count(tile) > 0) {
+        updated.insert(tile);
+      }
+    };
+    size_t first = 0;
+    for (size_t s = 0; s < sessions_.size(); ++s) {
+      if (!frozen_[s]) {
+        for (size_t i = 0; i < sessions_[s].submaps.size(); ++i) {
+          for (const auto & tile : submapTiles(
+                 submap_directories_[s], sessions_[s].submaps[i].id, poses_[first + i], origin_,
+                 params_.map.tile_size)) {
+            frozenTile(tile);
+          }
+        }
+        forEachRemoval(
+          s, [](const RemovalGroup &) { return true; },
+          [&](size_t submap, const Eigen::Vector3d & point) {
+            const Pose & pose = poses_[submap];
+            frozenTile(tileOf(pose.position + pose.orientation * point));
+          });
+      }
+      first += sessions_[s].submaps.size();
+    }
+  }
   for (const auto * kept : {&frozen_tiles_, &reference_tiles_}) {
     for (const auto & tile : *kept) {
       tiles.erase(tile);
     }
   }
+  tiles.insert(updated.begin(), updated.end());
+  statistics.updated_tiles = updated.size();
   if (!tiles.empty()) {
     // the latest session that saw through each voxel of the tiles
     const MapChangeDetector voxels(params_.changes);
@@ -856,9 +887,9 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
   return statistics;
 }
 
-MapDatabase::MapStatistics MapDatabase::freeze()
+MapDatabase::MapStatistics MapDatabase::freeze(bool update)
 {
-  const MapStatistics statistics = writeMap();
+  const MapStatistics statistics = write(update);
   size_t index = 0;
   for (size_t s = 0; s < sessions_.size(); ++s) {
     for (const auto & submap : sessions_[s].submaps) {

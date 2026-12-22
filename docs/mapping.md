@@ -443,7 +443,9 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   (`frozen_bias_sigma`, 10 m), with the frozen sessions' GNSS left out, so that a drive whose
   GNSS is off the map (a drive's GNSS heights are often a metre off another's) goes on at the
   map's heights where it leaves it. A new drive's points within the frozen tiles are kept in the
-  database (for updating the finalized map later) but not written.
+  database but not written, until the map is updated: `freeze update=true` rewrites the frozen
+  tiles that the drives not frozen yet reach (their points, and what they saw through), with them
+  (the latest wins, as everywhere), then freezes them too. The finalized map changes only then.
 - **A reference map** (`reference <map_dir>`, before the first drive): a finalized map that the
   database did not build, e.g. the area's Autoware tile map (in the same map frame), which has no
   submaps to find loops to. Each added drive's submaps are aligned to it (`MapMatcher`: each
@@ -458,6 +460,7 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   scans=dense bias_mean=0,0,36.3 backend=cuda
 ./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
 ./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
+./autoware_map_database <database_dir> freeze update=true   # and update it with the drives since
 
 # or extend an existing map: set it before the first drive
 ./autoware_map_database <database_dir> reference <autoware_map_dir>
@@ -548,6 +551,10 @@ submaps) added to an empty database with it, against the drive's localization (o
 | without it (the drive alone, its GNSS) | 1.295 m | 0.619 m | — | — |
 | with it | **0.075 m** | **0.061 m** | 361 (354) | 215 s |
 | with it, the GNSS heights raised by 1 m | **0.075 m** | **0.060 m** | 361 (354) | 216 s |
+
+**Updating a finalized map**: the four drives frozen and the fifth added as above, `freeze
+update=true` rewrote the 2007 of the 5260 frozen tiles that the fifth drive reaches, in 33 s and
+0.13 GB; again, nothing (the fifth is frozen now).
 
 The raised GNSS moved the offset's estimate by 1.00 m (1.229 to 2.228 m) and the map not at all.
 The search only for the first submap of a run of matches took the matching from 556 s (CUDA; 617 s

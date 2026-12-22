@@ -4,14 +4,15 @@
 //
 //   autoware_map_database <database_dir> add <submap_dir> [key=value ...]
 //   autoware_map_database <database_dir> map
-//   autoware_map_database <database_dir> freeze
+//   autoware_map_database <database_dir> freeze [update=true]
 //   autoware_map_database <database_dir> reference <map_dir>
 //   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
 //
 // add optimizes the session and the submaps within local_radius of it, the others held;
 // optimize frees all the submaps, the GNSS offset and the accelerometer's alignment. freeze writes
 // the map, then finalizes it: its submaps and tiles never change again, and the drives added
-// after it are joined to it, the GNSS offset estimated against it (mapping::MapDatabase).
+// after it are joined to it, the GNSS offset estimated against it (mapping::MapDatabase);
+// freeze update=true also rewrites its tiles that the drives added since reach (what changed).
 // reference, before the first drive: a finalized map that the database did not build (e.g.
 // Autoware's tile map, in the same map frame), to which each drive added is aligned; the
 // database writes only the tiles beyond it.
@@ -195,7 +196,7 @@ int main(int argc, char ** argv)
   if (argc < 3) {
     std::cerr << "usage: autoware_map_database <database_dir> add <submap_dir> [key=value ...]\n"
                  "       autoware_map_database <database_dir> map\n"
-                 "       autoware_map_database <database_dir> freeze\n"
+                 "       autoware_map_database <database_dir> freeze [update=true]\n"
                  "       autoware_map_database <database_dir> reference <map_dir>\n"
                  "       autoware_map_database <database_dir> optimize [key=value ...]\n";
     return 1;
@@ -212,14 +213,16 @@ int main(int argc, char ** argv)
       return 0;
     }
     if (command == "freeze") {
-      if (argc > 3) {
-        throw std::invalid_argument("freeze takes no option");
+      const std::string option = argc > 3 ? argv[3] : "";
+      if (argc > 4 || (!option.empty() && option != "update=true" && option != "update=false")) {
+        throw std::invalid_argument("freeze takes update=true|false only");
       }
       mapping::MapDatabase database(database_directory, databaseParams(Config{}));
-      const auto map = database.freeze();
+      const auto map = database.freeze(option == "update=true");
       std::printf(
-        "map: %zu submaps new or moved, %zu tiles rewritten; %zu sessions frozen\n",
-        map.moved_submaps, map.tiles.tile_num, database.frozenNum());
+        "map: %zu submaps new or moved, %zu tiles rewritten (%zu frozen ones updated); %zu "
+        "sessions frozen\n",
+        map.moved_submaps, map.tiles.tile_num, map.updated_tiles, database.frozenNum());
       return 0;
     }
     if (command == "reference") {
