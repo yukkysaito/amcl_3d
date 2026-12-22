@@ -151,11 +151,18 @@ odometry between submaps ──────┘
   Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the reference's attitude at every stop,
   whatever the heading. Deviation per submap 0.01 rad (the compensated accelerometer against the
   reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
-- **Anchor**: the first submap is held at its pose (its frame is the reference's here); without
-  it the GNSS defines the frame.
+- **Frame**: with GNSS, the GNSS positions define the map frame, and the height offset is given
+  (`bias_mean=0,0,<geoid height>`): GNSS alone cannot tell the map's height from the offset.
+  Without GNSS, the first submap is held at its pose (the anchor).
+- **Start**: the odometry starts at the localization's pose at the bag's first scan, which may be
+  far off (Autoware not yet initialized: 488 m and 111 deg on the Odaiba bag from its start). A
+  drive with GNSS is first moved as a whole onto its GNSS positions (`alignToGnss`: a rotation
+  about the vertical and a translation, least squares, again without the measurements more than
+  3x the median off); the pose graph then corrects its shape. Held at the localization's start
+  pose instead, the Odaiba drive from its first scan ended 723 m off.
 
 ```bash
-./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_mean=0,0,36.4
 ```
 
 Options: `gnss=`, `gravity=` (`false`: without the factor), `anchor=`, `bias_mean=x,y,z`, `bias_sigma=x,y,z` [m],
@@ -173,7 +180,7 @@ distance ~3): consistent outliers.
 ### Results (P2, Odaiba)
 
 The submaps of P1 (331, 6.8 km), the first held at the reference, the height offset estimated
-(`bias_sigma=0,0,100`):
+(`bias_sigma=0,0,100`; measured before the frame was the GNSS's, above):
 
 | keyframes against the reference | horizontal median / p95 / max | vertical median / p95 / max | drift over 100 m | over 400 m |
 |---|---|---|---|---|
@@ -250,7 +257,7 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 
 ```bash
 ./kitti_mapping <kitti_dataset_dir> 06 <output_dir> backend=cuda
-./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_sigma=0,0,100 backend=cuda
+./autoware_map_optimization <dataset_dir> <submap_dir> <output_dir> bias_mean=0,0,36.4 backend=cuda
 ```
 
 `kitti_mapping` runs the whole pipeline on a KITTI odometry sequence (no wheel speed, IMU or GNSS):
@@ -411,8 +418,8 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 ```bash
 # each drive: its submaps (autoware_mapping), then
 ./autoware_map_database <database_dir> add <output_dir>/submaps name=2026-08-25 dataset=<dataset_dir> \
-  scans=dense bias_sigma=0,0,100 backend=cuda
-./autoware_map_database <database_dir> optimize bias_sigma=0,0,100   # all of it, when wanted
+  scans=dense bias_mean=0,0,36.3 backend=cuda
+./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
 ```
 
 Layout of the database: see `MapDatabase`; the submap directories stay where they are.
@@ -456,6 +463,27 @@ km of it over the first drive's road), with GNSS, gravity and the dense scans:
 
 - The removals take 1.8 GB at most (region 500 m), the time of P5 per keyframe (0.09 s for the
   Odaiba drive's dense scans).
+
+**Five X2 drives** (08-25 Odaiba 7.3 km; 11-05 1.9 km; 11-24 13:38, 13:49, 14:27, consecutive,
+3.0, 10.0 and 8.0 km; about 30 km, 10 km of them over another drive's road), each from its bag's
+first scan, added in that order with `bias_mean=0,0,36.3` (the GNSS heights against the
+localization: 35.4-37.4 m per drive):
+
+| added | loops to the others | submaps optimized | against its localization (horizontal / vertical median) | seen through | time, peak memory |
+|---|---|---|---|---|---|
+| 08-25 | 0 | 331 of 331 | 0.88 / 1.17 m | 3.2 M voxels | 524 s, 1.8 GB |
+| 11-05 | 8 | 188 of 421 | 0.72 / 1.42 m | 0.6 M | 285 s, 2.4 GB |
+| 11-24 13:38 | 9 | 316 of 565 | 1.74 / 0.54 m | 1.1 M | 471 s, 2.8 GB |
+| 11-24 13:49 | 98 | 746 of 1049 | 1.47 / 0.87 m | 5.2 M | 1553 s, 7.2 GB |
+| 11-24 14:27 | 251 (7 rejected) | 992 of 1437 | 1.03 / 0.78 m | 7.1 M | 1832 s, 7.8 GB |
+
+- Against the localization the error is the GNSS's: its positions are 0.6-1.5 m off the
+  localization per drive (median), and the November drives' localization ran on another
+  Autoware map than the August one.
+- The drives agree with one another where they meet: the optimized poses against the loops'
+  alignments, median 1-10 mm and 0.00-0.03 deg per pair of drives, 90 % within 2.2 cm.
+- The peak memory grows with the map: the removals of all the drives are read to write the tiles
+  (below, Limits).
 
 **Drives that cannot be added yet**: the four other November bags (11-05, 11-06, 11-10, 11-12)
 recorded no LiDAR packets, IMU, GNSS or localization input; only the localization's output, the

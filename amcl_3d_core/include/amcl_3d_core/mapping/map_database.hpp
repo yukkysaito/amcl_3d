@@ -108,8 +108,9 @@ public:
   /// Opens the database in `directory`, created if absent. Throws std::runtime_error.
   MapDatabase(const std::string & directory, const Params & params);
 
-  /// Adds a session: finds its loops to the earlier submaps (its own and the other sessions'),
-  /// optimizes the submaps within local_radius of it from their last poses and saves the result.
+  /// Adds a session: places it by its GNSS (alignToGnss(), then optimized alone), finds its loops
+  /// to the earlier submaps (its own and the other sessions'), optimizes the submaps within
+  /// local_radius of it from their last poses and saves the result.
   /// Throws std::invalid_argument for a name already used, std::runtime_error.
   AddStatistics add(const SessionInput & input);
   /// Optimizes all the submaps, the GNSS offset and the accelerometer's alignment with the loops

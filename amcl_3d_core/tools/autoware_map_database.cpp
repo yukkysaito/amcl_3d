@@ -15,7 +15,8 @@
 //                        and the loops alone
 //   gnss=true gravity=true
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
-//   bias_mean=0,0,0      [m]
+//   bias_mean=0,0,0      [m] e.g. 0,0,<the geoid height>: GNSS heights are ellipsoidal, a map's
+//                        orthometric, and the GNSS positions alone define the map frame
 //   scans=none           none | autoware | dense | raw: the dataset's scans whose rays leave out
 //                        what they see through (what moved, what went away since the earlier
 //                        drives): Autoware's localization input, the concatenated clouds

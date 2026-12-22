@@ -3,6 +3,7 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -51,7 +52,101 @@ std::unordered_map<int, size_t> indexOf(const std::vector<SubmapInfo> & submaps)
   }
   return index;
 }
+
+/// The keyframe at or before `stamp` and the position interpolated to the next one; null outside
+/// the keyframes' time span.
+const Keyframe * positionAt(
+  const std::vector<Keyframe> & keyframes, int64_t stamp, Eigen::Vector3d & position)
+{
+  const auto next = std::lower_bound(
+    keyframes.begin(), keyframes.end(), stamp,
+    [](const Keyframe & k, int64_t t) { return k.stamp < t; });
+  if (next == keyframes.begin() || next == keyframes.end()) {
+    return nullptr;
+  }
+  const Keyframe & before = *(next - 1);
+  const double t =
+    static_cast<double>(stamp - before.stamp) / static_cast<double>(next->stamp - before.stamp);
+  position = (1.0 - t) * before.pose.position + t * next->pose.position;
+  return &before;
+}
+
+/// The rotation about z and translation moving `from` onto `to` (least squares) among `used`.
+Pose fitYawAndTranslation(
+  const std::vector<Eigen::Vector3d> & from, const std::vector<Eigen::Vector3d> & to,
+  const std::vector<bool> & used)
+{
+  Eigen::Vector3d from_mean = Eigen::Vector3d::Zero();
+  Eigen::Vector3d to_mean = Eigen::Vector3d::Zero();
+  size_t n = 0;
+  for (size_t i = 0; i < from.size(); ++i) {
+    if (used[i]) {
+      from_mean += from[i];
+      to_mean += to[i];
+      ++n;
+    }
+  }
+  from_mean /= static_cast<double>(n);
+  to_mean /= static_cast<double>(n);
+  double sin_sum = 0.0;
+  double cos_sum = 0.0;
+  for (size_t i = 0; i < from.size(); ++i) {
+    if (used[i]) {
+      const Eigen::Vector3d a = from[i] - from_mean;
+      const Eigen::Vector3d b = to[i] - to_mean;
+      sin_sum += a.x() * b.y() - a.y() * b.x();
+      cos_sum += a.x() * b.x() + a.y() * b.y();
+    }
+  }
+  Pose motion;
+  motion.orientation =
+    Eigen::Quaterniond(Eigen::AngleAxisd(std::atan2(sin_sum, cos_sum), Eigen::Vector3d::UnitZ()));
+  motion.position = to_mean - motion.orientation * from_mean;
+  return motion;
+}
 }  // namespace
+
+Pose alignToGnss(const Session & session, double min_extent)
+{
+  std::vector<Eigen::Vector3d> from;
+  std::vector<Eigen::Vector3d> to;
+  for (const auto & g : session.gnss) {
+    Eigen::Vector3d position;
+    if (positionAt(session.keyframes, g.stamp, position) != nullptr) {
+      from.push_back(position);
+      to.push_back(g.position);
+    }
+  }
+  Pose identity;
+  if (from.size() < 3) {
+    return identity;
+  }
+  Eigen::Vector2d mean = Eigen::Vector2d::Zero();
+  for (const auto & p : to) {
+    mean += p.head<2>();
+  }
+  mean /= static_cast<double>(to.size());
+  double extent = 0.0;
+  for (const auto & p : to) {
+    extent = std::max(extent, (p.head<2>() - mean).norm());
+  }
+  if (extent < min_extent) {
+    return identity;
+  }
+  std::vector<bool> used(from.size(), true);
+  Pose motion = fitYawAndTranslation(from, to, used);
+  std::vector<double> distances(from.size());
+  for (size_t i = 0; i < from.size(); ++i) {
+    distances[i] = (motion.position + motion.orientation * from[i] - to[i]).norm();
+  }
+  std::vector<double> sorted = distances;
+  std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+  const double limit = 3.0 * sorted[sorted.size() / 2];
+  for (size_t i = 0; i < from.size(); ++i) {
+    used[i] = distances[i] <= limit;
+  }
+  return fitYawAndTranslation(from, to, used);
+}
 
 std::vector<SubmapGravity> measureGravity(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
@@ -122,6 +217,13 @@ SubmapOptimizationResult optimizeSessions(
   }
   if (initial != nullptr) {
     poses = *initial;
+  } else {
+    for (size_t s = 0; s < sessions.size(); ++s) {
+      const Pose motion = alignToGnss(sessions[s]);
+      for (size_t i = 0; i < sessions[s].submaps.size(); ++i) {
+        poses[first[s] + i] = compose(motion, poses[first[s] + i]);
+      }
+    }
   }
   for (const auto & loop : loops) {
     if (loop.from >= submap_num || loop.to >= submap_num) {
@@ -169,7 +271,7 @@ SubmapOptimizationResult optimizeSessions(
     if (submaps.empty() || !isFree(first[s])) {
       continue;
     }
-    if (s == 0 && params.anchor) {
+    if (s == 0 && params.anchor && sessions[s].gnss.empty()) {
       graph.addPrior(
         node[first[s]], submaps.front().origin,
         diagonalInformation(
@@ -227,22 +329,16 @@ SubmapOptimizationResult optimizeSessions(
       if (used > 0 && g.stamp - last < interval) {
         continue;
       }
-      // the keyframes around the measurement
-      const auto next = std::lower_bound(
-        keyframes.begin(), keyframes.end(), g.stamp,
-        [](const Keyframe & k, int64_t stamp) { return k.stamp < stamp; });
-      if (next == keyframes.begin() || next == keyframes.end()) {
+      Eigen::Vector3d position;
+      const Keyframe * before = positionAt(keyframes, g.stamp, position);
+      if (before == nullptr) {
         continue;
       }
-      const Keyframe & before = *(next - 1);
-      const double t = static_cast<double>(g.stamp - before.stamp) /
-                       static_cast<double>(next->stamp - before.stamp);
-      const Eigen::Vector3d position = (1.0 - t) * before.pose.position + t * next->pose.position;
       Eigen::LLT<Eigen::Matrix3d> covariance(g.covariance);
       if (covariance.info() != Eigen::Success) {
         continue;  // not positive definite
       }
-      const size_t i = index.at(before.submap);
+      const size_t i = index.at(before->submap);
       if (!isFree(first[s] + i)) {
         continue;
       }

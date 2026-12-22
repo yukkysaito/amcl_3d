@@ -252,8 +252,9 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   statistics.submap_num = session.submaps.size();
   const size_t first = poses_.size();
   std::vector<Pose> poses = poses_;
+  const Pose motion = alignToGnss(session);
   for (const auto & s : session.submaps) {
-    poses.push_back(s.origin);
+    poses.push_back(compose(motion, s.origin));
   }
   sessions_.push_back(std::move(session));
   names_.push_back(input.name);

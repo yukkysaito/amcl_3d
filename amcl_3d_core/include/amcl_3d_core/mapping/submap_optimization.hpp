@@ -75,8 +75,9 @@ struct SubmapOptimizationParams
   double rotation_sigma = 1e-4;      // [rad]
   double tilt_drift = 2.5e-4;        // [rad/m] roll and pitch
   double yaw_drift = 8e-5;           // [rad/m]
-  /// The first submap held at its pose (the frame of the map), with these deviations. Without
-  /// it, the GNSS positions define the frame.
+  /// The first submap held at its pose (the frame of the map), with these deviations, if the
+  /// first session has no GNSS measurement: the GNSS positions define the frame otherwise (its
+  /// first pose is the localization's at the bag's start, which may not be initialized yet).
   bool anchor = true;
   double anchor_translation_sigma = 0.01;  // [m]
   double anchor_rotation_sigma = 1e-4;     // [rad]
@@ -129,14 +130,23 @@ struct Session
   std::vector<SubmapGravity> gravity;  // measureGravity() of the session
 };
 
+/// The rigid motion, a rotation about the vertical and a translation, that best moves a session
+/// (its submaps at their origins) onto its GNSS positions: the least squares of the keyframes'
+/// positions interpolated at the measurements' stamps, then again without those more than three
+/// times the median distance off. The odometry's heading at the start of a bag is the
+/// localization's then, possibly far off: the pose graph does not turn a whole drive by much.
+/// Identity with fewer than three measurements, or their positions within min_extent [m] of
+/// their mean (the heading is not observed).
+Pose alignToGnss(const Session & session, double min_extent = 50.0);
+
 /// Optimizes the submaps of several sessions, indexed one after another (those of the first
-/// session, then of the second, ...): within each session as optimizeSubmaps() does, the loops
-/// by those indices. The sessions share the GNSS offset and the
-/// accelerometer's alignment (one vehicle). The anchor is the first session's; each other session
-/// without GNSS measurements is held loosely at its first submap (session_*_sigma). The
-/// optimization starts from `initial` (a pose per submap; by default their origins). With
-/// `fixed` (a flag per submap), the fixed submaps stay at `initial`: only the factors of the
-/// others are optimized (a part of a large map).
+/// session, then of the second, ...): within each session as optimizeSubmaps() does, the loops by
+/// those indices. The sessions share the GNSS offset and the accelerometer's alignment (one
+/// vehicle). The anchor is the first session's; each other session without GNSS measurements is
+/// held loosely at its first submap (session_*_sigma). The optimization starts from `initial` (a
+/// pose per submap; by default their origins, each session with GNSS moved by alignToGnss()). With
+/// `fixed` (a flag per submap), the fixed submaps stay at `initial`: only the factors of the others
+/// are optimized (a part of a large map).
 SubmapOptimizationResult optimizeSessions(
   const std::vector<Session> & sessions, const std::vector<Loop> & loops,
   const SubmapOptimizationParams & params, const std::vector<Pose> * initial = nullptr,

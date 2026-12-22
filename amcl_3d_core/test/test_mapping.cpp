@@ -463,13 +463,14 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
   }
   mapping::SubmapOptimizationParams params;
   params.gnss_interval = 1.5;
-  params.gnss_bias_sigma = Eigen::Vector3d(0.0, 0.0, 100.0);
+  // the GNSS heights are 36 m above the map's (the geoid height): given, as the GNSS positions
+  // alone define the map frame (no anchor with GNSS)
+  params.gnss_bias_mean = Eigen::Vector3d(0.0, 0.0, 36.0);
   mapping::SubmapMeasurements measurements;
   measurements.gnss = gnss;
-  const auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
+  auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
   EXPECT_EQ(result.gnss_num, truth.size());
   EXPECT_EQ(result.gnss_inliers, truth.size());
-  EXPECT_NEAR(result.gnss_bias.z(), 36.0, 0.05);
   double drift = 0.0;
   double error = 0.0;
   for (size_t i = 0; i < truth.size(); ++i) {
@@ -482,6 +483,24 @@ TEST(SubmapOptimization, CorrectsTheDriftWithGnss)
   const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
   EXPECT_LT((moved[0].pose.position - result.poses[0].position).norm(), 1e-9);
   EXPECT_NEAR((moved[1].pose.position - result.poses[0].position).norm(), 10.0, 1e-9);
+
+  // a drive whose odometry starts 500 m and 110 deg off (the localization's pose before it is
+  // initialized): placed by its GNSS all the same
+  Pose off;
+  off.position = Eigen::Vector3d(400.0, -300.0, 5.0);
+  off.orientation = Eigen::AngleAxisd(1.92, Eigen::Vector3d::UnitZ());
+  for (auto & s : submaps) {
+    s.origin = amcl_3d::compose(off, s.origin);
+  }
+  for (auto & k : keyframes) {
+    k.pose = amcl_3d::compose(off, k.pose);
+  }
+  result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
+  error = 0.0;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    error = std::max(error, (result.poses[i].position - truth[i].position).norm());
+  }
+  EXPECT_LT(error, 0.2);
 }
 
 // Positions do not observe roll on a straight road; gravity does, through an accelerometer
