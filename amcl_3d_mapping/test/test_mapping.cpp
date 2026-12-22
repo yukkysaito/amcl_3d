@@ -1137,15 +1137,9 @@ TEST(MapChange, FindsTheSameChangesRegionByRegion)
   const auto at_once = detector.detect(scans.size(), scan);
   const auto by_region = mapping::detectByRegion(
     params, 7.0, origins,  // not a multiple of the voxels
-    [&](const Eigen::AlignedBox2d & box) {
-      std::vector<Eigen::Vector3d> inside;
-      for (const auto & p : map) {
-        if (box.contains(p.head<2>())) {
-          inside.push_back(p);
-        }
-      }
-      return inside;
-    },
+    [&](
+      const Eigen::AlignedBox2d &,
+      const std::function<void(const std::vector<Eigen::Vector3d> &)> & add) { add(map); },
     scan);
   auto sorted = [](std::vector<Eigen::Vector3i> voxels) {
     std::vector<std::array<int, 3>> keys;

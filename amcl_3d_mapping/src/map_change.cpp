@@ -181,8 +181,7 @@ MapChangeDetector::Changes MapChangeDetector::detect(
 
 MapChangeDetector::Changes detectByRegion(
   const MapChangeDetector::Params & params, double region_size,
-  const std::vector<Eigen::Vector3d> & origins,
-  const std::function<std::vector<Eigen::Vector3d>(const Eigen::AlignedBox2d &)> & map,
+  const std::vector<Eigen::Vector3d> & origins, const RegionMap & map,
   const std::function<ScanRays(size_t)> & scan)
 {
   if (!(region_size > 0.0)) {
@@ -210,7 +209,7 @@ MapChangeDetector::Changes detectByRegion(
       Eigen::Vector2d(key.first + 1, key.second + 1) * region_size);
     const Eigen::AlignedBox2d bounds(region.min().array() - margin, region.max().array() + margin);
     MapChangeDetector detector(params, bounds);
-    detector.addMap(map(bounds));
+    map(bounds, [&](const std::vector<Eigen::Vector3d> & points) { detector.addMap(points); });
     const auto found = detector.detect(scans.size(), [&](size_t i) { return scan(scans[i]); });
     // the region's own voxels (a voxel by its lower corner, as voxelOf)
     auto inRegion = [&](const Eigen::Vector3i & v) {

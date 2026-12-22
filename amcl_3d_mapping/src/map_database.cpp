@@ -318,29 +318,31 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     statistics.optimization_seconds +=
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     // find the session's loops at the optimized poses, optimize with them, and repeat while what
-    // is found changes
-    LoopDetector detector(directories(), params_.loops);
+    // is found changes (the detector's cache freed before the removals)
     std::vector<Loop> found;
-    std::vector<std::pair<size_t, size_t>> previous;
-    for (int round = 0; round < params_.rounds; ++round) {
-      start = std::chrono::steady_clock::now();
-      found = detector.detect(result.poses, first);
-      statistics.loop_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-      std::vector<std::pair<size_t, size_t>> pairs;
-      for (const auto & loop : found) {
-        pairs.emplace_back(loop.from, loop.to);
+    {
+      LoopDetector detector(directories(), params_.loops);
+      std::vector<std::pair<size_t, size_t>> previous;
+      for (int round = 0; round < params_.rounds; ++round) {
+        start = std::chrono::steady_clock::now();
+        found = detector.detect(result.poses, first);
+        statistics.loop_seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::vector<std::pair<size_t, size_t>> pairs;
+        for (const auto & loop : found) {
+          pairs.emplace_back(loop.from, loop.to);
+        }
+        if (pairs == previous) {
+          break;  // the poses are optimized with these loops already
+        }
+        previous = pairs;
+        std::vector<Loop> loops = loops_;
+        loops.insert(loops.end(), found.begin(), found.end());
+        start = std::chrono::steady_clock::now();
+        result = optimizeSessions(sessions_, loops, optimization, &result.poses, &fixed);
+        statistics.optimization_seconds +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
       }
-      if (pairs == previous) {
-        break;  // the poses are optimized with these loops already
-      }
-      previous = pairs;
-      std::vector<Loop> loops = loops_;
-      loops.insert(loops.end(), found.begin(), found.end());
-      start = std::chrono::steady_clock::now();
-      result = optimizeSessions(sessions_, loops, optimization, &result.poses, &fixed);
-      statistics.optimization_seconds +=
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
     loops_.insert(loops_.end(), found.begin(), found.end());
     poses_ = result.poses;
@@ -423,24 +425,24 @@ void MapDatabase::findRemovals(const SessionInput & input, AddStatistics & stati
   };
   // the points of every session's submaps within the box
   const auto directories = this->directories();
-  auto points = [&](const Eigen::AlignedBox2d & box) {
-    std::vector<Eigen::Vector3d> points;
+  auto points = [&](
+                  const Eigen::AlignedBox2d & box,
+                  const std::function<void(const std::vector<Eigen::Vector3d> &)> & add) {
     size_t index = 0;
+    std::vector<Eigen::Vector3d> points;
     for (const auto & directory : directories) {
       for (const auto & submap : directory.submaps) {
         const Pose & pose = poses_[index++];
         if (box.exteriorDistance(pose.position.head<2>()) > params_.map.submap_reach) {
           continue;
         }
+        points.clear();
         for (const auto & p : readSubmapPoints(directory.path, submap.id)) {
-          const Eigen::Vector3d q = pose.position + pose.orientation * p.cast<double>();
-          if (box.contains(q.head<2>())) {
-            points.push_back(q);
-          }
+          points.push_back(pose.position + pose.orientation * p.cast<double>());
         }
+        add(points);
       }
     }
-    return points;
   };
   const auto changes = detectByRegion(params_.changes, params_.region, origins, points, scan);
   // each voxel in the frame of the session's nearest submap

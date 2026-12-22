@@ -4,6 +4,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <memory>
 #include <vector>
 
 #include "amcl_3d_core/global_search/branch_and_bound_search.hpp"
@@ -16,20 +17,25 @@ namespace amcl_3d
 {
 namespace mapping
 {
+/// Points shared by a source and a target: a submap is both (LoopDetector), its points kept once,
+/// in single precision as the submaps store them.
+using SharedPoints = std::shared_ptr<const std::vector<Eigen::Vector3f>>;
+
 /// The points aligned: all of them (the search scores them) and their voxel centroids (the
-/// alignment's input), in their own frame.
+/// alignment's input), in their own frame. Throws std::invalid_argument for null points.
 struct AlignmentSource
 {
-  AlignmentSource(std::vector<Eigen::Vector3d> points, double voxel_size);
-  std::vector<Eigen::Vector3d> points;
+  AlignmentSource(SharedPoints points, double voxel_size);
+  SharedPoints points;
   std::vector<Eigen::Vector3f> centroids;
 };
 
 /// The map aligned to: its points (the search's map) and their distributions (the alignment's).
+/// Throws std::invalid_argument for null points.
 struct AlignmentTarget
 {
-  AlignmentTarget(std::vector<Eigen::Vector3d> points, const VoxelMomentsMap::Params & params);
-  std::vector<Eigen::Vector3d> points;
+  AlignmentTarget(SharedPoints points, const VoxelMomentsMap::Params & params);
+  SharedPoints points;
   VoxelMomentsMap distributions;
 };
 

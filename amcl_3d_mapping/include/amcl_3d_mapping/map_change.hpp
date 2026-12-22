@@ -93,15 +93,20 @@ private:
   VoxelTable map_;
 };
 
+/// The map's points of a region: `map(box, add)` calls add() with points (map frame) in chunks,
+/// at least those within `box` (xy); the others are ignored. In chunks, so that the memory is
+/// the region's voxels, not its points (which grow with the drives through it).
+using RegionMap = std::function<void(
+  const Eigen::AlignedBox2d & box,
+  const std::function<void(const std::vector<Eigen::Vector3d> &)> & add)>;
 /// MapChangeDetector region by region, squares of region_size (xy): the same changes, the
 /// memory bounded by a region's voxels instead of the whole map's. A region reads the map's points
-/// within its square and a margin of two voxels (`map(box)`, map frame; the margin's voxels are
-/// the neighbours of the erosion) and the scans whose origins (`origins`) are within max_range of
-/// it; a scan is read by each region it reaches.
+/// within its square and a margin of two voxels (the margin's voxels are the neighbours of the
+/// erosion) and the scans whose origins (`origins`) are within max_range of it; a scan is read by
+/// each region it reaches.
 MapChangeDetector::Changes detectByRegion(
   const MapChangeDetector::Params & params, double region_size,
-  const std::vector<Eigen::Vector3d> & origins,
-  const std::function<std::vector<Eigen::Vector3d>(const Eigen::AlignedBox2d &)> & map,
+  const std::vector<Eigen::Vector3d> & origins, const RegionMap & map,
   const std::function<ScanRays(size_t)> & scan);
 
 }  // namespace mapping

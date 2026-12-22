@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "amcl_3d_core/global_search/gravity_attitude.hpp"
@@ -29,34 +30,46 @@ double correction(const Pose & pose, const Pose & start)
   return std::max(d.head<3>().norm(), kRotationLength * d.tail<3>().norm());
 }
 
-PointCloud toCloud(const std::vector<Eigen::Vector3d> & points, const Eigen::Quaterniond & rotation)
+PointCloud toCloud(const std::vector<Eigen::Vector3f> & points, const Eigen::Quaterniond & rotation)
 {
   PointCloud cloud;
   cloud.reserve(points.size());
   for (const auto & p : points) {
-    const Eigen::Vector3d q = rotation * p;
+    const Eigen::Vector3d q = rotation * p.cast<double>();
     cloud.push_back(pcl::PointXYZ(
       static_cast<float>(q.x()), static_cast<float>(q.y()), static_cast<float>(q.z())));
   }
   return cloud;
 }
+
+std::vector<Eigen::Vector3d> toDouble(const SharedPoints & points, const char * what)
+{
+  if (!points) {
+    throw std::invalid_argument(std::string(what) + ": null points");
+  }
+  std::vector<Eigen::Vector3d> result;
+  result.reserve(points->size());
+  for (const auto & p : *points) {
+    result.push_back(p.cast<double>());
+  }
+  return result;
+}
 }  // namespace
 
-AlignmentSource::AlignmentSource(std::vector<Eigen::Vector3d> source_points, double voxel_size)
+AlignmentSource::AlignmentSource(SharedPoints source_points, double voxel_size)
 : points(std::move(source_points))
 {
   ScanFilter::Params filter;
   filter.voxel_size = voxel_size;
-  for (const auto & p : ScanFilter(filter).downsample(points)) {
+  for (const auto & p : ScanFilter(filter).downsample(toDouble(points, "AlignmentSource"))) {
     centroids.push_back(p.cast<float>());
   }
 }
 
-AlignmentTarget::AlignmentTarget(
-  std::vector<Eigen::Vector3d> target_points, const VoxelMomentsMap::Params & params)
+AlignmentTarget::AlignmentTarget(SharedPoints target_points, const VoxelMomentsMap::Params & params)
 : points(std::move(target_points)), distributions(params)
 {
-  distributions.add(points);
+  distributions.add(toDouble(points, "AlignmentTarget"));
 }
 
 Matrix6d floorCovariance(const Matrix6d & information, const Vector6d & sigma)
@@ -88,7 +101,7 @@ SubmapAligner::Result SubmapAligner::align(
   const Pose & estimate, const Pose * verified)
 {
   Result result;
-  if (target.points.empty() || source.centroids.empty()) {
+  if (target.points->empty() || source.centroids.empty()) {
     return result;
   }
   Vector6d floor;
@@ -117,9 +130,9 @@ SubmapAligner::Result SubmapAligner::align(
   const Pose level_pose{Eigen::Vector3d::Zero(), level};
   const BranchAndBoundSearch search(
     std::make_shared<const MultiResolutionVoxelMap>(
-      toCloud(target.points, level), params_.search_map),
+      toCloud(*target.points, level), params_.search_map),
     params_.search);
-  const PointCloud scan = toCloud(source.points, Eigen::Quaterniond::Identity());
+  const PointCloud scan = toCloud(*source.points, Eigen::Quaterniond::Identity());
   double score = 0.0;
   double bar = params_.search.min_score;
   if (found) {
