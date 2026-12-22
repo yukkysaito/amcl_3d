@@ -6,6 +6,8 @@
 //
 //   gnss=true            use /sensing/gnss/pose_with_covariance (gnss_*.csv of the dataset)
 //   gravity=true         use the IMU (imu_*.csv) and the wheel speed (velocity_*.csv)
+//   loops=true           close loops (mapping::LoopDetector)
+//   backend=cpu          cpu | cuda (the loops' alignments)
 //   anchor=true          hold the first submap at its pose
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
 //   bias_mean=0,0,0      [m]
@@ -41,6 +43,8 @@ struct Config
 {
   bool gnss = true;
   bool gravity = true;
+  bool loops = true;
+  std::string backend = "cpu";
   bool anchor = true;
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
   Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
@@ -76,6 +80,10 @@ Config parseConfig(int argc, char ** argv)
       config.gnss = value == "true";
     } else if (key == "gravity") {
       config.gravity = value == "true";
+    } else if (key == "loops") {
+      config.loops = value == "true";
+    } else if (key == "backend") {
+      config.backend = value;
     } else if (key == "anchor") {
       config.anchor = value == "true";
     } else if (key == "bias_sigma") {
@@ -191,13 +199,22 @@ int main(int argc, char ** argv)
     params.gravity = config.gravity;
     params.gnss_bias_mean = config.bias_mean;
     params.gnss_bias_sigma = config.bias_sigma;
-    const auto result = mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
+    mapping::LoopDetector::Params loop_params;
+    loop_params.registration.backend = config.backend == "cuda"
+                                         ? mapping::ScanRegistration::Backend::kCuda
+                                         : mapping::ScanRegistration::Backend::kCpu;
+    mapping::LoopDetector detector(submap_directory, submaps, loop_params);
+    const auto result =
+      config.loops
+        ? mapping::optimizeSubmapsWithLoops(submaps, keyframes, measurements, params, detector)
+        : mapping::optimizeSubmaps(submaps, keyframes, measurements, params);
     const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
     const auto & s = result.summary;
     const Eigen::Vector3d alignment = amcl_3d::logMap(result.gravity_alignment) * 180.0 / M_PI;
     std::printf(
-      "gravity %zu (inliers %zu)  alignment roll %.2f pitch %.2f deg\n", result.gravity_num,
-      result.gravity_inliers, alignment.x(), alignment.y());
+      "gravity %zu (inliers %zu)  alignment roll %.2f pitch %.2f deg  loops %zu (inliers %zu)\n",
+      result.gravity_num, result.gravity_inliers, alignment.x(), alignment.y(), result.loop_num,
+      result.loop_inliers);
     std::printf(
       "submaps %zu  gnss %zu (inliers %zu)  bias %.3f %.3f %.3f\n"
       "optimization: %d rounds, %d iterations, cost %.1f -> %.1f, %.3f s (solve %.3f s)\n",

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "amcl_3d_core/mapping/loop_closure.hpp"
 #include "amcl_3d_core/mapping/pose_graph.hpp"
 #include "amcl_3d_core/mapping/submap_store.hpp"
 #include "amcl_3d_core/types.hpp"
@@ -43,6 +44,7 @@ struct SubmapMeasurements
   std::vector<GnssMeasurement> gnss;
   std::vector<ImuSample> imu;
   std::vector<SpeedSample> speed;
+  std::vector<Loop> loops;  // robust relative poses
 };
 
 /// The up direction of a submap measured by the accelerometer.
@@ -102,6 +104,8 @@ struct SubmapOptimizationResult
   Eigen::Vector3d gnss_bias = Eigen::Vector3d::Zero();
   size_t gnss_num = 0;      // GNSS measurements used
   size_t gnss_inliers = 0;  // of them, within the robust threshold at the optimum
+  size_t loop_num = 0;
+  size_t loop_inliers = 0;  // within the robust threshold at the optimum
   size_t gravity_num = 0;   // submaps with a gravity factor
   size_t gravity_inliers = 0;
   Eigen::Quaterniond gravity_alignment = Eigen::Quaterniond::Identity();
@@ -116,6 +120,14 @@ struct SubmapOptimizationResult
 SubmapOptimizationResult optimizeSubmaps(
   const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
   const SubmapMeasurements & measurements, const SubmapOptimizationParams & params);
+
+/// Loop closure around optimizeSubmaps(): optimizes, finds the loops at the optimized poses (with
+/// those of `measurements`), optimizes with them, and repeats while the loops found change, at
+/// most `rounds` times; the loops of the last round in `loops`.
+SubmapOptimizationResult optimizeSubmapsWithLoops(
+  const std::vector<SubmapInfo> & submaps, const std::vector<Keyframe> & keyframes,
+  SubmapMeasurements measurements, const SubmapOptimizationParams & params, LoopDetector & detector,
+  int rounds = 3, std::vector<Loop> * loops = nullptr);
 
 /// The keyframes moved with their submaps from the origins of `submaps` to `poses` (in the order
 /// of `submaps`).
