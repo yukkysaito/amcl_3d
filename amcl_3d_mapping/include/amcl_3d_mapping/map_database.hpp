@@ -23,7 +23,9 @@ namespace mapping
 ///   map_origin.csv               the map frame's origin (the first session's)
 ///   sessions.csv                 name, submap directory (a row per session, in the order added)
 ///   sessions/<name>/gnss.csv     stamp [ns], x, y, z, covariance (9 values); map frame
-///   sessions/<name>/gravity.csv  submap (index in the session), up x, y, z, samples
+///   sessions/<name>/gravity.csv  per keyframe with IMU samples: submap (index in the session),
+///                                the keyframe's attitude in the submap (qx, qy, qz, qw), the up
+///                                in its body frame (x, y, z), samples
 ///   sessions/<name>/removed.csv  submap (index over the sessions), x, y, z: the centres of the
 ///                                voxels the session's scans saw through, in that submap's frame
 ///   loops.csv                    from, to (submap indices over the sessions, those of the first

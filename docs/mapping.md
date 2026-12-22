@@ -145,13 +145,18 @@ odometry between submaps ──────┘
   are robust factors of the same kind.
 - **Gravity**: each submap's up direction from the accelerometer, the vehicle's own acceleration
   removed (d(speed)/dt along x from the wheel speed, the centripetal speed x yaw rate along y),
-  each sample rotated into the submap frame by its keyframe's attitude, averaged over the submap's
-  time span; against the submap's attitude, it observes roll and pitch, which GNSS positions do
-  not (roll on a straight road). A gravity alignment, one rotation shared by all gravity factors,
-  absorbs the accelerometer's mounting offset (roll and pitch, prior deviation 0.05 rad): the
-  Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the reference's attitude at every stop,
-  whatever the heading. Deviation per submap 0.01 rad (the compensated accelerometer against the
-  reference: 0.56 deg in roll, 0.29 deg in pitch); robust as GNSS.
+  averaged per keyframe in the body frame; against the submap's attitude, it observes roll and
+  pitch, which GNSS positions do not (roll on a straight road). A gravity alignment, one rotation
+  shared by all gravity factors, absorbs the accelerometer's mounting offset (roll and pitch, prior
+  deviation 0.05 rad): the Odaiba vehicle's accelerometer reads 1.6 deg of pitch off the
+  reference's attitude at every stop, whatever the heading. The alignment acts in the body frame,
+  so each keyframe's up is aligned, then rotated into the submap frame by the keyframe's attitude
+  and averaged (one factor per submap, the keyframes weighted by their samples): averaged in the
+  submap frame first, a submap that turns 90 deg puts a 1.6 deg offset 1 deg off. On the Odaiba
+  drive, the keyframes of the submaps turning more than 30 deg are 0.30 deg off the reference's
+  tilt (median; 0.37 deg averaged first), the others 0.35 deg. Deviation per submap 0.01 rad (the
+  compensated accelerometer against the reference: 0.56 deg in roll, 0.29 deg in pitch); robust
+  as GNSS.
 - **Frame**: with GNSS, the GNSS positions define the map frame, and the height offset is given
   (`bias_mean=0,0,<geoid height>`): GNSS alone cannot tell the map's height from the offset.
   Without GNSS that can be used (none, or none within the keyframes' time span), the first

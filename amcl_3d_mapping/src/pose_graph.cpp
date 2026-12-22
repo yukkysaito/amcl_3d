@@ -65,7 +65,7 @@ struct Between
 struct Gravity
 {
   size_t node;
-  Eigen::Vector3d up;  // measured, node frame
+  std::vector<PoseGraph::GravityObservation> observations;  // unit ups, weights summing to 1
   Eigen::Matrix3d information;
   bool robust;
   double weight = 1.0;
@@ -303,11 +303,11 @@ struct PoseGraph::Impl
       cost += 0.5 * r.dot(omega * r);
     }
     for (const auto & f : gravities) {
-      Eigen::Vector3d h, m;
-      const Eigen::Vector3d r = gravityResidual(f, h, m);
+      Eigen::Vector3d h;
+      Eigen::Matrix3d j_alignment;
+      const Eigen::Vector3d r = gravityResidual(f, h, &j_alignment);
       Eigen::Matrix<double, 3, 6> j = Eigen::Matrix<double, 3, 6>::Zero();
-      j.block<3, 3>(0, 3) = skew(h);                // h = R^T e_z, R <- R Exp(w): dh = h x w
-      const Eigen::Matrix3d j_alignment = skew(m);  // m = A u, A <- Exp(d) A: dm = -m x d
+      j.block<3, 3>(0, 3) = skew(h);  // h = R^T e_z, R <- R Exp(w): dh = h x w
       const Eigen::Matrix3d omega = f.weight * f.information;
       addTerm<3, 6, 6>(f.node, j, f.node, j, omega);
       addTerm<3, 3, 6>(alignmentVariable(), j_alignment, f.node, j, omega);
@@ -350,8 +350,8 @@ struct PoseGraph::Impl
       sum += 0.5 * f.weight * r.dot(f.information * r);
     }
     for (const auto & f : gravities) {
-      Eigen::Vector3d h, m;
-      const Eigen::Vector3d r = gravityResidual(f, h, m);
+      Eigen::Vector3d h;
+      const Eigen::Vector3d r = gravityResidual(f, h);
       sum += 0.5 * f.weight * r.dot(f.information * r);
     }
     const Eigen::Vector3d bias_residual = bias - bias_mean;
@@ -367,11 +367,24 @@ struct PoseGraph::Impl
     return sum;
   }
 
-  /// The world's up seen from the node (h = R^T e_z) against the measured up aligned (m = A u).
-  Eigen::Vector3d gravityResidual(const Gravity & f, Eigen::Vector3d & h, Eigen::Vector3d & m) const
+  /// The world's up seen from the node (h = R^T e_z) against the measured ups aligned
+  /// (m = sum of w_k K_k A u_k), and the residual's derivative in the alignment: A <- Exp(d) A
+  /// gives dm = -sum of w_k K_k (A u_k) x d.
+  Eigen::Vector3d gravityResidual(
+    const Gravity & f, Eigen::Vector3d & h, Eigen::Matrix3d * j_alignment = nullptr) const
   {
     h = poses[f.node].orientation.conjugate() * Eigen::Vector3d::UnitZ();
-    m = alignment * f.up;
+    Eigen::Vector3d m = Eigen::Vector3d::Zero();
+    if (j_alignment != nullptr) {
+      j_alignment->setZero();
+    }
+    for (const auto & o : f.observations) {
+      const Eigen::Vector3d aligned = alignment * o.up;
+      m += o.weight * (o.rotation * aligned);
+      if (j_alignment != nullptr) {
+        *j_alignment += o.weight * (o.rotation.toRotationMatrix() * skew(aligned));
+      }
+    }
     return h - m;
   }
 
@@ -391,8 +404,8 @@ struct PoseGraph::Impl
   }
   double robustDistance(const Gravity & f) const
   {
-    Eigen::Vector3d h, m;
-    const Eigen::Vector3d r = gravityResidual(f, h, m);
+    Eigen::Vector3d h;
+    const Eigen::Vector3d r = gravityResidual(f, h);
     return r.dot(f.information * r);
   }
   double robustDistance(const Position & f) const
@@ -463,9 +476,34 @@ void PoseGraph::setPositionBias(const Eigen::Vector3d & mean, const Eigen::Vecto
 }
 
 void PoseGraph::addGravity(
+  size_t node, const std::vector<GravityObservation> & observations,
+  const Eigen::Matrix3d & information, bool robust)
+{
+  double total = 0.0;
+  for (const auto & o : observations) {
+    if (!o.up.allFinite() || !(o.up.norm() > 0.0) || !(o.weight >= 0.0)) {
+      throw std::invalid_argument("PoseGraph::addGravity: an up direction or weight not valid");
+    }
+    total += o.weight;
+  }
+  if (!(total > 0.0)) {
+    throw std::invalid_argument("PoseGraph::addGravity: no observation");
+  }
+  std::vector<GravityObservation> normalized = observations;
+  for (auto & o : normalized) {
+    o.rotation.normalize();
+    o.up.normalize();
+    o.weight /= total;
+  }
+  impl_->gravities.push_back({node, std::move(normalized), information, robust});
+}
+
+void PoseGraph::addGravity(
   size_t node, const Eigen::Vector3d & up, const Eigen::Matrix3d & information, bool robust)
 {
-  impl_->gravities.push_back({node, up.normalized(), information, robust});
+  const std::vector<GravityObservation> observations{
+    GravityObservation{Eigen::Quaterniond::Identity(), up, 1.0}};
+  addGravity(node, observations, information, robust);
 }
 
 void PoseGraph::setGravityAlignment(const Eigen::Vector3d & sigma, const Eigen::Quaterniond & mean)
