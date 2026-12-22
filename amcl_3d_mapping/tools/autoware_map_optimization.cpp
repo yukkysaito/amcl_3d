@@ -41,6 +41,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -380,9 +381,10 @@ int main(int argc, char ** argv)
       matcher = std::make_unique<mapping::MapMatcher>(
         submap_directory, submaps, origin, *reference_map, match_params);
     }
+    mapping::SubmapMeasurements aligned;
     const auto result = mapping::optimizeSubmapsWithAlignments(
-      submaps, keyframes, measurements, params,
-      {config.loops ? &detector : nullptr, matcher.get()});
+      submaps, keyframes, measurements, params, {config.loops ? &detector : nullptr, matcher.get()},
+      3, &aligned);
     const auto moved = mapping::moveKeyframes(submaps, result.poses, keyframes);
     const auto & s = result.summary;
     const Eigen::Vector3d alignment = amcl_3d::logMap(result.gravity_alignment) * 180.0 / M_PI;
@@ -416,14 +418,36 @@ int main(int argc, char ** argv)
       options::checkWritten(keyframe_file, output + "/keyframes.csv");
     }
     if (config.map) {
-      const bool rays_needed = reference_map || config.moving;
-      std::unique_ptr<KeyframeRays> rays;
-      if (rays_needed) {
-        rays = std::make_unique<KeyframeRays>(dataset, moved, config.sensor, config.scans);
-      }
       if (reference_map) {
-        updateMap(origin, *rays, *reference_map, config.region, output + "/map");
+        // only the keyframes of the submaps held to the map (by a match within 0.3 m and 0.01 rad
+        // of the optimized pose): the others rest on the odometry alone, and a drive off the map
+        // would write its points where they are not
+        std::set<int> held;
+        for (const auto & m : aligned.map_matches) {
+          const Pose & pose = result.poses[m.submap];
+          if (
+            (pose.position - m.pose.position).norm() <= 0.3 &&
+            pose.orientation.angularDistance(m.pose.orientation) <= 0.01) {
+            held.insert(submaps[m.submap].id);
+          }
+        }
+        std::vector<mapping::Keyframe> used;
+        std::copy_if(moved.begin(), moved.end(), std::back_inserter(used), [&](const auto & k) {
+          return held.count(k.submap) > 0;
+        });
+        if (used.empty()) {
+          throw std::runtime_error("no submap is aligned to the reference map: not updated");
+        }
+        std::printf(
+          "update from the %zu keyframes of the %zu submaps held to the map\n", used.size(),
+          held.size());
+        const KeyframeRays rays(dataset, used, config.sensor, config.scans);
+        updateMap(origin, rays, *reference_map, config.region, output + "/map");
       } else {
+        std::unique_ptr<KeyframeRays> rays;
+        if (config.moving) {
+          rays = std::make_unique<KeyframeRays>(dataset, moved, config.sensor, config.scans);
+        }
         writeMap(
           submap_directory, submaps, result.poses, rays.get(), config.region, output + "/map");
       }

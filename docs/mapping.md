@@ -607,7 +607,12 @@ submaps (P1) ──> map matches ──> optimizeSubmaps (odometry, gravity, mat
 - **Graph**: the matches are robust priors on the submap poses (`PoseGraph::addPrior(...,
   robust)`), weighted by graduated non-convexity as GNSS and loops: where the place changed, the
   match keeps fewer points or fails, and the odometry bridges. The map defines the frame (no
-  anchor); GNSS is not needed.
+  anchor). GNSS is needed when the odometry starts far from the map (the first submap is
+  searched within 15 m and 3 m in height; an odometry started before the localization was
+  initialized is off by much more).
+- **Only the submaps held to the map** (a match within 0.3 m and 0.01 rad of the optimized pose)
+  give the rays: the others rest on the odometry alone. With none, the map is not updated (an
+  error): a drive off the map would write its points where they are not.
 - **Changes** ([`MapChangeDetector`](../amcl_3d_mapping/include/amcl_3d_mapping/map_change.hpp),
   P5's, with the voxels added too), 0.5 m voxels, region by region:
   - a map voxel is removed if at least 3 scans saw it, none hit it, and no neighbour is
@@ -627,6 +632,7 @@ submaps (P1) ──> map matches ──> optimizeSubmaps (odometry, gravity, mat
 ./autoware_map_optimization <dataset_dir> <output_dir>/submaps <update_dir> \
   reference_map=<autoware_map_dir> gnss=false scans=raw backend=cuda
 # <update_dir>/map: the updated map; <update_dir>/map/changes.csv
+# with GNSS when the odometry starts far from the map: gnss=true height=geoid bias_sigma=10,10,10
 ```
 
 ### Results (P4)
@@ -649,6 +655,18 @@ the area (36 052 tiles), on an RTX 4090 and 20 threads:
   against a map from an earlier season, or pruned.
 - The localizer on the updated map: horizontal RMSE 0.071 m against 0.074 m on the original
   (`autoware_evaluation`, the same drive).
+
+That drive's data is gone. The 14:27 drive of 2026-11-24 (388 submaps, against the area's map of
+12 193 tiles, Autoware's scans: the dataset has no raw sweeps), with the search only for the
+first submap of a run of matches and the rays only of the submaps held to the map:
+
+- Without GNSS: its odometry started 140 m off in height (before the localization was
+  initialized); no submap matched, and the update stopped with an error. Before that rule, it
+  wrote a million points of the drive, 140 m off, into 1589 tiles.
+- With GNSS (`height=geoid`, the offset free): 362 submaps matched (355 inliers); the keyframes
+  0.074 m horizontally and 0.062 m vertically (medians) from the localization (p95 0.355 /
+  0.143 m). The 6027 keyframes of the 355 held submaps found 33 000 voxels removed and 35 000
+  added: 850 of 12 206 tiles updated (13 new). 190 s, 0.46 GB.
 
 **Synthetic changes**, to have a ground truth: in a copy of the map along the drive, 15 objects
 deleted (their points above 0.3 m in 4 x 4 m columns, 5-25 m from the road; 28 000 points) and
