@@ -155,10 +155,10 @@ Pose alignToGnss(const Session & session, double min_extent = 50.0);
 /// the map matches (robust priors in the frame of an existing map) by those indices. The sessions
 /// share the GNSS offset and the accelerometer's alignment (one vehicle). The anchor is the first
 /// session's; each other session without GNSS measurements is held loosely at its first submap
-/// (session_*_sigma); neither for a session with map matches (the map's frame is its). The optimization starts from `initial` (a
-/// pose per submap; by default their origins, each session with GNSS moved by alignToGnss()). With
-/// `fixed` (a flag per submap), the fixed submaps stay at `initial`: only the factors of the others
-/// are optimized (a part of a large map).
+/// (session_*_sigma); neither for a session with map matches (the map's frame is its). The
+/// optimization starts from `initial` (a pose per submap; by default their origins, each session
+/// with GNSS moved by alignToGnss()). With `fixed` (a flag per submap), the fixed submaps stay at
+/// `initial`: only the factors of the others are optimized (a part of a large map).
 SubmapOptimizationResult optimizeSessions(
   const std::vector<Session> & sessions, const std::vector<Loop> & loops,
   const std::vector<MapMatch> & map_matches, const SubmapOptimizationParams & params,
