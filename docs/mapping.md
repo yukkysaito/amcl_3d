@@ -1,16 +1,16 @@
 # Mapping
 
-Offline map building from a vehicle's LiDAR, wheel speed and IMU, and the update of an existing
-map, in `amcl_3d_core`'s `amcl_3d_mapping` library (plain C++, Eigen and PCL as the core, the same
-optional CUDA backend). It is built in phases, each evaluated before the next:
+Offline map building from a vehicle's LiDAR, wheel speed and IMU, in `amcl_3d_core`'s
+`amcl_3d_mapping` library (plain C++, Eigen and PCL as the core, the same optional CUDA backend).
+It is built in phases, each evaluated before the next:
 
 | phase | content | status |
 |---|---|---|
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
 | P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
-| P4 | update of an existing map: changed regions found by the localizer, rebuilt tiles only | planned |
-| P5 | removal of moving objects, scale tests (10 km x 10 km) | planned |
+| P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | |
+| P5 | removal of moving objects; scale (10 km x 10 km) | this document |
 
 Odometry drifts (below, mostly in roll and pitch, which turn into height); P1 makes each submap
 locally consistent, and the later phases make the map globally consistent.
@@ -226,9 +226,10 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 - **Candidates** ([`LoopDetector`](../amcl_3d_core/include/amcl_3d_core/mapping/loop_closure.hpp)):
   for each submap, the nearest earlier one within 30 m (horizontally, at the current estimate)
   and at least 100 m back along the path; nearer ones the odometry relates already.
-- **Alignment**: the points of the later submap (0.5 m voxel centroids) to the distributions of
-  the earlier one (1 m), `ScanRegistration` as the odometry's (on the CPU or CUDA), from the
-  current relative pose.
+- **Alignment** ([`SubmapAligner`](../amcl_3d_core/include/amcl_3d_core/mapping/submap_alignment.hpp)):
+  the points of the later submap (0.5 m voxel centroids) to the
+  distributions of the earlier one (1 m), `ScanRegistration` as the odometry's (on the CPU or
+  CUDA), from the current relative pose.
 - **Global search**: `BranchAndBoundSearch` (the localizer's 3D-BBS-like search) over 15 m and
   every yaw, in the earlier submap's frame levelled by its roll and pitch, with the roll and pitch
   of the later one from the poses. It runs for every candidate, with the alignment's score as the
@@ -242,8 +243,8 @@ optimized poses ──> candidates ──> align (from the estimate) ──> glo
 - **Information**: the alignment's Hessian claims millimetres (thousands of points, as if
   independent), which would let one loop override the odometry; its covariance gets a floor of
   0.05 m and 2 mrad (`floorCovariance`: H^-1 + S^2, also for a singular H).
-- **Rounds**: optimize, find loops at the optimized poses, optimize with them; repeat while the
-  loops change (at most 3 rounds). A loop verified before and aligned again within 0.5 m of where
+- **Rounds** (`optimizeSubmapsWithAlignments`): optimize, find loops at the optimized poses,
+  optimize with them; repeat while the loops change (at most 3 rounds). A loop verified before and aligned again within 0.5 m of where
   it was is not searched again.
 
 ```bash
@@ -259,16 +260,108 @@ the azimuth made the drift worse in either direction of the sweep.
 
 ### Results (P3)
 
-KITTI 06 (1101 scans, 1.2 km, the road driven out, back on the other side and out again):
+KITTI 06 (1101 scans, 1.2 km, the road driven out, back on the other side and out again), 05
+(2761 scans, 2.2 km) and 00 (4541 scans, 3.7 km, many revisits). ATE both from the same first
+pose, and after the best rigid alignment (Umeyama, as SLAM benchmarks report it):
 
-| keyframes against the ground truth | ATE rmse / max | drift over 100 m | over 400 m |
-|---|---|---|---|
-| odometry | 1.70 / 4.2 m | 0.47 %, 0.13 deg | 0.22 %, 0.08 deg |
-| + loops | 1.21 / 2.5 m | 0.51 %, 0.13 deg | 0.29 %, 0.07 deg |
+| keyframes against the ground truth | ATE rmse / max | ATE aligned | drift over 100 m | over 400 m |
+|---|---|---|---|---|
+| 06 odometry | 1.70 / 4.2 m | 0.41 m | 0.47 %, 0.13 deg | 0.22 %, 0.08 deg |
+| 06 + loops (33, all inliers) | 1.21 / 2.5 m | **0.26 m** | 0.51 %, 0.13 deg | 0.29 %, 0.07 deg |
+| 05 odometry | 4.02 / 8.6 m | 1.68 m | 0.43 %, 0.19 deg | 0.21 %, 0.12 deg |
+| 05 + loops (24, all inliers) | 0.87 / 1.5 m | **0.24 m** | 0.49 %, 0.16 deg | 0.31 %, 0.05 deg |
+| 00 odometry | 9.64 / 18.7 m | 4.97 m | 0.75 %, 0.36 deg | 0.43 %, 0.16 deg |
+| 00 + loops (40, 39 inliers) | 6.06 / 10.8 m | **0.79 m** | 0.81 %, 0.34 deg | 0.56 %, 0.11 deg |
 
 - 33 loops, all inliers, aligned to 0.1 m and 0.1 deg of the ground truth (both directions of
   the road, 6-18 m apart). The search took 18 s in all (0.5 s per candidate in the first round).
-- The remaining error is a heading 0.43 deg off from the start on (y grows with x): the loops
-  make the map consistent with itself but cannot observe the heading of the first stretch.
+- The remaining error from the first pose is the attitude of the first stretch (06: a heading
+  0.43 deg off; 00: a tilt, 4.3 m of height at the far end): the loops make the map consistent
+  with itself but cannot observe it. Aligned, it is gone.
+- 00's one rejected loop matched the road in the opposite direction, rotated 180 deg and 11 m
+  off; graduated non-convexity dropped it. The others are within 0.2-1.8 m and 1 deg of the
+  ground truth's relative poses (KITTI's ground truth itself is off by decimetres at revisits).
 - Odaiba: one revisit (a crossing), found and kept; no false loop. GNSS already bounds the drift
   there.
+
+## Moving objects (P5)
+
+A new map is assembled from every keyframe's scan, so what drove or walked by while the map was
+recorded is in it: trails of vehicles along the lanes, people on the pavements. With `moving=true`
+the drive's own scans are ray cast through the new map, and what they see through is left out of
+the tiles (`writeTileMap`'s `keep`):
+
+- **Occupancy** ([`MapChangeDetector`](../amcl_3d_core/include/amcl_3d_core/mapping/map_change.hpp)):
+  each voxel of the map counts the scans that hit it and the scans whose rays pass through it
+  (Amanatides-Woo traversal); the last metre of a ray does not count as passing through, and
+  rays are cut at 60 m. Every voxel of the map is hit by some scan; a moving vehicle's voxels
+  only by the few scans while it was there, and seen through by those before and after. A voxel
+  seen by at least 3 scans is a candidate if at most 20 % of them hit it (foliage is seen through
+  between its hits, but is hit by more of them).
+- **Erosion**: a candidate is removed if no neighbour (26) is unobserved space (DUFOMap's
+  erosion, Duberg et al. 2024): a ray that grazes the ground passes through the ground's voxels
+  for metres before it hits (7.5 m of a 0.5 m layer at 30 m from 2 m high), but never below the
+  ground; nor behind a wall.
+- The voxels are 0.25 m: what stood on the ground keeps its lowest voxel layer (next to the
+  ground's, which is hit), and finer voxels make that layer thinner.
+  Ignoring the map's voxels below in the erosion instead took more of the vehicles but holes in
+  the ground where it fills two layers (2.3 % of it);
+- A vehicle parked for the whole drive is static for the scans and stays, as in Autoware's maps.
+- **Scans**: Autoware's localization input is sampled down to 1500 points per scan, too few to
+  see a surface hit; `scans=raw` uses the LiDAR sweeps decoded from the packets, deskewed with the
+  twists. The rays start at one origin per scan (`sensor`, the base frame): the concatenated
+  cloud no longer tells which LiDAR saw a point.
+
+```bash
+./autoware_map_optimization <dataset_dir> <output_dir>/submaps <map_dir> moving=true scans=raw backend=cuda
+```
+
+### Results (P5, moving objects)
+
+**Synthetic vehicles**, for a ground truth: in the November drive's raw sweeps (1542 keyframes at
+poses aligned to the Autoware map of the area), 4.5 x 1.8 x 1.5 m vehicles ray cast into the scans
+every 25 s, three kinds 3.5 m to the side of the path: oncoming at 8 m/s, overtaking at 12 m/s,
+and one keeping 12 m ahead of the ego vehicle. The map is the 0.2 m centroids of all the scans
+(14 M points, 2.8 % of the vehicles). Static points: within 0.15 m of the Autoware map of the
+area, and not of a vehicle.
+
+| voxel | vehicles removed (oncoming / overtaking / with the ego) | static points removed (ground / 0.3-3 m / above) |
+|---|---|---|
+| 0.5 m | 55 % (58 / 57 / 52) | 0.09 % (0.18 / 0.06 / 0.06) |
+| **0.25 m** | **82 %** (83 / 84 / 81) | **0.58 %** (0.47 / 0.67 / 0.58) |
+| 0.2 m | 86 % (88 / 87 / 86) | 0.88 % (0.43 / 1.19 / 0.92) |
+
+**The drive itself** (submaps from Autoware's 1500-point scans, the rays from the raw sweeps,
+1.3 M points at the matched poses): 8.3 % of the map removed, half of it 0.4-2.5 m above the
+ground (the vehicles' height). 2.6 % of the points within 0.15 m of the Autoware map were removed
+too, more than with the dense map above: a sparse map's points stand for few hits each.
+114 s for the removal (1542 keyframes, 20 threads), 0.3 s to write the tiles.
+
+- The removal needs the dense scans (`scans=raw`).
+- It runs region by region (below, Scale), so the memory does not grow with the map.
+
+## Scale (P5)
+
+What grows with the map, and how it is bounded for 10 km x 10 km (500 km of road, 25 000
+submaps):
+
+- **Pose graph**: one sparse factorization, 17 s with 5 000 loops on the synthetic grid (P2's
+  Scale); 100 000 submaps took 174 s and 1 GB.
+- **Odometry and submaps**: the local map is the last 100 m; submaps are written to disk.
+- **Loop closure**: the candidates from a grid of the submap origins (not every earlier submap
+  per submap); at most 256 submaps kept prepared for the alignment (least recently used dropped,
+  `LoopDetector::Params::cache_size`). KITTI 00 and 05 found the same loops as before.
+- **Moving objects**: `detectByRegion` runs the change detector per square region
+  (`region=500` m): a region reads the map's points within it and a margin of two voxels, and the
+  scans that reach it; the removals are the same as at once (a test, and the drive below:
+  identical tiles). A scan is read by each region it reaches (more often with small
+  regions).
+- **Tiles**: written out of core (per-tile files), as before.
+
+| November drive (1.9 km) | time | peak memory |
+|---|---|---|
+| moving objects, all at once | 94 s | 0.70 GB |
+| moving objects, region 500 m | 90 s | 0.60 GB |
+
+The removed voxels are kept for the whole map until the tiles are written: a small fraction of
+the map (8 % of the voxels on this drive).

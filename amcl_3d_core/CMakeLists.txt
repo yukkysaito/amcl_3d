@@ -53,6 +53,7 @@ add_library(${PROJECT_NAME} SHARED
   src/particle_clustering.cpp
   src/particle_filter.cpp
   src/particle_set.cpp
+  src/pcd_io.cpp
   src/point_cloud_likelihood/likelihood_field.cpp
   src/point_cloud_likelihood/ndt_likelihood.cpp
   src/point_cloud_likelihood/ndt_lookup.cpp
@@ -102,8 +103,10 @@ endif()
 add_library(amcl_3d_mapping SHARED
   src/mapping/lidar_odometry.cpp
   src/mapping/loop_closure.cpp
+  src/mapping/map_change.cpp
   src/mapping/pose_graph.cpp
   src/mapping/scan_registration.cpp
+  src/mapping/submap_alignment.cpp
   src/mapping/submap_optimization.cpp
   src/mapping/submap_store.cpp
   src/mapping/voxel_moments_map.cpp

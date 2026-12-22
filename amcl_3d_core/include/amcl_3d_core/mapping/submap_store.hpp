@@ -3,6 +3,7 @@
 
 #include <Eigen/Core>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -99,7 +100,8 @@ std::vector<Eigen::Vector3f> readSubmapPoints(const std::string & directory, int
 /// into an Autoware divided point cloud map: <output>/pointcloud_map.pcd/<prefix>_<x>_<y>.pcd
 /// tiles of tile_size, absolute coordinates (the origin added), the points the centroids of
 /// voxel_size voxels, and <output>/pointcloud_map_metadata.yaml. Out of core: the points go
-/// through per-tile files, so the memory is bounded by the largest tile, not the map.
+/// through per-tile files, so the memory is bounded by the largest tile, not the map. With
+/// `keep`, only the points (map frame) it accepts (moving objects removed: MapChangeDetector).
 struct TileMapParams
 {
   double tile_size = 20.0;  // [m]
@@ -113,7 +115,8 @@ struct TileMapStatistics
 };
 TileMapStatistics writeTileMap(
   const std::string & submap_directory, const std::string & output_directory,
-  const TileMapParams & params, const std::unordered_map<int, Pose> * poses = nullptr);
+  const TileMapParams & params, const std::unordered_map<int, Pose> * poses = nullptr,
+  const std::function<bool(const Eigen::Vector3d &)> & keep = nullptr);
 
 }  // namespace mapping
 }  // namespace amcl_3d

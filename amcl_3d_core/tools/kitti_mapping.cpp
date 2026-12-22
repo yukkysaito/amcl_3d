@@ -89,7 +89,8 @@ Config parseConfig(int argc, char ** argv)
 }
 
 /// Errors of the keyframes against the ground truth: the absolute trajectory error (RMSE of the
-/// positions, both starting at the same pose) and the drift over 100 and 400 m.
+/// positions, both starting at the same pose; and after the best rigid alignment) and the drift
+/// over 100 and 400 m.
 void printErrors(
   const std::string & name, const std::vector<mapping::Keyframe> & keyframes,
   const std::unordered_map<int64_t, size_t> & frame_of, const kitti::Sequence & sequence)
@@ -106,8 +107,9 @@ void printErrors(
     largest = std::max(largest, e);
   }
   std::printf(
-    "%-9s ATE rmse %.3f m max %.3f m", name.c_str(),
-    std::sqrt(squared / static_cast<double>(keyframes.size())), largest);
+    "%-9s ATE rmse %.3f m max %.3f m (aligned %.3f m)", name.c_str(),
+    std::sqrt(squared / static_cast<double>(keyframes.size())), largest,
+    trajectory_metrics::alignedRmse(truth, estimate));
   for (const double segment : {100.0, 400.0}) {
     const auto d = trajectory_metrics::drift(truth, estimate, segment);
     std::printf("  drift/%.0fm %.3f %% %.3f deg/100m", segment, d.translation, d.rotation);
@@ -189,9 +191,9 @@ int main(int argc, char ** argv)
     params.gravity = false;
     const auto plain = mapping::optimizeSubmaps(submaps, keyframes, {}, params);
     mapping::LoopDetector::Params loop_params;
-    loop_params.registration.backend = backend;
-    loop_params.registration.thread_num = config.threads;
-    loop_params.search.thread_num = config.threads;
+    loop_params.alignment.registration.backend = backend;
+    loop_params.alignment.registration.thread_num = config.threads;
+    loop_params.alignment.search.thread_num = config.threads;
     mapping::LoopDetector detector(submap_directory, submaps, loop_params);
     std::vector<mapping::Loop> loops;
     const auto start = std::chrono::steady_clock::now();

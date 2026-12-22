@@ -2,17 +2,20 @@
 
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "amcl_3d_core/map/cuda_distance_field_map.hpp"
 #include "amcl_3d_core/mapping/lidar_odometry.hpp"
 #include "amcl_3d_core/mapping/loop_closure.hpp"
+#include "amcl_3d_core/mapping/map_change.hpp"
 #include "amcl_3d_core/mapping/pose_graph.hpp"
 #include "amcl_3d_core/mapping/scan_registration.hpp"
 #include "amcl_3d_core/mapping/submap_optimization.hpp"
@@ -679,4 +682,202 @@ TEST(LoopClosure, SearchesARevisitFarFromTheEstimate)
   Vector6d drift;
   drift << 8.0, 5.0, 0.0, 0.0, 0.0, 0.5;
   expectLoop(drift, true);
+}
+
+namespace
+{
+struct Box
+{
+  Eigen::Vector3d lower;
+  Eigen::Vector3d upper;
+};
+
+/// Points every `spacing` on the surface of a box.
+std::vector<Eigen::Vector3d> surface(const Box & box, double spacing)
+{
+  std::vector<Eigen::Vector3d> points;
+  const Eigen::Vector3d size = box.upper - box.lower;
+  for (double a = 0.0; a <= size.x(); a += spacing) {
+    for (double b = 0.0; b <= size.y(); b += spacing) {
+      points.push_back(box.lower + Eigen::Vector3d(a, b, size.z()));
+    }
+    for (double c = 0.0; c <= size.z(); c += spacing) {
+      points.push_back(box.lower + Eigen::Vector3d(a, 0.0, c));
+      points.push_back(box.lower + Eigen::Vector3d(a, size.y(), c));
+    }
+  }
+  for (double b = 0.0; b <= size.y(); b += spacing) {
+    for (double c = 0.0; c <= size.z(); c += spacing) {
+      points.push_back(box.lower + Eigen::Vector3d(0.0, b, c));
+      points.push_back(box.lower + Eigen::Vector3d(size.x(), b, c));
+    }
+  }
+  return points;
+}
+
+/// The points a LiDAR at `origin` sees of the ground (z = 0) and `boxes` (every 0.5 deg of
+/// azimuth, every 1 deg of elevation from -25 to 15 deg, up to 60 m).
+mapping::ScanRays raycast(const Eigen::Vector3d & origin, const std::vector<Box> & boxes)
+{
+  mapping::ScanRays rays;
+  rays.origin = origin;
+  for (double azimuth = 0.0; azimuth < 360.0; azimuth += 0.5) {
+    for (double elevation = -25.0; elevation <= 15.0; elevation += 1.0) {
+      const double a = azimuth * M_PI / 180.0, e = elevation * M_PI / 180.0;
+      const Eigen::Vector3d d(std::cos(e) * std::cos(a), std::cos(e) * std::sin(a), std::sin(e));
+      double nearest = 60.0;
+      if (d.z() < 0.0) {
+        nearest = std::min(nearest, -origin.z() / d.z());
+      }
+      for (const auto & box : boxes) {  // slabs
+        double enter = 0.0, leave = nearest;
+        for (int axis = 0; axis < 3; ++axis) {
+          double t0 = (box.lower[axis] - origin[axis]) / d[axis];
+          double t1 = (box.upper[axis] - origin[axis]) / d[axis];
+          enter = std::max(enter, std::min(t0, t1));
+          leave = std::min(leave, std::max(t0, t1));
+        }
+        if (enter <= leave) {
+          nearest = enter;
+        }
+      }
+      if (nearest < 60.0) {
+        rays.points.push_back(origin + nearest * d);
+      }
+    }
+  }
+  return rays;
+}
+
+bool inside(const Eigen::Vector3d & p, const Box & box, double margin)
+{
+  return (p.array() >= box.lower.array() - margin).all() &&
+         (p.array() <= box.upper.array() + margin).all();
+}
+}  // namespace
+
+// A wall and the ground stay; a box of the map that is gone now is removed, and only that (a new
+// box, which the map does not hold, changes nothing of it).
+TEST(MapChange, RemovesWhatIsGone)
+{
+  const Box wall{{-30.0, 15.0, 0.0}, {30.0, 15.5, 5.0}};
+  const Box gone{{4.0, -7.0, 0.0}, {6.0, -5.0, 2.0}};
+  const Box fresh{{-6.0, -7.0, 0.0}, {-4.0, -5.0, 2.0}};
+  std::vector<Eigen::Vector3d> map = surface(wall, 0.1);
+  const auto gone_points = surface(gone, 0.1);
+  map.insert(map.end(), gone_points.begin(), gone_points.end());
+  for (double x = -80.0; x <= 80.0; x += 0.2) {  // as far as the rays reach
+    for (double y = -60.0; y <= 60.0; y += 0.2) {
+      map.emplace_back(x, y, 0.0);
+    }
+  }
+  mapping::MapChangeDetector detector(mapping::MapChangeDetector::Params{});
+  detector.addMap(map);
+  const auto changes = detector.detect(21, [&](size_t i) {
+    return raycast(Eigen::Vector3d(-20.0 + 2.0 * i, 0.0, 2.0), {wall, fresh});
+  });
+  // removed: only the box that is gone, its sides above the ground's voxels (not its top: no ray
+  // hits anything beyond it at that height, so the space above it stays unobserved)
+  size_t removed_high = 0;
+  for (const auto & v : changes.removed) {
+    const Eigen::Vector3d center = (v.cast<double>() + Eigen::Vector3d::Constant(0.5)) * 0.5;
+    EXPECT_TRUE(inside(center, gone, 0.5)) << center.transpose();
+    removed_high += center.z() > 1.0 && center.z() < 2.0 ? 1 : 0;
+  }
+  EXPECT_GE(removed_high, 12u);  // of the 24 voxels of its sides from 1 to 2 m
+}
+
+// The map built from the scans themselves: a vehicle that drives by is removed (it is seen through
+// where it was), the wall, a parked vehicle and the ground stay.
+TEST(MapChange, RemovesWhatMovedThroughTheMapOfTheScans)
+{
+  const Box wall{{-30.0, 15.0, 0.0}, {30.0, 15.5, 5.0}};
+  const Box parked{{-3.0, 8.0, 0.0}, {1.5, 9.8, 1.5}};
+  auto vehicle = [](size_t i) {  // oncoming, 4 m per scan
+    const double x = 30.0 - 4.0 * i;
+    return Box{{x, -6.0, 0.0}, {x + 4.5, -4.2, 1.5}};
+  };
+  std::vector<mapping::ScanRays> scans;
+  for (size_t i = 0; i < 16; ++i) {
+    scans.push_back(
+      raycast(Eigen::Vector3d(-15.0 + 2.0 * i, 0.0, 2.0), {wall, parked, vehicle(i)}));
+  }
+  std::vector<Eigen::Vector3d> map;
+  for (const auto & scan : scans) {
+    map.insert(map.end(), scan.points.begin(), scan.points.end());
+  }
+  mapping::MapChangeDetector::Params params;
+  params.voxel_size = 0.25;
+  params.max_removed_occupancy = 0.2;
+  mapping::MapChangeDetector detector(params);
+  detector.addMap(map);
+  const auto changes = detector.detect(scans.size(), [&](size_t i) { return scans[i]; });
+  std::set<std::array<int, 3>> removed;
+  for (const auto & v : changes.removed) {
+    removed.insert({v.x(), v.y(), v.z()});
+  }
+  const Box swept{{-60.0, -6.0, 0.0}, {60.0, -4.2, 1.5}};  // where the vehicle drove
+  size_t vehicle_points = 0, vehicle_removed = 0;
+  for (const auto & p : map) {
+    const Eigen::Vector3i v = detector.voxelOf(p);
+    const bool is_removed = removed.count({v.x(), v.y(), v.z()}) > 0;
+    if (p.z() > 0.01 && inside(p, swept, 0.01)) {  // the vehicle; its lowest voxel may stay
+      vehicle_points += p.z() > 0.5 ? 1 : 0;
+      vehicle_removed += p.z() > 0.5 && is_removed ? 1 : 0;
+    } else {
+      EXPECT_FALSE(is_removed) << p.transpose();  // the ground, the wall, the parked vehicle
+    }
+  }
+  ASSERT_GT(vehicle_points, 0u);
+  EXPECT_GT(vehicle_removed, vehicle_points * 7 / 10)
+    << vehicle_removed << " of " << vehicle_points;
+}
+
+// Region by region, the same changes as at once.
+TEST(MapChange, FindsTheSameChangesRegionByRegion)
+{
+  const Box wall{{-30.0, 15.0, 0.0}, {30.0, 15.5, 5.0}};
+  const Box gone{{4.0, -7.0, 0.0}, {6.0, -5.0, 2.0}};
+  const Box fresh{{-6.0, -7.0, 0.0}, {-4.0, -5.0, 2.0}};
+  std::vector<Eigen::Vector3d> map = surface(wall, 0.1);
+  const auto gone_points = surface(gone, 0.1);
+  map.insert(map.end(), gone_points.begin(), gone_points.end());
+  for (double x = -80.0; x <= 80.0; x += 0.2) {
+    for (double y = -60.0; y <= 60.0; y += 0.2) {
+      map.emplace_back(x, y, 0.0);
+    }
+  }
+  std::vector<mapping::ScanRays> scans;
+  std::vector<Eigen::Vector3d> origins;
+  for (size_t i = 0; i < 21; ++i) {
+    scans.push_back(raycast(Eigen::Vector3d(-20.0 + 2.0 * i, 0.0, 2.0), {wall, fresh}));
+    origins.push_back(scans.back().origin);
+  }
+  const mapping::MapChangeDetector::Params params;
+  mapping::MapChangeDetector detector(params);
+  detector.addMap(map);
+  auto scan = [&](size_t i) { return scans[i]; };
+  const auto at_once = detector.detect(scans.size(), scan);
+  const auto by_region = mapping::detectByRegion(
+    params, 7.0, origins,  // not a multiple of the voxels
+    [&](const Eigen::AlignedBox2d & box) {
+      std::vector<Eigen::Vector3d> inside;
+      for (const auto & p : map) {
+        if (box.contains(p.head<2>())) {
+          inside.push_back(p);
+        }
+      }
+      return inside;
+    },
+    scan);
+  auto sorted = [](std::vector<Eigen::Vector3i> voxels) {
+    std::vector<std::array<int, 3>> keys;
+    for (const auto & v : voxels) {
+      keys.push_back({v.x(), v.y(), v.z()});
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+  };
+  ASSERT_FALSE(at_once.removed.empty());
+  EXPECT_EQ(sorted(by_region.removed), sorted(at_once.removed));
 }

@@ -1,6 +1,7 @@
 // Trajectory metrics shared by the mapping tools.
 #pragma once
 
+#include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -52,5 +53,39 @@ inline Drift drift(
     result.rotation /= static_cast<double>(result.pairs);
   }
   return result;
+}
+/// RMSE of the positions after the rigid motion that best fits `estimate` to `reference`
+/// (Umeyama, without scale): the absolute trajectory error as SLAM benchmarks report it, which a
+/// tilt at the start does not inflate.
+inline double alignedRmse(const std::vector<Pose> & reference, const std::vector<Pose> & estimate)
+{
+  const size_t n = std::min(reference.size(), estimate.size());
+  if (n == 0) {
+    return 0.0;
+  }
+  Eigen::Vector3d mean_reference = Eigen::Vector3d::Zero(), mean_estimate = Eigen::Vector3d::Zero();
+  for (size_t i = 0; i < n; ++i) {
+    mean_reference += reference[i].position;
+    mean_estimate += estimate[i].position;
+  }
+  mean_reference /= static_cast<double>(n);
+  mean_estimate /= static_cast<double>(n);
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  for (size_t i = 0; i < n; ++i) {
+    covariance +=
+      (reference[i].position - mean_reference) * (estimate[i].position - mean_estimate).transpose();
+  }
+  const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
+    covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
+  Eigen::Matrix3d sign = Eigen::Matrix3d::Identity();
+  sign(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0.0 ? -1.0 : 1.0;
+  const Eigen::Matrix3d rotation = svd.matrixU() * sign * svd.matrixV().transpose();
+  double squared = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    squared +=
+      (rotation * (estimate[i].position - mean_estimate) + mean_reference - reference[i].position)
+        .squaredNorm();
+  }
+  return std::sqrt(squared / static_cast<double>(n));
 }
 }  // namespace trajectory_metrics
