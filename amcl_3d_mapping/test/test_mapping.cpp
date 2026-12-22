@@ -23,10 +23,12 @@
 #include "amcl_3d_mapping/loop_closure.hpp"
 #include "amcl_3d_mapping/map_change.hpp"
 #include "amcl_3d_mapping/map_database.hpp"
+#include "amcl_3d_mapping/map_matching.hpp"
 #include "amcl_3d_mapping/pose_graph.hpp"
 #include "amcl_3d_mapping/scan_registration.hpp"
 #include "amcl_3d_mapping/submap_optimization.hpp"
 #include "amcl_3d_mapping/submap_store.hpp"
+#include "amcl_3d_mapping/tile_map.hpp"
 #include "amcl_3d_mapping/voxel_moments_map.hpp"
 
 using amcl_3d::Pose;
@@ -438,6 +440,35 @@ TEST(PoseGraph, DropsOutlyingPositions)
   }
 }
 
+// Poses measured in a map's frame (the map matches), some of them far off: dropped as the
+// positions are.
+TEST(PoseGraph, DropsOutlyingPriors)
+{
+  const auto truth = curve(40);
+  Vector6d step;
+  step << 0.2, 0.0, 0.0, 0.0, 0.0, 0.004;
+  mapping::PoseGraph graph(mapping::PoseGraph::Params{});
+  for (const auto & p : drifted(truth, step)) {
+    graph.addNode(p);
+  }
+  for (size_t i = 1; i < truth.size(); ++i) {
+    graph.addBetween(i - 1, i, relative(truth[i - 1], truth[i]), information(0.05, 0.001));
+  }
+  Vector6d wrong;
+  wrong << 3.0, -2.0, 0.5, 0.0, 0.0, 0.1;
+  for (size_t i = 0; i < truth.size(); ++i) {
+    const bool outlier = i % 5 == 3;
+    graph.addPrior(
+      i, outlier ? amcl_3d::retract(truth[i], wrong) : truth[i], information(0.05, 0.002), true);
+  }
+  graph.optimize();
+  const auto inliers = graph.priorInliers();
+  for (size_t i = 0; i < truth.size(); ++i) {
+    EXPECT_EQ(inliers[i], i % 5 != 3) << i;
+  }
+  EXPECT_LT(largestError(graph, truth), 0.01);
+}
+
 TEST(PoseGraph, EstimatesThePositionBias)
 {
   const auto truth = curve(30);
@@ -793,7 +824,7 @@ TEST(SubmapOptimization, HoldsTheFixedSessions)
   initial[1].position.y() = 0.3;  // held there
   const std::vector<bool> fixed{true, true, false, false};
   const auto result = mapping::optimizeSessions(
-    sessions, {loop}, mapping::SubmapOptimizationParams{}, &initial, &fixed);
+    sessions, {loop}, {}, mapping::SubmapOptimizationParams{}, &initial, &fixed);
   ASSERT_EQ(result.poses.size(), 4u);
   for (size_t i = 0; i < 2; ++i) {
     EXPECT_EQ(result.poses[i].position, initial[i].position);
@@ -952,6 +983,179 @@ TEST(MapDatabase, ExtendsAFrozenMap)
   EXPECT_GT(written.size(), frozen.size());  // the strip's tiles beyond the frozen ones
   database.optimizeAll();
   EXPECT_LT((database.poses()[0].position).norm(), 1e-9);
+  std::filesystem::remove_all(root);
+}
+
+namespace
+{
+/// Writes `points` (absolute) as an Autoware divided map of 20 m tiles.
+void writeMap(const std::string & directory, const std::vector<Eigen::Vector3d> & points)
+{
+  std::map<std::pair<int, int>, std::vector<Eigen::Vector3d>> tiles;
+  for (const auto & p : points) {
+    tiles[{static_cast<int>(std::floor(p.x() / 20.0)), static_cast<int>(std::floor(p.y() / 20.0))}]
+      .push_back(p);
+  }
+  std::filesystem::create_directories(directory + "/pointcloud_map.pcd");
+  std::ofstream metadata(directory + "/pointcloud_map_metadata.yaml");
+  metadata << "x_resolution: 20\ny_resolution: 20\n";
+  for (const auto & [key, tile] : tiles) {
+    const std::string name =
+      "map_" + std::to_string(key.first * 20) + "_" + std::to_string(key.second * 20) + ".pcd";
+    amcl_3d::writePcd(directory + "/pointcloud_map.pcd/" + name, tile);
+    metadata << name << ": [" << key.first * 20 << ", " << key.second * 20 << "]\n";
+  }
+}
+
+std::vector<Eigen::Vector3d> readMap(const std::string & directory)
+{
+  const mapping::TileMap map(directory);
+  std::vector<Eigen::Vector3d> points;
+  for (size_t i = 0; i < map.tiles().size(); ++i) {
+    const auto tile = map.read(i);
+    points.insert(points.end(), tile.begin(), tile.end());
+  }
+  return points;
+}
+
+std::string temporaryDirectory(const std::string & name)
+{
+  const auto path = std::filesystem::temp_directory_path() / name;
+  std::filesystem::remove_all(path);
+  return path.string();
+}
+}  // namespace
+
+TEST(TileMap, ReadsTheTilesOfItsMetadata)
+{
+  const std::string directory = temporaryDirectory("amcl_3d_test_tile_map");
+  const std::vector<Eigen::Vector3d> points{{1.5, 2.25, 0.5}, {-3.0, 41.0, 2.0}, {25.0, -1.0, 0.0}};
+  writeMap(directory, points);
+  const mapping::TileMap map(directory);
+  EXPECT_EQ(map.tileSize(), 20.0);
+  ASSERT_EQ(map.tiles().size(), 3u);
+  EXPECT_EQ(readMap(directory).size(), 3u);
+  // within 5 m of (19, 1): the squares from (0, 0) and from (20, -20), not the one from (-20, 40)
+  const auto near = map.tilesNear(Eigen::Vector2d(19.0, 1.0), 5.0);
+  std::vector<std::string> names;
+  for (const size_t i : near) {
+    names.push_back(map.tiles()[i].name);
+  }
+  std::sort(names.begin(), names.end());
+  EXPECT_EQ(names, (std::vector<std::string>{"map_0_0.pcd", "map_20_-20.pcd"}));
+  const auto first = map.read(0);
+  ASSERT_EQ(first.size(), 1u);
+  EXPECT_LT((first[0] - Eigen::Vector3d(-3.0, 41.0, 2.0)).norm(), 1e-5);
+  std::filesystem::remove_all(directory);
+}
+
+// Submaps of the boxes off the map, the first by 3.6 m and 6 deg (found by the search), each next
+// 0.11 m and 0.3 deg further (as an odometry drifts): every one aligned to the map, the next ones
+// from the correction of the one before, confirmed by it without the search.
+TEST(MapMatcher, AlignsDriftingSubmapsToTheMap)
+{
+  const std::string map_directory = temporaryDirectory("amcl_3d_test_match_map");
+  const std::string submap_directory = temporaryDirectory("amcl_3d_test_match_submaps");
+  const auto scene = boxes();
+  writeMap(map_directory, scene);
+  {
+    mapping::SubmapWriter writer({}, submap_directory, Eigen::Vector3d::Zero());
+    for (int i = 0; i < 9; ++i) {
+      Pose pose;
+      pose.position = Eigen::Vector3d(-30.0 + 7.5 * i, 2.0, 0.0);
+      pose.orientation = Eigen::AngleAxisd(0.1 * i, Eigen::Vector3d::UnitZ());
+      writer.add(i, pose, scanAt(scene, pose));
+    }
+    writer.finish();
+  }
+  const auto submaps = mapping::readSubmaps(submap_directory, nullptr);
+  ASSERT_GE(submaps.size(), 3u);
+  // the odometry's: each relative pose off by `step`, from a start off by `start`
+  Vector6d start;
+  start << 3.0, -2.0, 0.0, 0.0, 0.0, 0.1;
+  Vector6d step;
+  step << 0.1, -0.05, 0.0, 0.0, 0.0, 0.005;
+  std::vector<Pose> drifted{amcl_3d::retract(submaps[0].origin, start)};
+  for (size_t i = 1; i < submaps.size(); ++i) {
+    drifted.push_back(amcl_3d::retract(
+      compose(drifted.back(), relative(submaps[i - 1].origin, submaps[i].origin)), step));
+  }
+  const mapping::TileMap map(map_directory);
+  mapping::MapMatcher matcher(
+    submap_directory, submaps, Eigen::Vector3d::Zero(), map, mapping::MapMatcher::Params{});
+  mapping::MapMatcher::Statistics statistics;
+  const auto matches = matcher.match(drifted, &statistics);
+  ASSERT_EQ(matches.size(), submaps.size());
+  EXPECT_EQ(statistics.searched, 1u);
+  for (const auto & m : matches) {
+    const Pose & truth = submaps[m.submap].origin;
+    EXPECT_LT((m.pose.position - truth.position).norm(), 0.05) << m.submap;
+    EXPECT_LT(m.pose.orientation.angularDistance(truth.orientation), 0.005) << m.submap;
+  }
+  std::filesystem::remove_all(map_directory);
+  std::filesystem::remove_all(submap_directory);
+}
+
+// A reference map that the database did not build (Autoware's tiles of the boxes): a drive whose
+// GNSS is 1 m up and 0.4 m aside is aligned to it, the offset estimated against it, and only the
+// tiles beyond it written; reopened, the reference and the matches are kept.
+TEST(MapDatabase, JoinsAReferenceMap)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_reference";
+  std::filesystem::remove_all(root);
+  const auto reference = boxes();
+  writeMap((root / "reference").string(), reference);
+  auto scene = reference;  // and a strip of ground beyond the reference map
+  for (double x = 56.0; x <= 70.0; x += 0.25) {
+    for (double y = -10.0; y <= 10.0; y += 0.25) {
+      scene.emplace_back(x, y, 0.0);
+    }
+  }
+  Pose truth;
+  truth.position = Eigen::Vector3d(25.0, 0.0, 0.0);
+  const std::string submaps = (root / "drive").string();
+  {
+    mapping::SubmapWriter writer({}, submaps, Eigen::Vector3d::Zero());
+    Pose next = truth;
+    next.position.x() += 1.0;
+    writer.add(0, truth, scanAt(scene, truth));
+    writer.add(1000000000, next, scanAt(scene, next));
+    writer.finish();
+  }
+  const Eigen::Vector3d offset(0.4, 0.0, 1.0);
+  mapping::GnssMeasurement gnss;
+  gnss.stamp = 1;
+  gnss.position = truth.position + offset;
+  gnss.covariance = Eigen::Matrix3d::Identity() * 0.25;
+  const std::string directory = (root / "database").string();
+  {
+    mapping::MapDatabase database(directory, mapping::MapDatabase::Params{});
+    database.setReference((root / "reference").string());
+    const auto added = database.add({"drive", submaps, {gnss}, {}});
+    EXPECT_EQ(added.map_matches, 1u);
+    EXPECT_EQ(added.optimization.map_match_inliers, 1u);
+    ASSERT_EQ(database.poses().size(), 1u);
+    EXPECT_LT((database.poses()[0].position - truth.position).norm(), 0.05);
+    EXPECT_LT((database.gnssBias() - offset).norm(), 0.05);
+    EXPECT_THROW(database.setReference((root / "reference").string()), std::logic_error);
+  }
+  mapping::MapDatabase database(directory, mapping::MapDatabase::Params{});
+  EXPECT_TRUE(database.hasReference());
+  const auto result = database.optimizeAll();
+  EXPECT_EQ(result.map_match_num, 1u);
+  EXPECT_LT((database.poses()[0].position - truth.position).norm(), 0.05);
+  database.writeMap();
+  const mapping::TileMap written(directory + "/map");
+  const mapping::TileMap kept((root / "reference").string());
+  std::set<std::pair<double, double>> reference_tiles;
+  for (const auto & tile : kept.tiles()) {
+    reference_tiles.insert({tile.corner.x(), tile.corner.y()});
+  }
+  EXPECT_FALSE(written.tiles().empty());
+  for (const auto & tile : written.tiles()) {
+    EXPECT_EQ(reference_tiles.count({tile.corner.x(), tile.corner.y()}), 0u) << tile.name;
+    EXPECT_GE(tile.corner.x(), 40.0) << tile.name;  // the strip's
+  }
   std::filesystem::remove_all(root);
 }
 

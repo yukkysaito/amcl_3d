@@ -1,5 +1,5 @@
-// The alignment of a submap to a map (the loop closure: to another submap), checked by a global
-// search.
+// The alignment of a submap to a map, checked by a global search: what the loop closure (a
+// submap to another) and the map update (a submap to the existing map) both verify.
 #pragma once
 
 #include <Eigen/Core>

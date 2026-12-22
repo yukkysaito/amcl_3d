@@ -50,6 +50,8 @@ struct Prior
   size_t node;
   Pose mean;
   Matrix6d information;
+  bool robust;
+  double weight = 1.0;
 };
 
 struct Between
@@ -270,9 +272,10 @@ struct PoseGraph::Impl
       Matrix6d j = Matrix6d::Zero();
       j.block<3, 3>(0, 0) = (f.mean.orientation.conjugate() * x.orientation).toRotationMatrix();
       j.block<3, 3>(3, 3) = inverseRightJacobian(r.tail<3>());
-      addTerm<6, 6, 6>(f.node, j, f.node, j, f.information);
-      gradient.segment<6>(offset(f.node)) += j.transpose() * f.information * r;
-      cost += 0.5 * r.dot(f.information * r);
+      const Matrix6d omega = f.weight * f.information;
+      addTerm<6, 6, 6>(f.node, j, f.node, j, omega);
+      gradient.segment<6>(offset(f.node)) += j.transpose() * omega * r;
+      cost += 0.5 * r.dot(omega * r);
     }
     for (const auto & f : betweens) {
       Vector6d r;
@@ -337,7 +340,7 @@ struct PoseGraph::Impl
     double sum = 0.0;
     for (const auto & f : priors) {
       Vector6d r = localDifference(poses[f.node], f.mean);
-      sum += 0.5 * r.dot(f.information * r);
+      sum += 0.5 * f.weight * r.dot(f.information * r);
     }
     for (const auto & f : betweens) {
       Vector6d r;
@@ -395,6 +398,11 @@ struct PoseGraph::Impl
   }
 
   /// Squared Mahalanobis distances of the robust factors, by kind.
+  double robustDistance(const Prior & f) const
+  {
+    const Vector6d r = localDifference(poses[f.node], f.mean);
+    return r.dot(f.information * r);
+  }
   double robustDistance(const Between & f) const
   {
     Vector6d r;
@@ -447,9 +455,9 @@ size_t PoseGraph::addNode(const Pose & initial)
   return impl_->poses.size() - 1;
 }
 
-void PoseGraph::addPrior(size_t node, const Pose & mean, const Matrix6d & information)
+void PoseGraph::addPrior(size_t node, const Pose & mean, const Matrix6d & information, bool robust)
 {
-  impl_->priors.push_back({node, mean, information});
+  impl_->priors.push_back({node, mean, information, robust});
 }
 
 void PoseGraph::addBetween(
@@ -521,6 +529,7 @@ const Pose & PoseGraph::pose(size_t node) const { return impl_->poses.at(node); 
 const Eigen::Vector3d & PoseGraph::positionBias() const { return impl_->bias; }
 const Eigen::Quaterniond & PoseGraph::gravityAlignment() const { return impl_->alignment; }
 
+std::vector<bool> PoseGraph::priorInliers() const { return inliers(impl_->priors); }
 std::vector<bool> PoseGraph::positionInliers() const { return inliers(impl_->positions); }
 std::vector<bool> PoseGraph::betweenInliers() const { return inliers(impl_->betweens); }
 std::vector<bool> PoseGraph::gravityInliers() const { return inliers(impl_->gravities); }
@@ -572,6 +581,11 @@ PoseGraph::Summary PoseGraph::optimize()
 
   // the robust factors of every kind
   auto forEachRobust = [&](auto && function) {
+    for (auto & f : d.priors) {
+      if (f.robust) {
+        function(f);
+      }
+    }
     for (auto & f : d.betweens) {
       if (f.robust) {
         function(f);

@@ -5,12 +5,16 @@
 //   autoware_map_database <database_dir> add <submap_dir> [key=value ...]
 //   autoware_map_database <database_dir> map
 //   autoware_map_database <database_dir> freeze
+//   autoware_map_database <database_dir> reference <map_dir>
 //   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
 //
 // add optimizes the session and the submaps within local_radius of it, the others held;
 // optimize frees all the submaps, the GNSS offset and the accelerometer's alignment. freeze writes
 // the map, then finalizes it: its submaps and tiles never change again, and the drives added
 // after it are joined to it, the GNSS offset estimated against it (mapping::MapDatabase).
+// reference, before the first drive: a finalized map that the database did not build (e.g.
+// Autoware's tile map, in the same map frame), to which each drive added is aligned; the
+// database writes only the tiles beyond it.
 //
 //   name=                the session's name (default: the submap directory's parent's name)
 //   dataset=             the drive's dataset (extract_autoware_dataset.py): its GNSS, IMU and
@@ -127,9 +131,10 @@ mapping::MapDatabase::Params databaseParams(const Config & config)
   mapping::MapDatabase::Params params;
   params.optimization.gnss_bias_mean = config.bias_mean;
   params.optimization.gnss_bias_sigma = config.bias_sigma;
-  params.loops.alignment.registration.backend = config.backend == "cuda"
-                                                  ? mapping::ScanRegistration::Backend::kCuda
-                                                  : mapping::ScanRegistration::Backend::kCpu;
+  const auto backend = config.backend == "cuda" ? mapping::ScanRegistration::Backend::kCuda
+                                                : mapping::ScanRegistration::Backend::kCpu;
+  params.loops.alignment.registration.backend = backend;
+  params.matching.alignment.registration.backend = backend;
   return params;
 }
 
@@ -191,6 +196,7 @@ int main(int argc, char ** argv)
     std::cerr << "usage: autoware_map_database <database_dir> add <submap_dir> [key=value ...]\n"
                  "       autoware_map_database <database_dir> map\n"
                  "       autoware_map_database <database_dir> freeze\n"
+                 "       autoware_map_database <database_dir> reference <map_dir>\n"
                  "       autoware_map_database <database_dir> optimize [key=value ...]\n";
     return 1;
   }
@@ -216,6 +222,15 @@ int main(int argc, char ** argv)
         map.moved_submaps, map.tiles.tile_num, database.frozenNum());
       return 0;
     }
+    if (command == "reference") {
+      if (argc != 4) {
+        throw std::invalid_argument("reference takes the map's directory");
+      }
+      mapping::MapDatabase database(database_directory, databaseParams(Config{}));
+      database.setReference(argv[3]);
+      std::printf("reference map: %s\n", argv[3]);
+      return 0;
+    }
     if (command == "optimize") {
       const Config config = parseConfig(argc, argv, 3, command);
       mapping::MapDatabase database(database_directory, databaseParams(config));
@@ -233,7 +248,8 @@ int main(int argc, char ** argv)
       return 0;
     }
     if (command != "add" || argc < 4) {
-      throw std::invalid_argument("expected add <submap_dir>, optimize, map or freeze");
+      throw std::invalid_argument(
+        "expected add <submap_dir>, optimize, map, freeze or reference <map_dir>");
     }
     const std::string submap_directory = argv[3];
     const Config config = parseConfig(argc, argv, 4, command);
@@ -317,6 +333,12 @@ int main(int argc, char ** argv)
       added.loop_seconds, added.free_num, database.poses().size(), s.iterations,
       mapping::PoseGraph::toString(s.termination), s.initial_cost, s.final_cost, r.gnss_bias.x(),
       r.gnss_bias.y(), r.gnss_bias.z(), added.optimization_seconds);
+    if (database.hasReference()) {
+      std::printf(
+        "reference map: %zu of the session's submaps aligned to it (inliers %zu of all %zu), %.1f "
+        "s\n",
+        added.map_matches, r.map_match_inliers, r.map_match_num, added.matching_seconds);
+    }
     if (input.scans) {
       std::printf("seen through: %zu voxels, %.1f s\n", added.removed_voxels, added.change_seconds);
     }

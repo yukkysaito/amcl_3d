@@ -119,6 +119,13 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
 : directory_(directory), params_(params)
 {
   fs::create_directories(directory_ + "/sessions");
+  if (fs::exists(directory_ + "/reference.csv")) {
+    const auto rows = readRows(directory_ + "/reference.csv");
+    if (rows.empty() || rows[0].empty()) {
+      throw std::runtime_error("invalid " + directory_ + "/reference.csv");
+    }
+    loadReference((fs::absolute(directory_) / rows[0][0]).lexically_normal().string());
+  }
   if (!fs::exists(directory_ + "/map_origin.csv")) {
     return;  // empty: the first session sets the origin
   }
@@ -185,6 +192,19 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
     loop.inlier_ratio = std::stod(row.at(46));
     loops_.push_back(loop);
   }
+  if (fs::exists(directory_ + "/matches.csv")) {
+    for (const auto & row : readRows(directory_ + "/matches.csv")) {
+      MapMatch match;
+      match.submap = std::stoul(row.at(0));
+      match.pose = readPose(row, 1);
+      for (int i = 0; i < 36; ++i) {
+        match.information(i / 6, i % 6) = std::stod(row.at(8 + i));
+      }
+      match.score = std::stod(row.at(44));
+      match.inlier_ratio = std::stod(row.at(45));
+      matches_.push_back(match);
+    }
+  }
   poses_ = readPoses(directory_ + "/poses.csv");
   size_t submap_num = 0;
   for (const auto & session : sessions_) {
@@ -236,6 +256,11 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error(directory_ + "/loops.csv: no such submap");
     }
   }
+  for (const auto & match : matches_) {
+    if (match.submap >= submap_num) {
+      throw std::runtime_error(directory_ + "/matches.csv: no such submap");
+    }
+  }
   if (fs::exists(directory_ + "/map/frozen_tiles.csv")) {
     for (const auto & row : readRows(directory_ + "/map/frozen_tiles.csv")) {
       frozen_tiles_.insert({std::stoll(row.at(0)), std::stoll(row.at(1))});
@@ -249,6 +274,38 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
     Eigen::Vector3d(std::stod(state[0][0]), std::stod(state[0][1]), std::stod(state[0][2]));
   gravity_alignment_ =
     readPose({"0", "0", "0", state[0][3], state[0][4], state[0][5], state[0][6]}, 0).orientation;
+}
+
+void MapDatabase::loadReference(const std::string & directory)
+{
+  reference_map_ = std::make_unique<TileMap>(directory);
+  // the database's tiles that a reference tile overlaps (not only touches)
+  const double size = params_.map.tile_size;
+  const double margin = 1e-6 * size;
+  for (const auto & tile : reference_map_->tiles()) {
+    const Eigen::Vector2d low = tile.corner.array() + margin;
+    const Eigen::Vector2d high = tile.corner.array() + reference_map_->tileSize() - margin;
+    for (auto x = static_cast<int64_t>(std::floor(low.x() / size));
+         x <= static_cast<int64_t>(std::floor(high.x() / size)); ++x) {
+      for (auto y = static_cast<int64_t>(std::floor(low.y() / size));
+           y <= static_cast<int64_t>(std::floor(high.y() / size)); ++y) {
+        reference_tiles_.insert({x, y});
+      }
+    }
+  }
+}
+
+void MapDatabase::setReference(const std::string & directory)
+{
+  if (!sessions_.empty() || hasReference()) {
+    throw std::logic_error("MapDatabase::setReference: before the first session, once");
+  }
+  const std::string absolute = fs::absolute(directory).lexically_normal().string();
+  loadReference(absolute);
+  auto row = rowStream();
+  row << fs::path(absolute).lexically_relative(fs::absolute(directory_).lexically_normal()).string()
+      << '\n';
+  writeFile(directory_ + "/reference.csv", row.str());
 }
 
 size_t MapDatabase::frozenNum() const
@@ -280,7 +337,7 @@ SubmapOptimizationParams MapDatabase::heldParams() const
 {
   SubmapOptimizationParams params = params_.optimization;
   params.gnss_bias_mean = gnss_bias_;
-  params.gnss_bias_sigma = frozenNum() > 0 ? params_.frozen_bias_sigma : Eigen::Vector3d::Zero();
+  params.gnss_bias_sigma = anchored() ? params_.frozen_bias_sigma : Eigen::Vector3d::Zero();
   params.gravity_alignment_mean = gravity_alignment_;
   params.gravity_alignment_sigma.setZero();
   return params;
@@ -351,6 +408,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   }
   // restored if the session cannot be added
   const size_t loop_num = loops_.size();
+  const size_t match_num = matches_.size();
   const std::vector<Pose> previous_poses = poses_;
   const Eigen::Vector3d previous_bias = gnss_bias_;
   const Eigen::Quaterniond previous_alignment = gravity_alignment_;
@@ -362,14 +420,14 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
   try {
     // the session alone (the others held), then the submaps within local_radius of it; never the
     // frozen ones
-    const bool local = (first > 0 && params_.local_radius > 0.0) || frozenNum() > 0;
+    const bool local = (first > 0 && params_.local_radius > 0.0) || anchored();
     const SubmapOptimizationParams optimization = local ? heldParams() : params_.optimization;
     const std::vector<Session> sessions = optimizedSessions();
     const std::vector<bool> frozen = frozenSubmaps();
     std::vector<bool> fixed(poses.size(), false);
     std::fill(fixed.begin(), fixed.begin() + static_cast<std::ptrdiff_t>(first), true);
     auto start = std::chrono::steady_clock::now();
-    auto result = optimizeSessions(sessions, loops_, optimization, &poses, &fixed);
+    auto result = optimizeSessions(sessions, loops_, matches_, optimization, &poses, &fixed);
     if (local) {
       for (size_t i = 0; i < first; ++i) {
         const bool near = std::any_of(
@@ -385,11 +443,18 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     }
     statistics.optimization_seconds +=
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    // find the session's loops at the optimized poses, optimize with them, and repeat while what
-    // is found changes (the detector's cache freed before the removals)
+    // find the session's loops and its matches to the reference map at the optimized poses,
+    // optimize with them, and repeat while what is found changes (the caches freed before the
+    // removals)
     std::vector<Loop> found;
+    std::vector<MapMatch> matched;
     {
       LoopDetector detector(directories(), params_.loops);
+      std::unique_ptr<MapMatcher> matcher;
+      if (hasReference()) {
+        matcher = std::make_unique<MapMatcher>(
+          directory, sessions_.back().submaps, origin_, *reference_map_, params_.matching);
+      }
       std::vector<std::pair<size_t, size_t>> previous;
       for (int round = 0; round < params_.rounds; ++round) {
         start = std::chrono::steady_clock::now();
@@ -400,19 +465,34 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
         for (const auto & loop : found) {
           pairs.emplace_back(loop.from, loop.to);
         }
+        if (matcher) {
+          start = std::chrono::steady_clock::now();
+          matched = matcher->match(std::vector<Pose>(
+            result.poses.begin() + static_cast<std::ptrdiff_t>(first), result.poses.end()));
+          for (auto & match : matched) {
+            match.submap += first;
+            pairs.emplace_back(match.submap, match.submap);  // distinct from a loop's
+          }
+          statistics.matching_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        }
         if (pairs == previous) {
-          break;  // the poses are optimized with these loops already
+          break;  // the poses are optimized with these already
         }
         previous = pairs;
         std::vector<Loop> loops = loops_;
         loops.insert(loops.end(), found.begin(), found.end());
+        std::vector<MapMatch> matches = matches_;
+        matches.insert(matches.end(), matched.begin(), matched.end());
         start = std::chrono::steady_clock::now();
-        result = optimizeSessions(sessions, loops, optimization, &result.poses, &fixed);
+        result = optimizeSessions(sessions, loops, matches, optimization, &result.poses, &fixed);
         statistics.optimization_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
       }
     }
     loops_.insert(loops_.end(), found.begin(), found.end());
+    matches_.insert(matches_.end(), matched.begin(), matched.end());
+    statistics.map_matches = matched.size();
     poses_ = result.poses;
     statistics.loop_num = found.size();
     for (const auto & loop : found) {
@@ -420,8 +500,8 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     }
     statistics.optimization = result;
     statistics.free_num = static_cast<size_t>(std::count(fixed.begin(), fixed.end(), false));
-    if (!local || frozenNum() > 0) {
-      gnss_bias_ = result.gnss_bias;  // estimated against the frozen map
+    if (!local || anchored()) {
+      gnss_bias_ = result.gnss_bias;  // estimated against the finalized map
     }
     if (!local) {
       gravity_alignment_ = result.gravity_alignment;
@@ -435,6 +515,7 @@ MapDatabase::AddStatistics MapDatabase::add(const SessionInput & input)
     names_.pop_back();
     submap_directories_.pop_back();
     loops_.resize(loop_num);
+    matches_.resize(match_num);
     poses_ = previous_poses;
     gnss_bias_ = previous_bias;
     gravity_alignment_ = previous_alignment;
@@ -610,11 +691,12 @@ SubmapOptimizationResult MapDatabase::optimizeAll()
 {
   SubmapOptimizationParams params = params_.optimization;
   std::vector<bool> fixed = frozenSubmaps();
-  if (frozenNum() > 0) {
+  if (anchored()) {
     params.gnss_bias_mean = gnss_bias_;
     params.gnss_bias_sigma = params_.frozen_bias_sigma;
   }
-  const auto result = optimizeSessions(optimizedSessions(), loops_, params, &poses_, &fixed);
+  const auto result =
+    optimizeSessions(optimizedSessions(), loops_, matches_, params, &poses_, &fixed);
   poses_ = result.poses;
   gnss_bias_ = result.gnss_bias;
   gravity_alignment_ = result.gravity_alignment;
@@ -637,6 +719,18 @@ void MapDatabase::save() const
     loops << ',' << loop.score << ',' << loop.inlier_ratio << '\n';
   }
   writeFile(directory_ + "/loops.csv", loops.str());
+  if (hasReference()) {
+    auto matches = rowStream();
+    for (const auto & match : matches_) {
+      matches << match.submap << ',';
+      writePose(matches, match.pose);
+      for (int i = 0; i < 36; ++i) {
+        matches << ',' << match.information(i / 6, i % 6);
+      }
+      matches << ',' << match.score << ',' << match.inlier_ratio << '\n';
+    }
+    writeFile(directory_ + "/matches.csv", matches.str());
+  }
   writeFile(directory_ + "/poses.csv", posesContent(poses_));
   auto state = rowStream();
   state << gnss_bias_.x() << ',' << gnss_bias_.y() << ',' << gnss_bias_.z() << ','
@@ -711,8 +805,10 @@ MapDatabase::MapStatistics MapDatabase::writeMap()
         }
       });
   }
-  for (const auto & tile : frozen_tiles_) {
-    tiles.erase(tile);
+  for (const auto * kept : {&frozen_tiles_, &reference_tiles_}) {
+    for (const auto & tile : *kept) {
+      tiles.erase(tile);
+    }
   }
   if (!tiles.empty()) {
     // the latest session that saw through each voxel of the tiles

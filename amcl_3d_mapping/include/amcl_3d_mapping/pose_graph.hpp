@@ -74,7 +74,7 @@ public:
   size_t addNode(const Pose & initial);
   /// A Gaussian on the pose of `node`; information in the coordinates of localDifference(pose,
   /// mean).
-  void addPrior(size_t node, const Pose & mean, const Matrix6d & information);
+  void addPrior(size_t node, const Pose & mean, const Matrix6d & information, bool robust = false);
   /// The pose of `to` relative to `from` measured as `measured`; information in the coordinates of
   /// localDifference(relative pose, measured).
   void addBetween(
@@ -122,7 +122,8 @@ public:
   /// Whether each position factor (in the order added) is an inlier: within robust_threshold at
   /// the estimate (always for a non-robust one).
   std::vector<bool> positionInliers() const;
-  /// The same for the between factors and the gravity factors.
+  /// The same for the prior, between and gravity factors.
+  std::vector<bool> priorInliers() const;
   std::vector<bool> betweenInliers() const;
   std::vector<bool> gravityInliers() const;
 

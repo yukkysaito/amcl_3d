@@ -9,7 +9,7 @@ tools. It is built in phases, each evaluated before the next:
 | P1 | LiDAR odometry aided by the vehicle's odometry, submaps on disk, an Autoware divided map | this document |
 | P2 | pose graph of the submaps with GNSS and gravity | this document |
 | P3 | loop closure: candidates, global search (3D-BBS), verification, outlier rejection | this document |
-| P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | |
+| P4 | update of an existing Autoware map (the submaps aligned to it): optional, a separate change after the others | the alignment: a reference map of P6 |
 | P5 | removal of moving objects; scale (10 km x 10 km) | this document |
 | P6 | a map of many drives, kept up to date as drives are added | this document |
 
@@ -444,6 +444,13 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   GNSS is off the map (a drive's GNSS heights are often a metre off another's) goes on at the
   map's heights where it leaves it. A new drive's points within the frozen tiles are kept in the
   database (for updating the finalized map later) but not written.
+- **A reference map** (`reference <map_dir>`, before the first drive): a finalized map that the
+  database did not build, e.g. the area's Autoware tile map (in the same map frame), which has no
+  submaps to find loops to. Each added drive's submaps are aligned to it (`MapMatcher`: each
+  submap's points to the distributions of the map within 80 m, P3's search and verification, in
+  the path's order, each from the correction of the one before) at each round of the loops, and
+  held there by robust priors (`matches.csv`); the GNSS offset is estimated against it as against
+  a frozen map. The database writes no tile that the reference map has, only those beyond it.
 
 ```bash
 # each drive: its submaps (autoware_mapping), then
@@ -451,6 +458,9 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   scans=dense bias_mean=0,0,36.3 backend=cuda
 ./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
 ./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
+
+# or extend an existing map: set it before the first drive
+./autoware_map_database <database_dir> reference <autoware_map_dir>
 ```
 
 Layout of the database: see `MapDatabase`; the submap directories stay where they are, recorded
@@ -530,6 +540,20 @@ localization: 35.4-37.4 m per drive):
   with the default allocator (7.8 GB before), the same map written (2423 tiles, 54 227 994
   points).
 
+**A reference map** (the area's Autoware map, 12 193 tiles of 20 m): the 14:27 drive (388
+submaps) added to an empty database with it, against the drive's localization (on that map):
+
+| | horizontal median | vertical median | submaps aligned (inliers) | matching |
+|---|---|---|---|---|
+| without it (the drive alone, its GNSS) | 1.295 m | 0.619 m | — | — |
+| with it | **0.075 m** | **0.061 m** | 361 (354) | 215 s |
+| with it, the GNSS heights raised by 1 m | **0.075 m** | **0.060 m** | 361 (354) | 216 s |
+
+The raised GNSS moved the offset's estimate by 1.00 m (1.229 to 2.228 m) and the map not at all.
+The search only for the first submap of a run of matches took the matching from 556 s (CUDA; 617 s
+on the CPU) to 215 s, with more matches (347, 269 inliers before: the search let some submaps
+jump to a wrong fit). 0.3 GB at most; the database wrote 212 tiles, all beyond the reference map.
+
 **Drives that cannot be added yet**: the four other November bags (11-05, 11-06, 11-10, 11-12)
 recorded no LiDAR packets, IMU, GNSS or localization input; only the localization's output, the
 wheel speed, the obstacle segmentation's points and the cameras.
@@ -541,3 +565,10 @@ wheel speed, the obstacle segmentation's points and the cameras.
 - Writing every tile (the first write, or after `optimize` moved every submap) reads every
   session's removals near the tiles at once: the voxels of the whole map in memory.
 - Sessions are only added (none removed or replaced).
+- A reference map is set before the first drive: the drives of a database are not aligned to one
+  set later. The reference map itself is not updated (its tiles are not rewritten; the update of
+  an existing map is P4's).
+- A match to the reference map is confirmed without the search if the submap before matched and
+  it converges within 0.5 m of that one's correction: the odometry between consecutive submaps
+  must be right to the alignment's reach (about 0.25 m against flat ground), which a jump of the
+  odometry would break.
