@@ -13,6 +13,7 @@
 #include <map>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1358,6 +1359,293 @@ TEST(MapDatabase, UpdatesAFrozenMap)
   const auto now = countBoxes(directory);
   EXPECT_LT(now[1], 20u);
   EXPECT_GT(now[2], 150u);
+  std::filesystem::remove_all(root);
+}
+
+namespace
+{
+std::vector<std::string> readLines(const std::string & path)
+{
+  std::vector<std::string> lines;
+  std::ifstream file(path);
+  for (std::string line; std::getline(file, line);) {
+    if (!line.empty()) {
+      lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+/// The tile files' contents of the database's map.
+std::map<std::string, std::string> tileContents(const std::string & directory)
+{
+  std::map<std::string, std::string> contents;
+  for (const auto & entry :
+       std::filesystem::directory_iterator(directory + "/map/pointcloud_map.pcd")) {
+    std::ifstream file(entry.path(), std::ios::binary);
+    contents[entry.path().filename().string()] =
+      std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  }
+  return contents;
+}
+}  // namespace
+
+// Removing the last drive takes its points out of the map and gives back what it saw through:
+// the first drive's box that it saw gone is in the map again, its own box is not.
+TEST(MapDatabase, RemovesADriveAndWhatItSawThrough)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_remove";
+  std::filesystem::remove_all(root);
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  const std::string directory = (root / "database").string();
+  {
+    mapping::MapDatabase database(directory, params);
+    addDrive(database, root, "first", changingScene(true));
+    database.writeMap();                       // the first drive alone
+    const size_t n = database.poses().size();  // a drive's submaps
+    addDrive(database, root, "second", changingScene(false));
+    database.writeMap();
+    const auto both = countBoxes(directory);
+    EXPECT_LT(both[1], 20u);
+    EXPECT_GT(both[2], 150u);
+    database.remove("second");
+    EXPECT_EQ(database.names(), std::vector<std::string>{"first"});
+    EXPECT_EQ(database.poses().size(), n);
+    EXPECT_TRUE(std::filesystem::exists(directory + "/map/stale_tiles.csv"));
+    EXPECT_FALSE(std::filesystem::exists(directory + "/sessions/second"));
+    EXPECT_TRUE(std::filesystem::exists(root / "second" / "submaps.csv"));  // left
+    for (const auto & row : readLines(directory + "/loops.csv")) {
+      EXPECT_LT(std::stoul(row.substr(0, row.find(','))), n);
+    }
+    database.forEachRemovedVoxel(
+      [](size_t session, const Eigen::Vector3d &) { EXPECT_EQ(session, 0u); });
+    EXPECT_EQ(readLines(directory + "/map/poses.csv").size(), n);
+    const auto map = database.writeMap();
+    EXPECT_GT(map.tiles.tile_num, 0u);
+    EXPECT_FALSE(std::filesystem::exists(directory + "/map/stale_tiles.csv"));
+  }
+  const auto first = countBoxes(directory);
+  EXPECT_GT(first[1], 150u);  // back
+  EXPECT_LT(first[2], 20u);   // gone with the second drive
+  // the same map as the first drive's alone, written whole
+  {
+    const std::string fresh = (root / "fresh").string();
+    mapping::MapDatabase database(fresh, params);
+    addDrive(database, root / "fresh_drives", "first", changingScene(true));
+    database.writeMap();
+    EXPECT_EQ(countBoxes(fresh), first);
+  }
+  // reopened, the second drive added again under its name: as before its removal
+  mapping::MapDatabase database(directory, params);
+  addDrive(database, root, "second", changingScene(false));
+  database.writeMap();
+  const auto again = countBoxes(directory);
+  EXPECT_LT(again[1], 20u);
+  EXPECT_GT(again[2], 150u);
+  std::filesystem::remove_all(root);
+}
+
+// Removing a drive between others: the later drives' submap indices (their loops, what they saw
+// through) move down, and they keep leaving out what they saw through, also reopened.
+TEST(MapDatabase, RemovesADriveBetweenOthers)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_remove_middle";
+  std::filesystem::remove_all(root);
+  mapping::MapDatabase::Params params;  // 3 candidates: loops between the later drives too
+  const std::string directory = (root / "database").string();
+  std::vector<std::string> kept_loops;  // of the loops.csv rows, from and to as after the removal
+  std::vector<Eigen::Vector3d> third_removed;
+  size_t n = 0;
+  // the scenes off the voxels' grid: on it (the ground at z = 0 exactly), the search's score of an
+  // alignment with a little roll falls by half, and a pose turned half round fits better
+  auto scene = [](bool first) {
+    auto points = changingScene(first);
+    for (auto & p : points) {
+      p += Eigen::Vector3d(0.013, 0.021, 0.037);
+    }
+    return points;
+  };
+  {
+    mapping::MapDatabase database(directory, params);
+    addDrive(database, root, "first", scene(true));
+    n = database.poses().size();  // a drive's submaps
+    addDrive(database, root, "second", scene(false));
+    addDrive(database, root, "third", scene(false));
+    addDrive(database, root, "fourth", scene(false));
+    EXPECT_EQ(database.poses().size(), 4 * n);
+    database.writeMap();
+    const auto before = countBoxes(directory);
+    EXPECT_LT(before[1], 20u);
+    EXPECT_GT(before[2], 150u);
+    for (const auto & row : readLines(directory + "/loops.csv")) {
+      std::stringstream stream(row);
+      std::string from, to, rest;
+      std::getline(stream, from, ',');
+      std::getline(stream, to, ',');
+      std::getline(stream, rest);
+      const size_t f = std::stoul(from), t = std::stoul(to);
+      auto inSecond = [&](size_t i) { return i >= n && i < 2 * n; };
+      if (!inSecond(f) && !inSecond(t)) {
+        kept_loops.push_back(
+          std::to_string(f < n ? f : f - n) + "," + std::to_string(t < n ? t : t - n) + "," + rest);
+      }
+    }
+    // of them, from a drive after the removed one (both their indices move)
+    EXPECT_TRUE(std::any_of(kept_loops.begin(), kept_loops.end(), [&](const std::string & row) {
+      return std::stoul(row.substr(0, row.find(','))) >= n;
+    }));
+    database.forEachRemovedVoxel([&](size_t session, const Eigen::Vector3d & centre) {
+      if (session == 2) {
+        third_removed.push_back(centre);
+      }
+    });
+    EXPECT_GT(third_removed.size(), 10u);
+    EXPECT_THROW(database.remove("fifth"), std::invalid_argument);
+    database.remove("second");
+    EXPECT_EQ(database.names(), (std::vector<std::string>{"first", "third", "fourth"}));
+    ASSERT_EQ(database.poses().size(), 3 * n);
+    EXPECT_EQ(readLines(directory + "/loops.csv"), kept_loops);
+    std::vector<Eigen::Vector3d> removed;
+    database.forEachRemovedVoxel([&](size_t session, const Eigen::Vector3d & centre) {
+      if (session == 1) {
+        removed.push_back(centre);
+      }
+    });
+    ASSERT_EQ(removed.size(), third_removed.size());
+    for (size_t i = 0; i < removed.size(); ++i) {
+      EXPECT_LT((removed[i] - third_removed[i]).norm(), 0.05);
+    }
+    for (const auto & row : readLines(directory + "/sessions/third/removed_index.csv")) {
+      const size_t submap = std::stoul(row.substr(0, row.find(',')));
+      EXPECT_GE(submap, n);
+      EXPECT_LT(submap, 2 * n);
+    }
+    database.writeMap();
+  }
+  const auto written = countBoxes(directory);
+  EXPECT_LT(written[1], 20u);  // the third drive saw it gone
+  EXPECT_GT(written[2], 150u);
+  // reopened and written whole: the same
+  std::filesystem::remove(directory + "/map/poses.csv");
+  mapping::MapDatabase reopened(directory, params);
+  EXPECT_EQ(reopened.sessionNum(), 3u);
+  reopened.writeMap();
+  EXPECT_EQ(countBoxes(directory), written);
+  std::filesystem::remove_all(root);
+}
+
+// A finalized drive cannot be removed; a draft added after it can, and the finalized tiles stay.
+TEST(MapDatabase, RemovesADraftOfAFrozenMap)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_remove_frozen";
+  std::filesystem::remove_all(root);
+  mapping::MapDatabase::Params params;
+  params.loops.max_candidates = 1;
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase database(directory, params);
+  addDrive(database, root, "first", changingScene(true));
+  database.freeze();
+  const auto frozen = tileContents(directory);
+  const Pose held = database.poses()[0];
+  addDrive(database, root, "second", changingScene(false));
+  database.writeMap();
+  EXPECT_THROW(database.remove("first"), std::logic_error);
+  EXPECT_EQ(database.sessionNum(), 2u);
+  const auto result = database.remove("second");
+  EXPECT_EQ(result.summary.iterations, 0);  // nothing left to move
+  EXPECT_EQ(database.sessionNum(), 1u);
+  EXPECT_EQ(database.frozenNum(), 1u);
+  EXPECT_LT((database.poses()[0].position - held.position).norm(), 1e-12);
+  database.writeMap();
+  EXPECT_EQ(tileContents(directory), frozen);
+  std::filesystem::remove_all(root);
+}
+
+// Removing the only drive leaves an empty database: its tiles are gone, and the next drive starts
+// it again (its own GNSS heights' reference).
+TEST(MapDatabase, RemovesTheOnlyDrive)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_remove_only";
+  std::filesystem::remove_all(root);
+  const auto scene = boxes();
+  const std::string session = (root / "first").string();
+  {
+    mapping::SubmapWriter writer({}, session, Eigen::Vector3d::Zero());
+    writer.add(0, Pose(), scanAt(scene, Pose()));
+    writer.finish();
+  }
+  const std::string directory = (root / "database").string();
+  {
+    mapping::MapDatabase database(directory, mapping::MapDatabase::Params());
+    database.add({"first", session, {}, {}});
+    EXPECT_GT(database.writeMap().tiles.tile_num, 0u);
+    database.remove("first");
+    EXPECT_EQ(database.sessionNum(), 0u);
+    EXPECT_TRUE(database.poses().empty());
+    database.writeMap();
+    EXPECT_TRUE(tileContents(directory).empty());
+    // the next drive's GNSS heights may be of another reference
+    mapping::MapDatabase::SessionInput input{"first", session, {}, {}};
+    input.gnss_height = "geoid egm2008-1";
+    database.add(input);
+    EXPECT_EQ(database.poses().size(), 1u);
+    EXPECT_GT(database.writeMap().tiles.tile_num, 0u);
+    database.remove("first");
+  }
+  // reopened empty, the same
+  mapping::MapDatabase database(directory, mapping::MapDatabase::Params());
+  EXPECT_EQ(database.sessionNum(), 0u);
+  database.add({"first", session, {}, {}});
+  EXPECT_EQ(
+    readLines(directory + "/sessions.csv"),
+    std::vector<std::string>{"first,../first,ellipsoidal,0"});
+  std::filesystem::remove_all(root);
+}
+
+// The matches to the reference map of the drive removed go with it; the others' move down.
+TEST(MapDatabase, RemovesADriveJoinedToAReferenceMap)
+{
+  const auto root =
+    std::filesystem::temp_directory_path() / "amcl_3d_test_database_remove_reference";
+  std::filesystem::remove_all(root);
+  const auto reference = boxes();
+  writeMap((root / "reference").string(), reference);
+  Pose truth;
+  truth.position = Eigen::Vector3d(25.0, 0.0, 0.0);
+  const std::string submaps = (root / "drive").string();
+  {
+    mapping::SubmapWriter writer({}, submaps, Eigen::Vector3d::Zero());
+    Pose next = truth;
+    next.position.x() += 1.0;
+    writer.add(0, truth, scanAt(reference, truth));
+    writer.add(1000000000, next, scanAt(reference, next));
+    writer.finish();
+  }
+  mapping::GnssMeasurement gnss;
+  gnss.stamp = 1;
+  gnss.position = truth.position;
+  gnss.covariance = Eigen::Matrix3d::Identity() * 0.25;
+  const std::string directory = (root / "database").string();
+  mapping::MapDatabase database(directory, mapping::MapDatabase::Params{});
+  database.setReference((root / "reference").string());
+  database.add({"a", submaps, {gnss}, {}});
+  database.add({"b", submaps, {gnss}, {}});
+  auto submapsOfMatches = [&] {
+    std::vector<size_t> submaps;
+    for (const auto & row : readLines(directory + "/matches.csv")) {
+      submaps.push_back(std::stoul(row.substr(0, row.find(','))));
+    }
+    return submaps;
+  };
+  ASSERT_EQ(database.poses().size(), 2u);
+  EXPECT_EQ(submapsOfMatches(), (std::vector<size_t>{0, 1}));
+  const auto result = database.remove("a");
+  EXPECT_EQ(result.map_match_num, 1u);
+  EXPECT_EQ(submapsOfMatches(), std::vector<size_t>{0});
+  EXPECT_LT((database.poses()[0].position - truth.position).norm(), 0.05);
+  mapping::MapDatabase reopened(directory, mapping::MapDatabase::Params{});
+  EXPECT_EQ(reopened.names(), std::vector<std::string>{"b"});
   std::filesystem::remove_all(root);
 }
 

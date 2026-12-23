@@ -53,6 +53,10 @@ The steps, top to bottom:
    what they saw (a building gone, a new wall); without it, the finalized area stays as it was.
    The drafts off from their bags' localization by more than 0.5 m (medians) are listed first.
 
+A draft that went wrong is taken out with **Remove this drive…** under its details (`remove`):
+the other drafts are adjusted again without it and the map rewritten; its files are kept, so it
+can be added again.
+
 **Start from an existing map…** (only before the first drive, `reference`): an Autoware map to
 extend; the drives are aligned to it and only what lies beyond it is written.
 

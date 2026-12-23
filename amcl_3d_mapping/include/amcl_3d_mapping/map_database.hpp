@@ -53,7 +53,9 @@ namespace mapping
 ///                                keyframes moved with their submaps
 ///   map/                         the tile map (writeTileMap) and map/poses.csv, the poses of the
 ///                                submaps it was written at; map/frozen_tiles.csv, the tiles of
-///                                the frozen sessions (x, y: TileIndex), never rewritten
+///                                the frozen sessions (x, y: TileIndex), never rewritten;
+///                                map/stale_tiles.csv, the tiles of a removed session (x, y), to
+///                                rewrite at the next write
 /// The submap directories (autoware_mapping's) stay where they are: the database needs them to be
 /// optimized or extended.
 ///
@@ -162,6 +164,12 @@ public:
   /// added with it); against a finalized map, on the database's offset.
   SubmapOptimizationResult optimizeAll(
     const std::optional<Eigen::Vector3d> & bias_mean = std::nullopt);
+  /// Removes a session not frozen (e.g. a drive that went wrong): its submaps, its loops and
+  /// matches, what it saw through and its measurements (sessions/<name>/; its submap directory is
+  /// left). The tiles it was written into are rewritten at the next write. Then, if a session not
+  /// frozen is left, optimizes as optimizeAll() (the others joined to it move back); saves.
+  /// Throws std::invalid_argument for no such session, std::logic_error for a frozen one.
+  SubmapOptimizationResult remove(const std::string & name);
   /// Rewrites the tiles of the submaps added or moved since the last write (all at the first),
   /// but the frozen tiles.
   MapStatistics writeMap() { return write(false); }
@@ -181,6 +189,8 @@ public:
     const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const;
 
   size_t sessionNum() const { return names_.size(); }
+  /// The sessions' names, in the order added.
+  const std::vector<std::string> & names() const { return names_; }
   /// The reference map, or null.
   const TileMap * referenceMap() const { return reference_map_.get(); }
   size_t frozenNum() const;
@@ -210,6 +220,8 @@ private:
   std::vector<Session> optimizedSessions() const;
   /// Whether submap `i` (over the sessions) is of a frozen session.
   std::vector<bool> frozenSubmaps() const;
+  /// The tile of a point (map frame).
+  TileIndex tileOf(const Eigen::Vector3d & point) const;
   /// writeMap(), and with `update` the frozen tiles that the sessions not frozen reach.
   MapStatistics write(bool update);
   void writeSessions() const;
@@ -242,6 +254,7 @@ private:
   static std::vector<RemovalGroup> writeRemovals(
     const std::string & path, size_t first,
     const std::vector<std::vector<Eigen::Vector3f>> & by_submap);
+  static void writeRemovalIndex(const std::string & path, const std::vector<RemovalGroup> & groups);
   /// Calls visit(submap, centre in its frame) for the removals of the groups that select()
   /// accepts.
   void forEachRemoval(

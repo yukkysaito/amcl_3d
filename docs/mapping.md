@@ -451,6 +451,13 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   database but not written, until the map is updated: `freeze update=true` rewrites the frozen
   tiles that the drives not frozen yet reach (their points, and what they saw through), with them
   (the latest wins, as everywhere), then freezes them too. The finalized map changes only then.
+- **Removing a draft** (`remove <name>`, e.g. a drive that went wrong): its submaps, loops,
+  matches and removed voxels are taken out (the later sessions' submap indices move down), the
+  drafts left are optimized as by `optimize`, and the tiles it was written into are rewritten
+  (`map/stale_tiles.csv`, listed first, so that they are rewritten even after a failure). What it
+  saw through is in the map again. Its submap directory is kept: it can be added again. On the
+  five drives, removing the 1.9 km drive of 11-05 (90 submaps, 95 loops) took 69 s, and the map
+  was the same, byte for byte, as one written whole. A frozen session cannot be removed.
 - **A reference map** (`reference <map_dir>`, before the first drive): a finalized map that the
   database did not build, e.g. the area's Autoware tile map (in the same map frame), which has no
   submaps to find loops to. Each added drive's submaps are aligned to it (`MapMatcher`: each
@@ -466,6 +473,7 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 ./autoware_map_database <database_dir> optimize   # all of it, when wanted (the GNSS offset kept)
 ./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
 ./autoware_map_database <database_dir> freeze update=true   # and update it with the drives since
+./autoware_map_database <database_dir> remove 2026-08-25   # a draft taken out again
 
 # or extend an existing map: set it before the first drive
 ./autoware_map_database <database_dir> reference <autoware_map_dir>

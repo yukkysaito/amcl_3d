@@ -13,6 +13,7 @@ var _state := VBoxContainer.new()
 var _summary := Label.new()
 var _drives := Tree.new()
 var _details := RichTextLabel.new()
+var _remove := Button.new()
 var _steps := {}  ## id -> StepCard or Button
 var _jobs := ItemList.new()
 var _log := RichTextLabel.new()
@@ -284,7 +285,9 @@ func _fill_drives() -> void:
 
 
 func _show_details() -> void:
-	if model == null or _selected < 0 or _selected >= model.sessions.size():
+	var selected := model != null and _selected >= 0 and _selected < model.sessions.size()
+	_remove.visible = selected and not model.sessions[_selected].frozen and settings.missing("tools") == ""
+	if not selected:
 		_details.text = "[color=#%s]%s[/color]" % [Style.MUTED.to_html(false), tr("Click a drive in the list or its path in the view.")]
 		return
 	var s := model.sessions[_selected]
@@ -331,6 +334,14 @@ func _queue_preview() -> void:
 	runner.run(tr("Update the view"), settings.shell(command), _log_path("preview"), func(_job: JobRunner.Job) -> void: reload())
 
 
+## A tool's stage (its "progress" lines, in English) in the interface's language.
+func _stage_name(stage: String) -> String:
+	var playing := RegEx.create_from_string("^playing the bag through Autoware \\(([0-9.]+) min, real time\\)$").search(stage)
+	if playing:
+		return tr("playing the bag through Autoware (%s min, real time)") % playing.get_string(1)
+	return tr(stage)
+
+
 func _log_path(title: String) -> String:
 	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "")
 	return model.directory.path_join("logs").path_join("%s_%s.log" % [stamp, title.validate_filename().replace(" ", "_")])
@@ -355,6 +366,16 @@ func _finalize(update: bool) -> void:
 		_run_database(tr("Finalize the drafts"), ["freeze"])
 
 
+## Removes the selected draft (autoware_map_database remove): the other drafts re-adjusted, the map
+## rewritten.
+func _ask_remove() -> void:
+	var s := model.sessions[_selected]
+	_ask(tr("Remove %s from the map?\n\nIts submaps, its loops and what it saw through are taken out, the other drafts are adjusted again without it, and the map's tiles are rewritten. Its files (%s) are kept: it can be added again.") % [
+		s.name, s.submap_directory.get_base_dir()], func() -> void:
+			_selected = -1
+			_run_database(tr("Remove %s") % s.name, ["remove", Settings.quote(s.name)]))
+
+
 func _ask(text: String, action: Callable) -> void:
 	_confirm.title = "Confirm"
 	_confirm.dialog_text = text
@@ -366,6 +387,10 @@ func _ask(text: String, action: Callable) -> void:
 	_confirm.get_ok_button().theme_type_variation = "PrimaryButton"
 	_confirm.reset_size()
 	_confirm.popup_centered()
+	# the wrapped text's height is known once shown at its width
+	await get_tree().process_frame
+	_confirm.reset_size()
+	_confirm.move_to_center()
 
 
 func _action(id: String) -> void:
@@ -461,7 +486,8 @@ func _update_job_view() -> void:
 	var queued := runner.jobs.filter(func(j: JobRunner.Job) -> bool: return j.status == JobRunner.Status.QUEUED).size()
 	var more := tr(" · %d more queued") % queued if queued > 0 else ""
 	_stage.add_theme_color_override("font_color", Style.TEXT)
-	_stage.text = "%s%s — %s%s%s" % [job.title, " · " + job.stage if job.stage != "" else "", _duration(job.seconds()), eta, more]
+	var stage := _stage_name(job.stage)
+	_stage.text = "%s%s — %s%s%s" % [job.title, " · " + stage if stage != "" else "", _duration(job.seconds()), eta, more]
 
 
 func _show_jobs(on: bool) -> void:
@@ -615,7 +641,17 @@ func _side_panel() -> Control:
 	_details.add_theme_font_override("bold_font", Style.font(700))
 	var details := PanelContainer.new()
 	details.add_theme_stylebox_override("panel", Style.card(Style.CARD, Vector4(14, 10, 14, 10)))
-	details.add_child(_details)
+	var details_box := VBoxContainer.new()
+	details_box.add_child(_details)
+	_remove.theme_type_variation = "GhostButton"
+	_remove.text = "Remove this drive…"
+	_remove.tooltip_text = "Takes the draft out of the map (e.g. a drive that went wrong); it can be added again"
+	_remove.icon = Icons.get_icon("trash", Style.BAD, 16)
+	_remove.add_theme_color_override("font_color", Style.BAD)
+	_remove.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_remove.pressed.connect(_ask_remove)
+	details_box.add_child(_remove)
+	details.add_child(details_box)
 	box.add_child(details)
 
 	box.add_child(_spacer(4))

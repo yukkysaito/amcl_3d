@@ -15,6 +15,7 @@ const PATHS := {
 	"chevron_up": '<path d="m6 15 6-6 6 6"/>',
 	"warning": '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.1"/>',
 	"open": '<path d="M14 4h6v6M20 4l-9 9"/><path d="M19 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 18.5v-12A1.5 1.5 0 0 1 5.5 5H10"/>',
+	"trash": '<path d="M4.5 7h15M10 4h4M6.5 7l1 12.5h9l1-12.5M10.5 10.5v6M13.5 10.5v6"/>',
 	"box": '<rect x="4" y="4" width="16" height="16" rx="4"/>',
 	"box_checked": '<rect x="4" y="4" width="16" height="16" rx="4" fill="#4cc9f0" stroke="#4cc9f0"/><path d="m8 12.2 2.8 2.8L16 9.6" stroke="#06131a" stroke-width="2.2"/>',
 }

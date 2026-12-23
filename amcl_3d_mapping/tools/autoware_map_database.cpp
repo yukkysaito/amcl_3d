@@ -8,6 +8,7 @@
 //   autoware_map_database <database_dir> reference <map_dir>
 //   autoware_map_database <database_dir> preview [voxel=0.5]
 //   autoware_map_database <database_dir> optimize [bias_sigma=... bias_mean=... map=true]
+//   autoware_map_database <database_dir> remove <name> [map=true]
 //
 // add optimizes the session and the submaps within local_radius of it, the others held;
 // optimize frees all the submaps, the GNSS offset and the accelerometer's alignment. freeze writes
@@ -17,7 +18,10 @@
 // reference, before the first drive: a finalized map that the database did not build (e.g.
 // Autoware's tile map, in the same map frame), to which each drive added is aligned; the
 // database writes only the tiles beyond it. preview writes the map, the reference map and what
-// the drives saw through, thinned to a voxel each, for a viewer (<database_dir>/preview/).
+// the drives saw through, thinned to a voxel each, for a viewer (<database_dir>/preview/). remove
+// takes a drive not finalized out of the database (e.g. one that went wrong), optimizes the
+// others as optimize does and rewrites the tiles it was in; its submap directory is left, so it
+// can be added again.
 // Long steps print "progress <fraction> <stage>" lines.
 //
 //   name=                the session's name (default: the submap directory's parent's name)
@@ -143,6 +147,18 @@ mapping::MapDatabase::Params databaseParams(const Config & config)
   params.loops.alignment.registration.backend = backend;
   params.matching.alignment.registration.backend = backend;
   return params;
+}
+
+void printOptimization(
+  const mapping::MapDatabase & database, const mapping::SubmapOptimizationResult & r)
+{
+  std::printf(
+    "optimization of %zu submaps: %d iterations (%s), cost %.1f -> %.1f, loops %zu (inliers "
+    "%zu), bias %.3f %.3f %.3f, %.2f s\n",
+    database.poses().size(), r.summary.iterations,
+    mapping::PoseGraph::toString(r.summary.termination), r.summary.initial_cost,
+    r.summary.final_cost, r.loop_num, r.loop_inliers, r.gnss_bias.x(), r.gnss_bias.y(),
+    r.gnss_bias.z(), r.summary.total_time);
 }
 
 void printMap(mapping::MapDatabase & database)
@@ -282,7 +298,8 @@ int main(int argc, char ** argv)
                  "       autoware_map_database <database_dir> freeze [update=true]\n"
                  "       autoware_map_database <database_dir> reference <map_dir>\n"
                  "       autoware_map_database <database_dir> preview [voxel=0.5]\n"
-                 "       autoware_map_database <database_dir> optimize [key=value ...]\n";
+                 "       autoware_map_database <database_dir> optimize [key=value ...]\n"
+                 "       autoware_map_database <database_dir> remove <name> [map=true]\n";
     return 1;
   }
   try {
@@ -337,22 +354,37 @@ int main(int argc, char ** argv)
     if (command == "optimize") {
       const Config config = parseConfig(argc, argv, 3, command);
       mapping::MapDatabase database(database_directory, databaseParams(config));
-      const auto r = database.optimizeAll(config.bias_mean);
-      std::printf(
-        "optimization of %zu submaps: %d iterations (%s), cost %.1f -> %.1f, loops %zu (inliers "
-        "%zu), bias %.3f %.3f %.3f, %.2f s\n",
-        database.poses().size(), r.summary.iterations,
-        mapping::PoseGraph::toString(r.summary.termination), r.summary.initial_cost,
-        r.summary.final_cost, r.loop_num, r.loop_inliers, r.gnss_bias.x(), r.gnss_bias.y(),
-        r.gnss_bias.z(), r.summary.total_time);
+      printOptimization(database, database.optimizeAll(config.bias_mean));
       if (config.map) {
+        printMap(database);
+      }
+      return 0;
+    }
+    if (command == "remove") {
+      const std::string option = argc > 4 ? argv[4] : "";
+      if (
+        argc < 4 || argc > 5 ||
+        (!option.empty() && option != "map=true" && option != "map=false")) {
+        throw std::invalid_argument("remove takes the drive's name, then map=true|false only");
+      }
+      mapping::MapDatabase database(database_directory, databaseParams(Config{}));
+      const size_t before = database.poses().size();
+      const auto r = database.remove(argv[3]);
+      std::printf(
+        "removed %s: %zu submaps; %zu sessions left\n", argv[3], before - database.poses().size(),
+        database.sessionNum());
+      if (database.frozenNum() < database.sessionNum()) {
+        printOptimization(database, r);
+      }
+      if (option != "map=false") {
         printMap(database);
       }
       return 0;
     }
     if (command != "add" || argc < 4) {
       throw std::invalid_argument(
-        "expected add <submap_dir>, optimize, map, freeze, reference <map_dir> or preview");
+        "expected add <submap_dir>, optimize, remove <name>, map, freeze, reference <map_dir> or "
+        "preview");
     }
     const std::string submap_directory = argv[3];
     const Config config = parseConfig(argc, argv, 4, command);
