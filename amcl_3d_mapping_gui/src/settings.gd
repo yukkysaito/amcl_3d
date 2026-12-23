@@ -19,6 +19,7 @@ const DEFAULTS := {
 	"backend": ["run", "cuda"],
 	"domain_id": ["run", 77],
 	"preview_voxel": ["view", 0.5],
+	"language": ["view", "auto"],  # auto (the system's), en, ja
 }
 
 ## The repository: this project's parent directory.

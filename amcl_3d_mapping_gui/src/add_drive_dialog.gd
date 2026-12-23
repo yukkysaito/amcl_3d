@@ -5,7 +5,7 @@
 class_name AddDriveDialog
 extends ConfirmationDialog
 
-## The jobs to queue: [{title, command, with_autoware}], for the drive `name`.
+## The jobs to queue: [{title, log (its log's name), command, with_autoware}], for the drive `name`.
 signal requested(name: String, steps: Array)
 
 var _settings: Settings
@@ -51,7 +51,7 @@ func _init(settings: Settings) -> void:
 	box.add_child(_dense)
 
 	var toggle := Button.new()
-	toggle.text = "▸ Advanced"
+	toggle.text = "▸ " + tr("Advanced")
 	toggle.flat = true
 	toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	box.add_child(toggle)
@@ -59,7 +59,7 @@ func _init(settings: Settings) -> void:
 	advanced_grid.visible = false
 	toggle.pressed.connect(func() -> void:
 		advanced_grid.visible = not advanced_grid.visible
-		toggle.text = ("▾ " if advanced_grid.visible else "▸ ") + "Advanced"
+		toggle.text = ("▾ " if advanced_grid.visible else "▸ ") + tr("Advanced")
 		reset_size())
 	_row(advanced_grid, "Vehicle model", _vehicle_model, "")
 	_row(advanced_grid, "Sensor model", _sensor_model, "")
@@ -81,6 +81,7 @@ func _init(settings: Settings) -> void:
 	_row(advanced_grid, "Duration", _duration, "0: to the end")
 
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_summary.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_summary.custom_minimum_size = Vector2(780, 0)
 	_summary.add_theme_color_override("font_color", Color(0.7, 0.75, 0.8))
 	box.add_child(_summary)
@@ -192,31 +193,35 @@ func _update() -> void:
 	var work := _work_directory()
 	var done := PackedStringArray()
 	if FileAccess.file_exists(work + "/dataset/.extracted"):
-		done.append("dataset")
+		done.append(tr("dataset"))
 	if FileAccess.file_exists(work + "/dataset/scans_dense/.done"):
-		done.append("dense scans")
+		done.append(tr("dense scans"))
 	if FileAccess.file_exists(work + "/mapping/.done"):
-		done.append("submaps")
-	var steps := "dataset → " + ("dense scans → " if _dense.button_pressed else "") + "submaps → database"
-	_summary.text = "Steps: %s.  Work directory: %s%s" % [
-		steps, work, ("  (done: " + ", ".join(done) + ")") if not done.is_empty() else ""]
+		done.append(tr("submaps"))
+	var steps := PackedStringArray([tr("dataset")])
+	if _dense.button_pressed:
+		steps.append(tr("dense scans"))
+	steps.append_array([tr("submaps"), tr("join it to the map")])
+	_summary.text = tr("Steps: %s. Work directory: %s") % [" → ".join(steps), work]
+	if not done.is_empty():
+		_summary.text += tr(" (done before, skipped: %s)") % ", ".join(done)
 
 
 ## The problem with the form, or "".
 func _validate() -> String:
 	var name := _name.text.strip_edges()
 	if not FileAccess.file_exists(_bag.text.strip_edges() + "/metadata.yaml"):
-		return "Choose a rosbag directory (with its metadata.yaml)."
+		return tr("Choose a rosbag directory (with its metadata.yaml).")
 	if name == "" or not name.is_valid_filename() or " " in name or "," in name:
-		return "Give the drive a name (no spaces, commas or slashes)."
+		return tr("Give the drive a name (no spaces, commas or slashes).")
 	if _model.sessions.any(func(s: MapDatabaseModel.Session) -> bool: return s.name == name):
-		return "The database already has a drive named " + name + "."
+		return tr("The map already has a drive named %s.") % name
 	if _vehicle_id.text.strip_edges() == "" and _dense.button_pressed:
-		return "Give the bag's vehicle id (its calibration)."
+		return tr("Give the bag's vehicle id (its calibration).")
 	var bias := _bias.text.split(",")
 	if bias.size() != 3 or not Array(bias).all(func(v: String) -> bool: return v.strip_edges().is_valid_float()):
-		return "The GNSS offset is x,y,z."
-	return _settings.missing("autoware")
+		return tr("The GNSS offset is x,y,z.")
+	return tr(_settings.missing("autoware"))
 
 
 func _submit() -> void:
@@ -243,7 +248,7 @@ func _steps() -> Array:
 	var extract := "%s %s %s" % [
 		_settings.python_tool("amcl_3d_core/tools/extract_autoware_dataset.py"), Settings.quote(_bag.text.strip_edges()), Settings.quote(dataset)]
 	steps.append({
-		"title": "Dataset of " + name, "with_autoware": true,
+		"title": tr("%s: dataset") % name, "log": "dataset", "with_autoware": true,
 		"command": _unless_done(dataset + "/.extracted", "mkdir -p %s && %s" % [Settings.quote(dataset), extract])})
 	if dense:
 		var arguments := PackedStringArray([
@@ -257,7 +262,7 @@ func _steps() -> Array:
 		if _duration.value > 0:
 			arguments.append_array(["--duration", str(_duration.value)])
 		steps.append({
-			"title": "Dense scans of " + name, "with_autoware": true,
+			"title": tr("%s: dense scans") % name, "log": "dense_scans", "with_autoware": true,
 			"command": _unless_done(dataset + "/scans_dense/.done", " ".join(arguments))})
 	var mapping_arguments := PackedStringArray([
 		_settings.tool("autoware_mapping"), Settings.quote(dataset), Settings.quote(mapping),
@@ -265,14 +270,16 @@ func _steps() -> Array:
 	if not dense:  # the dense scans are of the range already
 		mapping_arguments.append_array(["start=" + str(_start.value), "duration=" + str(_duration.value)])
 	steps.append({
-		"title": "Submaps of " + name, "with_autoware": false,
+		"title": tr("%s: submaps") % name, "log": "submaps", "with_autoware": false,
 		"command": _unless_done(mapping + "/.done", " ".join(mapping_arguments))})
 	var add_arguments := PackedStringArray([
 		_settings.tool("autoware_map_database"), Settings.quote(_model.directory), "add", Settings.quote(mapping + "/submaps"),
 		"name=" + name, "dataset=" + Settings.quote(dataset), "scans=" + ("dense" if dense else "autoware"),
 		"backend=" + backend, "height=" + _height.get_item_text(_height.selected),
 		"bias_mean=" + _bias.text.replace(" ", ""), "gnss=" + ("true" if _gnss.button_pressed else "false")])
-	steps.append({"title": "Add " + name + " to the database", "with_autoware": false, "command": " ".join(add_arguments)})
+	steps.append({
+		"title": tr("%s: join it to the map") % name, "log": "add", "with_autoware": false,
+		"command": " ".join(add_arguments)})
 	return steps
 
 

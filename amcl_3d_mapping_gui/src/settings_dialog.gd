@@ -3,6 +3,8 @@
 class_name SettingsDialog
 extends ConfirmationDialog
 
+const LANGUAGES := ["auto", "en", "ja"]  ## of the language menu
+
 var _settings: Settings
 var _amcl_3d := LineEdit.new()
 var _autoware := LineEdit.new()
@@ -13,6 +15,7 @@ var _sensor_model := LineEdit.new()
 var _backend := OptionButton.new()
 var _domain_id := SpinBox.new()
 var _preview_voxel := SpinBox.new()
+var _language := OptionButton.new()
 var _file_dialog := FileDialog.new()
 var _browsing: LineEdit
 
@@ -24,6 +27,11 @@ func _init(settings: Settings) -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
 	add_child(box)
+
+	var language_grid := _grid(box)
+	for item in ["Automatic (the system's)", "English", "日本語"]:
+		_language.add_item(item)
+	_row(language_grid, "Language", _language)
 
 	_section(box, "Workspaces")
 	_workspace(box, "amcl_3d", _amcl_3d, _amcl_3d_status,
@@ -37,7 +45,7 @@ func _init(settings: Settings) -> void:
 	_row(grid, "Sensor model", _sensor_model)
 
 	var toggle := Button.new()
-	toggle.text = "▸ Advanced"
+	toggle.text = "▸ " + tr("Advanced")
 	toggle.flat = true
 	toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	box.add_child(toggle)
@@ -45,7 +53,7 @@ func _init(settings: Settings) -> void:
 	advanced.visible = false
 	toggle.pressed.connect(func() -> void:
 		advanced.visible = not advanced.visible
-		toggle.text = ("▾ " if advanced.visible else "▸ ") + "Advanced"
+		toggle.text = ("▾ " if advanced.visible else "▸ ") + tr("Advanced")
 		reset_size())
 	_backend.add_item("cuda")
 	_backend.add_item("cpu")
@@ -131,7 +139,8 @@ func _update_status() -> void:
 
 
 static func _show_status(label: Label, ok: bool, good: String, bad: String) -> void:
-	label.text = ("✓ " + good) if ok else ("✗ " + bad)
+	label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+	label.text = ("✓ " + TranslationServer.translate(good)) if ok else ("✗ " + TranslationServer.translate(bad))
 	label.add_theme_color_override("font_color", Color("#7bd88f") if ok else Color("#ff6b6b"))
 
 
@@ -141,6 +150,7 @@ func _load() -> void:
 	_vehicle_model.text = str(_settings.get_value("vehicle_model"))
 	_sensor_model.text = str(_settings.get_value("sensor_model"))
 	_backend.select(0 if _settings.get_value("backend") == "cuda" else 1)
+	_language.select(maxi(0, LANGUAGES.find(str(_settings.get_value("language")))))
 	_domain_id.value = int(_settings.get_value("domain_id"))
 	_preview_voxel.value = float(_settings.get_value("preview_voxel"))
 	_update_status()
@@ -152,5 +162,6 @@ func _save() -> void:
 	_settings.set_value("vehicle_model", _vehicle_model.text.strip_edges())
 	_settings.set_value("sensor_model", _sensor_model.text.strip_edges())
 	_settings.set_value("backend", _backend.get_item_text(_backend.selected))
+	_settings.set_value("language", LANGUAGES[_language.selected])
 	_settings.set_value("domain_id", int(_domain_id.value))
 	_settings.set_value("preview_voxel", _preview_voxel.value)

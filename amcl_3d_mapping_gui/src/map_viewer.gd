@@ -20,7 +20,10 @@ var layers := {
 	"map": true, "reference": true, "removed": false, "paths": true, "loops": true,
 	"frozen": false, "reference_tiles": false,
 }
-var color_by_error := false
+## How the paths are coloured: by the drive's state (finalized or draft), per drive, or by the
+## error against the bag's localization.
+enum PathColors { STATE, DRIVE, ERROR }
+var path_colors := PathColors.STATE
 var point_size := 2.0:
 	set(value):
 		point_size = value
@@ -38,6 +41,8 @@ var _reference_material := ShaderMaterial.new()
 var _removed_material := ShaderMaterial.new()
 var _line_material := StandardMaterial3D.new()  ## paths and loops: over the points
 var _tile_material := StandardMaterial3D.new()  ## tile outlines: on the ground, faint
+var _dots := StandardMaterial3D.new()  ## the paths' keyframes
+var _selected_dots := StandardMaterial3D.new()  ## the selected path's
 
 # the camera: looking at _target (map frame) from the direction (yaw, pitch); _height is the
 # height of the view there [m] (the zoom)
@@ -83,6 +88,14 @@ func _ready() -> void:
 	_line_material.vertex_color_use_as_albedo = true
 	_line_material.no_depth_test = true  # the paths and loops over the points
 	_line_material.render_priority = 1
+	for dots in [_dots, _selected_dots]:
+		dots.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		dots.vertex_color_use_as_albedo = true
+		dots.no_depth_test = true
+		dots.render_priority = 1
+		dots.use_point_size = true
+	_dots.point_size = 4.0
+	_selected_dots.point_size = 8.0
 	_tile_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_tile_material.vertex_color_use_as_albedo = true
 	_tile_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -119,8 +132,8 @@ func set_layer(name: String, visible_: bool) -> void:
 	_apply_layers()
 
 
-func set_color_by_error(value: bool) -> void:
-	color_by_error = value
+func set_path_colors(value: PathColors) -> void:
+	path_colors = value
 	_build_paths()
 
 
@@ -201,7 +214,7 @@ func _session_color(index: int) -> Color:
 
 
 ## The colour of a localization error: green at 0, yellow at 0.25 m, red from 0.5 m.
-static func _error_color(error: float) -> Color:
+static func error_color(error: float) -> Color:
 	if error < 0.0:
 		return Color(0.5, 0.5, 0.5)
 	var t := clampf(error / 0.5, 0.0, 1.0)
@@ -221,13 +234,15 @@ func _build_paths() -> void:
 		var colors := PackedColorArray()
 		colors.resize(s.keyframes.size())
 		var base := _session_color(s.index)
+		if path_colors == PathColors.STATE:
+			base = Style.FINALIZED if s.frozen else Style.DRAFT
 		if _selected >= 0 and s.index != _selected:
 			base = base.darkened(0.6)
 		for i in s.keyframes.size():
-			colors[i] = _error_color(s.errors[i]) if color_by_error else base
+			colors[i] = error_color(s.errors[i]) if path_colors == PathColors.ERROR else base
 		if s.index == _selected:
 			colors = PackedColorArray(Array(colors).map(func(c: Color) -> Color: return c.lightened(0.25)))
-		# raised a little above the ground the keyframes are 2 m above (the base frame)
+		# a line through the keyframes, and a dot at each: a line of some width over the points
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = s.keyframes
@@ -235,14 +250,11 @@ func _build_paths() -> void:
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
 		mesh.surface_set_material(0, _line_material)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_POINTS, arrays)
+		mesh.surface_set_material(1, _selected_dots if s.index == _selected else _dots)
 		var instance := MeshInstance3D.new()
 		instance.mesh = mesh
 		node.add_child(instance)
-		if s.index == _selected:  # a second strip just above: a thicker line
-			var above := MeshInstance3D.new()
-			above.mesh = mesh
-			above.position = Vector3(0, 0, 0.3)
-			node.add_child(above)
 
 
 func _build_loops() -> void:
@@ -270,11 +282,11 @@ func _build_tiles() -> void:
 	var frozen := PackedVector2Array()
 	for tile in _model.frozen_tiles:
 		frozen.append(Vector2(tile) * _model.tile_size)  # TileIndex: absolute
-	_nodes["frozen"].add_child(_tile_outlines(frozen, _model.tile_size, Color("#00b4d8", 0.45), heights))
+	_nodes["frozen"].add_child(_tile_outlines(frozen, _model.tile_size, Color(Style.FINALIZED, 0.45), heights))
 	if _model.reference != "":
 		var tiles := MapDatabaseModel.read_tiles(_model.reference)
 		_nodes["reference_tiles"].add_child(
-			_tile_outlines(tiles["corners"], tiles["size"], Color("#adb5bd", 0.35), heights))
+			_tile_outlines(tiles["corners"], tiles["size"], Color(Style.BASE_MAP, 0.35), heights))
 
 
 ## The keyframes' heights less 2 m (about the ground) on a 100 m grid, and their median.
