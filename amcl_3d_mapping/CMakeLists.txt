@@ -115,7 +115,8 @@ if(ament_cmake_FOUND)
 
   if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
-    ament_add_gtest(test_${PROJECT_NAME} test/test_mapping.cpp TIMEOUT 120)
+    # the database tests add drives of synthetic scans: about 50 s here, 2-3 times that on CI
+    ament_add_gtest(test_${PROJECT_NAME} test/test_mapping.cpp TIMEOUT 300)
     target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
     if(AMCL3D_USE_CUDA)
       target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)
