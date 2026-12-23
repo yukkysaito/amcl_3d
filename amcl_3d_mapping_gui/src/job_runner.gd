@@ -15,6 +15,7 @@ class Job:
 	var command: String
 	var log_path: String  ## the output is also written there ("": not)
 	var on_done: Callable  ## called with the job when it finished (any status)
+	var group := ""  ## the jobs of a group depend on each other (e.g. the steps of a drive)
 	var status := Status.QUEUED
 	var fraction := -1.0  ## of the stage (-1: unknown)
 	var stage := ""
@@ -40,14 +41,15 @@ var jobs: Array[Job] = []
 var _current: Job
 
 
-## Queues `command` (bash), run after the jobs before it. When a job fails or is cancelled, the
-## jobs queued are cancelled (they depend on it).
-func run(title: String, command: String, log_path := "", on_done := Callable()) -> Job:
+## Queues `command` (bash), run after the jobs before it. When a job of a `group` fails or is
+## cancelled, the jobs of its group queued are cancelled (they depend on it).
+func run(title: String, command: String, log_path := "", on_done := Callable(), group := "") -> Job:
 	var job := Job.new()
 	job.title = title
 	job.command = command
 	job.log_path = log_path
 	job.on_done = on_done
+	job.group = group
 	jobs.append(job)
 	changed.emit(job)
 	return job
@@ -65,13 +67,29 @@ func cancel(job: Job) -> void:
 		_finish_callbacks(job)
 	elif job.status == Status.RUNNING and job._cancel_sent == 0.0:
 		job._cancel_sent = Time.get_unix_time_from_system()
-		OS.execute("kill", ["-INT", "--", "-%d" % job.pid])
+		_signal(job, "INT")
 
 
-func cancel_queued() -> void:
+## Sends `name` to the job's process group. (OS.execute runs it with sh, whose kill takes a
+## negative pid as the group but not "--".)
+static func _signal(job: Job, name: String) -> void:
+	var code := OS.execute("kill", ["-" + name, "-%d" % job.pid])
+	if code != 0:
+		push_warning("kill -%s -%d: exit %d" % [name, job.pid, code])
+
+
+## Drops the queued jobs, all or of `group`.
+func cancel_queued(group := "") -> void:
 	for job in jobs:
-		if job.status == Status.QUEUED:
+		if job.status == Status.QUEUED and (group == "" or job.group == group):
 			cancel(job)
+
+
+## Drops the queued jobs and stops the running one (as cancel()).
+func stop_all() -> void:
+	cancel_queued()
+	if _current:
+		cancel(_current)
 
 
 func _process(_delta: float) -> void:
@@ -85,7 +103,7 @@ func _process(_delta: float) -> void:
 	var job := _current
 	_read(job)
 	if job._cancel_sent > 0.0 and Time.get_unix_time_from_system() - job._cancel_sent > 30.0:
-		OS.execute("kill", ["-KILL", "--", "-%d" % job.pid])
+		_signal(job, "KILL")
 	if not OS.is_process_running(job.pid):
 		_read(job)
 		if job._partial != "":
@@ -103,8 +121,8 @@ func _process(_delta: float) -> void:
 			job._log.close()
 		_current = null
 		changed.emit(job)
-		if job.status != Status.DONE:
-			cancel_queued()
+		if job.status != Status.DONE and job.group != "":
+			cancel_queued(job.group)
 		_finish_callbacks(job)
 
 

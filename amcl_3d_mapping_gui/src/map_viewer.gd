@@ -7,6 +7,7 @@ class_name MapViewer
 extends SubViewportContainer
 
 signal session_picked(index: int)  ## -1: none
+signal view_changed  ## the camera moved
 
 const POINTS_PER_MESH := 1_000_000
 const HELP := "drag: move · right-drag or ctrl-drag: turn and tilt · wheel: zoom · click a path: select · double-click: centre"
@@ -18,7 +19,7 @@ const PALETTE := [
 ## The layers' visibility, by name.
 var layers := {
 	"map": true, "reference": true, "removed": false, "paths": true, "loops": true,
-	"frozen": false, "reference_tiles": false,
+	"frozen": false, "reference_tiles": false, "grid": true,
 }
 ## How the paths are coloured: by the drive's state (finalized or draft), per drive, or by the
 ## error against the bag's localization.
@@ -57,15 +58,10 @@ var _drag_moved := 0.0
 func _ready() -> void:
 	stretch = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	_viewport.msaa_3d = Viewport.MSAA_2X
+	_viewport.msaa_3d = Viewport.MSAA_4X
 	_viewport.handle_input_locally = false
+	_viewport.transparent_bg = true  # over background() (behind this control)
 	add_child(_viewport)
-	var environment := Environment.new()
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.08, 0.09, 0.11)
-	var world_environment := WorldEnvironment.new()
-	world_environment.environment = environment
-	_viewport.add_child(world_environment)
 	_camera.far = 100000.0
 	_camera.near = 0.5
 	_viewport.add_child(_camera)
@@ -122,6 +118,7 @@ func show_model(model: MapDatabaseModel, frame_all: bool) -> void:
 	_build_paths()
 	_build_loops()
 	_build_tiles()
+	_build_grid()
 	_apply_layers()
 	if frame_all:
 		frame_everything()
@@ -335,6 +332,40 @@ func _lines(vertices: PackedVector3Array, colors: PackedColorArray, material: Ma
 	return instance
 
 
+## A faint grid on the ground under the drives, of about 30 cells across them.
+func _build_grid() -> void:
+	var all := PackedVector3Array()
+	for s in _model.sessions:
+		all.append_array(s.keyframes)
+	if all.is_empty():
+		return
+	var box := AABB(all[0], Vector3.ZERO)
+	for p in all:
+		box = box.expand(p)
+	var spacing := 10.0
+	for candidate in [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0]:
+		spacing = candidate
+		if maxf(box.size.x, box.size.y) / candidate <= 30.0:
+			break
+	var low := Vector2(floorf(box.position.x / spacing) - 2, floorf(box.position.y / spacing) - 2) * spacing
+	var high := Vector2(ceilf(box.end.x / spacing) + 2, ceilf(box.end.y / spacing) + 2) * spacing
+	var z: float = _ground_heights()["median"]
+	var vertices := PackedVector3Array()
+	var colors := PackedColorArray()
+	var color := Color(1, 1, 1, 0.08)
+	var x := low.x
+	while x <= high.x + 1e-3:
+		vertices.append_array([Vector3(x, low.y, z), Vector3(x, high.y, z)])
+		colors.append_array([color, color])
+		x += spacing
+	var y := low.y
+	while y <= high.y + 1e-3:
+		vertices.append_array([Vector3(low.x, y, z), Vector3(high.x, y, z)])
+		colors.append_array([color, color])
+		y += spacing
+	_nodes["grid"].add_child(_lines(vertices, colors, _tile_material))
+
+
 func _apply_layers() -> void:
 	for name in layers:
 		_nodes[name].visible = layers[name]
@@ -356,6 +387,45 @@ func _update_camera() -> void:
 	_camera.look_at(_frame.basis * _target, _frame.basis * up)
 	_camera.far = maxf(10000.0, distance * 20.0)
 	_camera.near = clampf(distance * 0.001, 0.05, 5.0)
+	view_changed.emit()
+
+
+static var _background_texture: GradientTexture2D
+
+
+## The view's background, to put behind it: a soft radial gradient.
+static func background() -> GradientTexture2D:
+	if _background_texture == null:
+		var gradient := Gradient.new()
+		gradient.set_color(0, Color("#1a2130"))
+		gradient.set_color(1, Color("#0a0c11"))
+		_background_texture = GradientTexture2D.new()
+		_background_texture.gradient = gradient
+		_background_texture.fill = GradientTexture2D.FILL_RADIAL
+		_background_texture.fill_from = Vector2(0.5, 0.45)
+		_background_texture.fill_to = Vector2(1.15, 1.1)
+	return _background_texture
+
+
+## Where a point of the map frame is in the view (its control's pixels), or null (behind).
+func to_screen(point: Vector3) -> Variant:
+	var world := _frame.basis * point
+	if _camera.is_position_behind(world):
+		return null
+	return _camera.unproject_position(world) * size / Vector2(_viewport.size)
+
+
+## The view's metres per pixel at its centre, and the direction of north there (a unit vector
+## in the view), for the scale bar and the compass.
+func scale_and_north() -> Array:
+	var centre: Variant = to_screen(_target)
+	var east: Variant = to_screen(_target + Vector3(1, 0, 0))
+	var north: Variant = to_screen(_target + Vector3(0, 1, 0))
+	if centre == null or east == null or north == null:
+		return [0.0, Vector2.UP]
+	var pixels := ((east as Vector2) - (centre as Vector2)).length()
+	var direction := ((north as Vector2) - (centre as Vector2))
+	return [1.0 / pixels if pixels > 1e-6 else 0.0, direction.normalized() if direction.length() > 1e-6 else Vector2.UP]
 
 
 ## Where the ray through a point of the view meets the horizontal plane through the target (map
@@ -413,6 +483,8 @@ func _zoom_at(position_: Vector2, factor: float) -> void:
 	if before != null and after != null:
 		_target += (before as Vector3) - (after as Vector3)
 		_update_camera()
+
+
 ## The keyframe nearest to the screen position (within 12 px), as (session, index), or (-1, -1).
 func _keyframe_at(position_: Vector2) -> Vector2i:
 	var best := Vector2i(-1, -1)

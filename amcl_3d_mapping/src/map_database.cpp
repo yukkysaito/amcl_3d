@@ -701,13 +701,15 @@ void MapDatabase::writeSessions() const
   writeFile(directory_ + "/sessions.csv", sessions.str());
 }
 
-SubmapOptimizationResult MapDatabase::optimizeAll()
+SubmapOptimizationResult MapDatabase::optimizeAll(const std::optional<Eigen::Vector3d> & bias_mean)
 {
   SubmapOptimizationParams params = params_.optimization;
   std::vector<bool> fixed = frozenSubmaps();
   if (anchored()) {
     params.gnss_bias_mean = gnss_bias_;
     params.gnss_bias_sigma = params_.frozen_bias_sigma;
+  } else {
+    params.gnss_bias_mean = bias_mean.value_or(gnss_bias_);
   }
   const auto result =
     optimizeSessions(optimizedSessions(), loops_, matches_, params, &poses_, &fixed);

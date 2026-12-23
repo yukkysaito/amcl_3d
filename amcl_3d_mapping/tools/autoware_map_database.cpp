@@ -29,7 +29,8 @@
 //   bias_mean=0,0,0      [m] GNSS heights are ellipsoidal, a map's orthometric, and the GNSS
 //                        positions alone define the map frame: with height=ellipsoidal, e.g.
 //                        0,0,<the geoid height> (one value for the whole map); with height=geoid,
-//                        the model's offset from the map's datum (usually 0)
+//                        the model's offset from the map's datum (usually 0). The first add sets
+//                        the database's; optimize keeps it unless given
 //   height=ellipsoidal   ellipsoidal | geoid: the GNSS heights as measured, or less the geoid
 //                        height at each (geoid_model=egm2008-1, GeographicLib's; the dataset's
 //                        receiver fixes, navsat_*.csv); the same for all the drives of a database
@@ -51,6 +52,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -73,7 +75,7 @@ struct Config
   bool gnss = true;
   bool gravity = true;
   Eigen::Vector3d bias_sigma = Eigen::Vector3d::Zero();
-  Eigen::Vector3d bias_mean = Eigen::Vector3d::Zero();
+  std::optional<Eigen::Vector3d> bias_mean;  // add: 0 by default; optimize: the database's
   std::string height = "ellipsoidal";
   std::string geoid_model = "egm2008-1";
   std::string scans = "none";
@@ -134,7 +136,7 @@ Config parseConfig(int argc, char ** argv, int first, const std::string & comman
 mapping::MapDatabase::Params databaseParams(const Config & config)
 {
   mapping::MapDatabase::Params params;
-  params.optimization.gnss_bias_mean = config.bias_mean;
+  params.optimization.gnss_bias_mean = config.bias_mean.value_or(Eigen::Vector3d::Zero());
   params.optimization.gnss_bias_sigma = config.bias_sigma;
   const auto backend = config.backend == "cuda" ? mapping::ScanRegistration::Backend::kCuda
                                                 : mapping::ScanRegistration::Backend::kCpu;
@@ -335,7 +337,7 @@ int main(int argc, char ** argv)
     if (command == "optimize") {
       const Config config = parseConfig(argc, argv, 3, command);
       mapping::MapDatabase database(database_directory, databaseParams(config));
-      const auto r = database.optimizeAll();
+      const auto r = database.optimizeAll(config.bias_mean);
       std::printf(
         "optimization of %zu submaps: %d iterations (%s), cost %.1f -> %.1f, loops %zu (inliers "
         "%zu), bias %.3f %.3f %.3f, %.2f s\n",

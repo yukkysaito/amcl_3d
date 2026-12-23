@@ -909,6 +909,36 @@ TEST(MapDatabase, AlignsAnAddedSessionToTheMap)
   std::filesystem::remove_all(moved);
 }
 
+// The GNSS offset the first drive set is kept by optimizeAll() unless another is given (the
+// database reopened without it: e.g. its height datum, as the drives were added with).
+TEST(MapDatabase, OptimizeKeepsTheGnssOffset)
+{
+  const auto root = std::filesystem::temp_directory_path() / "amcl_3d_test_database_offset";
+  std::filesystem::remove_all(root);
+  const auto scene = boxes();
+  const std::string session = (root / "first").string();
+  {
+    mapping::SubmapWriter writer({}, session, Eigen::Vector3d::Zero());
+    writer.add(0, Pose(), scanAt(scene, Pose()));
+    writer.finish();
+  }
+  const std::string directory = (root / "database").string();
+  const Eigen::Vector3d datum(0.0, 0.0, 0.7);
+  {
+    mapping::MapDatabase::Params params;
+    params.optimization.gnss_bias_mean = datum;
+    mapping::MapDatabase database(directory, params);
+    database.add({"first", session, {}, {}});
+    EXPECT_LT((database.gnssBias() - datum).norm(), 1e-9);
+  }
+  mapping::MapDatabase database(directory, mapping::MapDatabase::Params());
+  database.optimizeAll();
+  EXPECT_LT((database.gnssBias() - datum).norm(), 1e-9);
+  database.optimizeAll(Eigen::Vector3d::Zero());
+  EXPECT_LT(database.gnssBias().norm(), 1e-9);
+  std::filesystem::remove_all(root);
+}
+
 // A frozen map does not change: the next drive is joined to it by its loop, its GNSS offset (here
 // 1 m up and 0.4 m aside) estimated against it, and only what lies outside its tiles is written.
 TEST(MapDatabase, ExtendsAFrozenMap)

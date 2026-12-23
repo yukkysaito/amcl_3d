@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -156,8 +157,11 @@ public:
   /// Throws std::invalid_argument for a name already used, std::runtime_error.
   AddStatistics add(const SessionInput & input);
   /// Optimizes all the submaps, the GNSS offset and the accelerometer's alignment with the loops
-  /// found so far (e.g. after many sessions were added) and saves the result.
-  SubmapOptimizationResult optimizeAll();
+  /// found so far (e.g. after many sessions were added) and saves the result. The GNSS offset's
+  /// prior is centred on `bias_mean`, by default the database's offset (as the sessions were
+  /// added with it); against a finalized map, on the database's offset.
+  SubmapOptimizationResult optimizeAll(
+    const std::optional<Eigen::Vector3d> & bias_mean = std::nullopt);
   /// Rewrites the tiles of the submaps added or moved since the last write (all at the first),
   /// but the frozen tiles.
   MapStatistics writeMap() { return write(false); }

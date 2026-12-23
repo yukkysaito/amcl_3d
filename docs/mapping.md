@@ -463,7 +463,7 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 # each drive: its submaps (autoware_mapping), then
 ./autoware_map_database <database_dir> add <output_dir>/submaps name=2026-08-25 dataset=<dataset_dir> \
   scans=dense bias_mean=0,0,36.3 backend=cuda
-./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
+./autoware_map_database <database_dir> optimize   # all of it, when wanted (the GNSS offset kept)
 ./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
 ./autoware_map_database <database_dir> freeze update=true   # and update it with the drives since
 

@@ -65,6 +65,26 @@ func session_of_submap(submap: int) -> int:
 	return -1
 
 
+## The map's tiles for Autoware (pointcloud_map: its metadata and its .pcd files).
+func map_directory() -> String:
+	return directory + "/map"
+
+
+## The drafts whose error against their bag's localization exceeds Style.SUSPECT_ERROR.
+func suspect_drafts() -> Array[Session]:
+	var suspect: Array[Session] = []
+	for s in sessions:
+		if not s.frozen and maxf(s.horizontal_median, s.vertical_median) > Style.SUSPECT_ERROR:
+			suspect.append(s)
+	return suspect
+
+
+## A time (seconds since the epoch) in the system's time zone: 2026-11-24 14:27.
+static func local_time(seconds: float) -> String:
+	var bias: int = Time.get_time_zone_from_system()["bias"]  # [min]
+	return Time.get_datetime_string_from_unix_time(int(seconds) + bias * 60, true).left(16)
+
+
 static func _is_empty_directory(path: String) -> bool:
 	var dir := DirAccess.open(path)
 	if dir == null:

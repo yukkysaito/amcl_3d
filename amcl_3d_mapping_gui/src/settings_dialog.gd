@@ -45,15 +45,17 @@ func _init(settings: Settings) -> void:
 	_row(grid, "Sensor model", _sensor_model)
 
 	var toggle := Button.new()
-	toggle.text = "▸ " + tr("Advanced")
-	toggle.flat = true
+	toggle.theme_type_variation = "GhostButton"
+	toggle.text = "Advanced"
+	toggle.icon = Icons.get_icon("chevron_down")
 	toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	toggle.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	box.add_child(toggle)
 	var advanced := _grid(box)
 	advanced.visible = false
 	toggle.pressed.connect(func() -> void:
 		advanced.visible = not advanced.visible
-		toggle.text = ("▾ " if advanced.visible else "▸ ") + tr("Advanced")
+		toggle.icon = Icons.get_icon("chevron_up" if advanced.visible else "chevron_down")
 		reset_size())
 	_backend.add_item("cuda")
 	_backend.add_item("cpu")

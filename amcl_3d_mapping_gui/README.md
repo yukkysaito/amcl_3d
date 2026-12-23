@@ -37,30 +37,36 @@ A map's drives are in one of two states, the same colour everywhere (list, view)
 
 The steps, top to bottom:
 
-1. **Add a drive…**: a rosbag, its name (from the bag's date by default) and the vehicle id (its
-   sensors' calibration). It runs, as jobs: the dataset (`extract_autoware_dataset.py`), the
-   dense scans (`autoware_dense_scans.py`: as long as the drive), the submaps
-   (`autoware_mapping`), then joins it to the map (`autoware_map_database add`: the loops to the
-   other drives, the GNSS) as a draft. The drive's files go to `<map>/drives/<name>/`; a step done
-   before is skipped, so a drive that failed is resumed by adding it again. *Advanced*: the GNSS
-   heights and offset, the part of the bag.
+1. **Add drives…**: a rosbag, or a folder of them. The bags are listed by their times, each
+   with a name from its date (editable); those the map already has (by name or by time) are left
+   out. With the vehicle id (its sensors' calibration), each drive runs, as jobs: the dataset
+   (`extract_autoware_dataset.py`), the dense scans (`autoware_dense_scans.py`: as long as the
+   drive), the submaps (`autoware_mapping`), then joins it to the map (`autoware_map_database
+   add`: the loops to the other drives, the GNSS) as a draft. A drive's files go to
+   `<map>/drives/<name>/`; a step done before is skipped, so a drive that failed is resumed by
+   adding it again, and a drive that fails does not stop the next ones. *Advanced*: the GNSS
+   heights, the GNSS offset (set by the first drive, then the map's), the part of one bag.
 2. **Re-adjust the drafts together** (optional, `optimize`): after adding several drives, all the
    drafts adjusted again as one. The finalized part does not move.
 3. **Finalize the drafts…** (`freeze`): fixes the drafts where they are. With *also update the
    finalized area* (`freeze update=true`), the finalized tiles that they reach are rewritten with
    what they saw (a building gone, a new wall); without it, the finalized area stays as it was.
+   The drafts off from their bags' localization by more than 0.5 m (medians) are listed first.
 
 **Start from an existing map…** (only before the first drive, `reference`): an Autoware map to
 extend; the drives are aligned to it and only what lies beyond it is written.
 
-The map's tiles and the view's points are written after each step by themselves. The jobs run one
-at a time, in order; each one's output, progress and time is shown, and its log is kept in
-`<map>/logs/`. A job that fails cancels those queued after it. **Stop** sends SIGINT to the job's
-processes (SIGKILL after 30 s).
+The map's tiles and the view's points are written after each step by themselves; the map for
+Autoware (`<map>/map`, its `pointcloud_map`) is shown under the map's state, with a button to its
+folder. The jobs run one at a time, in order, in the bar under the view (**Output** shows their
+list and output); each one's log is kept in `<map>/logs/`. A job that fails cancels the next steps
+of its drive. **Stop** sends SIGINT to the job's processes (SIGKILL after 30 s); closing the
+window while jobs run asks to stop them first.
 
 The view shows the map (one point per 0.5 m), the base map, each drive's path (coloured by its
 state, per drive, or by its error against the bag's localization), the loops (yellow across
-drives), the points removed as moving objects, and the finalized and base map areas. It starts
+drives), the points removed as moving objects, the finalized and base map areas, and a grid, with
+a scale bar and a compass (**Layers** lists what to show). It starts
 from above, north up, and is moved as a map: drag to move it (the point under the cursor follows
 it), right-drag (or ctrl-drag) to turn and tilt it, wheel to zoom at the cursor; **Top view** goes
 back to above, **Fit all** shows everything. Click a path to select its drive, double-click to
