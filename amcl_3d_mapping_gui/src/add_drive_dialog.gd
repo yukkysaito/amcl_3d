@@ -361,13 +361,13 @@ func _steps(bag: Bag, ranged: bool) -> Array:
 	var steps := []
 
 	var extract := "%s %s %s" % [
-		_settings.python_tool("amcl_3d_core/tools/extract_autoware_dataset.py"), Settings.quote(bag.path), Settings.quote(dataset)]
+		_settings.tool("extract_autoware_dataset.py", "amcl_3d_core"), Settings.quote(bag.path), Settings.quote(dataset)]
 	steps.append({
 		"title": tr("%s: dataset") % name, "log": "dataset", "with_autoware": true,
 		"command": _unless_done(dataset + "/.extracted", "mkdir -p %s && %s" % [Settings.quote(dataset), extract])})
 	if dense:
 		var arguments := PackedStringArray([
-			_settings.python_tool("amcl_3d_mapping/tools/autoware_dense_scans.py"),
+			_settings.tool("autoware_dense_scans.py"),
 			Settings.quote(bag.path), Settings.quote(dataset),
 			"--vehicle-model", Settings.quote(_vehicle_model.text.strip_edges()),
 			"--sensor-model", Settings.quote(_sensor_model.text.strip_edges()),

@@ -3,23 +3,27 @@
 A desktop tool for [the mapping](../docs/mapping.md): a map database's drives and its map in 3D,
 and the steps that build it, without the tools' command lines. It is a [Godot 4](https://godotengine.org)
 project (GDScript only, no add-on) that runs `amcl_3d_mapping`'s tools as processes and reads the
-database's files; it computes nothing itself. Not a ROS package.
+database's files; it computes nothing itself. It is installed with colcon like the other packages
+(the project and the command that runs it; nothing is compiled).
 
 ## Run
 
-Needs Godot 4.8 or later (the standard build, one binary:
-[download](https://godotengine.org/download/linux/)), the mapping tools built
-(`colcon build --packages-up-to amcl_3d_mapping`, or the CMake build), and, to add drives, an
-Autoware workspace (its `install/setup.bash`: the datasets read Autoware's messages, the dense scans
-run its sensing).
-
 ```bash
-godot --path amcl_3d_mapping_gui    # or open project.godot in the editor and press F5
+colcon build --packages-up-to amcl_3d_mapping_gui --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+ros2 run amcl_3d_mapping_gui mapping_gui
 ```
 
+It needs Godot 4.8 or later: `$GODOT`, `godot` or `godot4` on the PATH, or else, after asking, the
+official build downloaded (checked against its SHA-512) to `~/.local/share/amcl_3d_mapping_gui/`.
+The first run prepares the project (a few seconds). To add drives it also needs an Autoware
+workspace (its `install/setup.bash`: the datasets read Autoware's messages, the dense scans run its
+sensing). From the source, `amcl_3d_mapping_gui/mapping_gui` does the same, or open
+`project.godot` in the Godot editor.
+
 **Settings** asks for two places, each shown found or not: the colcon workspace where amcl_3d is
-built, and an Autoware workspace (only to add drives). They are found by themselves when they lie
-next to this repository; a bar at the top says what is missing. The vehicle and sensor models are
+built (given by `ros2 run`), and an Autoware workspace (only to add drives, found by itself when it
+lies next to this repository); a bar at the top says what is missing. The vehicle and sensor models are
 the defaults of a new drive; the rest is under *Advanced*. The settings are kept in Godot's user
 directory (`~/.local/share/godot/app_userdata/amcl_3d mapping/`).
 

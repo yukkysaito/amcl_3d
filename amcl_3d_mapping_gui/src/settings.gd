@@ -1,11 +1,11 @@
 ## The tool's settings (user://settings.cfg). Two places to know: the workspace where amcl_3d is
-## built (its mapping tools) and Autoware's workspace (for adding drives); both are found when
-## they lie next to this repository. The rest has defaults.
+## built (its mapping tools) and Autoware's workspace (for adding drives). The first is given by
+## `ros2 run amcl_3d_mapping_gui mapping_gui` (--amcl-3d-workspace=); both are found when they lie
+## next to this repository. The rest has defaults.
 class_name Settings
 extends RefCounted
 
 const PATH := "user://settings.cfg"
-const TOOLS := "install/amcl_3d_mapping/lib/amcl_3d_mapping"
 
 ## key: [section, default]
 const DEFAULTS := {
@@ -29,6 +29,9 @@ var _config := ConfigFile.new()
 
 func _init() -> void:
 	_config.load(PATH)
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--amcl-3d-workspace="):
+			_config.set_value("paths", "amcl_3d_workspace", argument.get_slice("=", 1))
 	if get_value("amcl_3d_workspace") == "":
 		for candidate in [repository.get_base_dir().get_base_dir(), repository.get_base_dir(), repository]:
 			if is_amcl_3d_workspace(candidate):
@@ -54,7 +57,14 @@ func set_value(key: String, value: Variant) -> void:
 
 
 static func is_amcl_3d_workspace(path: String) -> bool:
-	return FileAccess.file_exists(path.path_join(TOOLS).path_join("autoware_map_database"))
+	return FileAccess.file_exists(_tool_path(path, "amcl_3d_mapping", "autoware_map_database"))
+
+
+## A package's installed program in a colcon workspace (isolated or merged install).
+static func _tool_path(workspace: String, package: String, name: String) -> String:
+	var isolated := workspace.path_join("install").path_join(package)
+	var prefix := isolated if DirAccess.dir_exists_absolute(isolated) else workspace.path_join("install")
+	return prefix.path_join("lib").path_join(package).path_join(name)
 
 
 static func is_autoware_workspace(path: String) -> bool:
@@ -81,12 +91,8 @@ func shell(command: String, with_autoware := false) -> String:
 	return " && ".join(lines)
 
 
-func tool(name: String) -> String:
-	return quote(str(get_value("amcl_3d_workspace")).path_join(TOOLS).path_join(name))
-
-
-func python_tool(relative: String) -> String:
-	return "python3 " + quote(repository.path_join(relative))
+func tool(name: String, package := "amcl_3d_mapping") -> String:
+	return quote(_tool_path(str(get_value("amcl_3d_workspace")), package, name))
 
 
 static func quote(value: Variant) -> String:

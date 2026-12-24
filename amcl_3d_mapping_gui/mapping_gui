@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Runs the mapping GUI: `ros2 run amcl_3d_mapping_gui mapping_gui`, or this file from the source.
+# Godot 4.8 or later is taken from $GODOT, the PATH (godot, godot4) or the copy this script
+# downloads (official build, checked against its SHA-512) after asking.
+set -euo pipefail
+
+GODOT_VERSION=4.8
+GODOT_FILE=Godot_v${GODOT_VERSION}-stable_linux.x86_64
+GODOT_SHA512=3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b
+GODOT_URL=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/${GODOT_FILE}.zip
+GODOT_HOME=${XDG_DATA_HOME:-$HOME/.local/share}/amcl_3d_mapping_gui
+
+# Godot 4.8 or later: "4.8.stable.official..." and the like.
+recent_enough() {
+  local version
+  version=$("$1" --version 2>/dev/null | tail -n 1) || return 1
+  [[ $version =~ ^4\.([0-9]+) ]] && ((BASH_REMATCH[1] >= ${GODOT_VERSION#4.}))
+}
+
+find_godot() {
+  local candidate
+  for candidate in "${GODOT:-}" "$(command -v godot || true)" "$(command -v godot4 || true)" \
+    "$GODOT_HOME/$GODOT_FILE"; do
+    if [[ -n $candidate && -x $candidate ]] && recent_enough "$candidate"; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+download_godot() {
+  if [[ $(uname -m) != x86_64 ]]; then
+    echo "Godot $GODOT_VERSION or later is needed: install it and set GODOT=<its path>." >&2
+    exit 1
+  fi
+  if [[ ! -t 0 ]]; then
+    echo "Godot $GODOT_VERSION or later is needed: run this from a terminal to download it," \
+      "or set GODOT=<its path>." >&2
+    exit 1
+  fi
+  local answer
+  read -r -p "Godot $GODOT_VERSION is not found. Download the official build (about 70 MB) to $GODOT_HOME? [y/N] " answer
+  [[ $answer == [yY]* ]] || exit 1
+  local temporary
+  temporary=$(mktemp -d)
+  trap 'rm -rf "$temporary"' EXIT
+  curl -fL --progress-bar -o "$temporary/godot.zip" "$GODOT_URL"
+  echo "$GODOT_SHA512  $temporary/godot.zip" | sha512sum --check --quiet
+  python3 -m zipfile -e "$temporary/godot.zip" "$temporary"
+  mkdir -p "$GODOT_HOME"
+  install -m 755 "$temporary/$GODOT_FILE" "$GODOT_HOME/$GODOT_FILE"
+}
+
+# The project: next to this script in the source, else installed (share/<package>/project), with
+# the colcon workspace this script is installed in (isolated or merged install).
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+arguments=()
+if [[ -f $here/project.godot ]]; then
+  project=$here
+else
+  prefix=$(cd "$here/../.." && pwd)
+  project=$prefix/share/amcl_3d_mapping_gui/project
+  for install in "$prefix" "$(dirname "$prefix")"; do
+    if [[ $(basename "$install") == install ]]; then
+      arguments+=("--amcl-3d-workspace=$(dirname "$install")")
+      break
+    fi
+  done
+fi
+
+godot=$(find_godot) || { download_godot && godot=$(find_godot); }
+
+# Godot keeps the project's class list in .godot/, made by an import: done on the first run and
+# after an update. An installed project that is not writable is run from a copy.
+if [[ ! -w $project ]]; then
+  mkdir -p "$GODOT_HOME/project"
+  cp -rL --preserve=timestamps "$project/." "$GODOT_HOME/project"
+  chmod -R u+w "$GODOT_HOME/project"
+  project=$GODOT_HOME/project
+fi
+cache=$project/.godot/global_script_class_cache.cfg
+if [[ ! -f $cache || -n $(find -L "$project/src" "$project/project.godot" -newer "$cache" -print -quit) ]]; then
+  echo "Preparing the project (first run)..."
+  "$godot" --headless --path "$project" --import >/dev/null 2>&1 || true
+fi
+
+exec "$godot" --path "$project" -- "${arguments[@]}" "$@"
