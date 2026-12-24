@@ -403,7 +403,7 @@ int main(int argc, char ** argv)
     if (!config.dataset.empty()) {
       dataset = std::make_unique<autoware_dataset::Dataset>(autoware_dataset::load(
         config.dataset, autoware_dataset::Odometry::kGyroOdometer,
-        config.scans == "dense" ? "scans_dense" : "scans"));
+        autoware_dataset::scanDirectory(config.dataset, config.scans)));
       Eigen::Vector3d origin;
       const auto submaps = mapping::readSubmaps(submap_directory, &origin);
       // GNSS in the submap directory's frame
