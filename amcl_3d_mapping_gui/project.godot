@@ -1,0 +1,26 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="amcl_3d mapping"
+config/description="Builds and keeps maps of many drives (amcl_3d_mapping's tools)"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.8", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=960
+window/stretch/aspect="expand"
+window/energy_saving/keep_screen_on=false
+
+[gui]
+
+theme/default_font_antialiasing=1
+theme/default_font_subpixel_positioning=1
+
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2
+environment/defaults/default_clear_color=Color(0.08, 0.09, 0.11, 1)

@@ -55,7 +55,9 @@ scan ──> LidarOdometry ──(keyframes)──> SubmapWriter ──> submaps
 ## Tool
 
 ```bash
-extract_autoware_dataset.py <rosbag_dir> <dataset_dir>   # then the dense scans, see below
+extract_autoware_dataset.py <rosbag_dir> <dataset_dir>
+autoware_dense_scans.py <rosbag_dir> <dataset_dir> \
+  --vehicle-model j6_gen2 --sensor-model aip_x2_gen2 --vehicle-id <id>   # Autoware's environment
 ./autoware_mapping <dataset_dir> <output_dir> start=25 backend=cuda
 ```
 
@@ -71,8 +73,11 @@ The scans are Autoware's concatenated clouds before its downsampling for NDT
 (`/sensing/lidar/concatenated/pointcloud`, ~116 000 points after 0.1 m voxels), rebuilt from the
 bag's LiDAR packets by Autoware's sensing launch and stored as the dataset's `scans_dense/`, in the
 format of `scans/` ([evaluation](evaluation.md#dense-scans-and-distribution-to-distribution-matching)).
-Autoware's 1500-point NDT input is too sparse for a map. The repository has no tool for this step
-yet: it replays the bag through Autoware in real time, outside it.
+Autoware's 1500-point NDT input is too sparse for a map. `autoware_dense_scans.py` replays the bag's
+LiDAR packets, IMU and vehicle status through Autoware's sensing (the logging simulator, in its own
+DDS domain on the loopback interface), in real time, records the concatenated clouds and keeps one
+point per 0.1 m voxel of each, named by the stamp of the bag's localization scan it goes with. The
+vehicle id selects the sensors' calibration: bags do not always tell it.
 
 ## Results (P1, Odaiba)
 
@@ -446,6 +451,13 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
   database but not written, until the map is updated: `freeze update=true` rewrites the frozen
   tiles that the drives not frozen yet reach (their points, and what they saw through), with them
   (the latest wins, as everywhere), then freezes them too. The finalized map changes only then.
+- **Removing a draft** (`remove <name>`, e.g. a drive that went wrong): its submaps, loops,
+  matches and removed voxels are taken out (the later sessions' submap indices move down), the
+  drafts left are optimized as by `optimize`, and the tiles it was written into are rewritten
+  (`map/stale_tiles.csv`, listed first, so that they are rewritten even after a failure). What it
+  saw through is in the map again. Its submap directory is kept: it can be added again. On the
+  five drives, removing the 1.9 km drive of 11-05 (90 submaps, 95 loops) took 69 s, and the map
+  was the same, byte for byte, as one written whole. A frozen session cannot be removed.
 - **A reference map** (`reference <map_dir>`, before the first drive): a finalized map that the
   database did not build, e.g. the area's Autoware tile map (in the same map frame), which has no
   submaps to find loops to. Each added drive's submaps are aligned to it (`MapMatcher`: each
@@ -458,13 +470,20 @@ drive ──> autoware_mapping ──> submaps/ ──> MapDatabase::add ──>
 # each drive: its submaps (autoware_mapping), then
 ./autoware_map_database <database_dir> add <output_dir>/submaps name=2026-08-25 dataset=<dataset_dir> \
   scans=dense bias_mean=0,0,36.3 backend=cuda
-./autoware_map_database <database_dir> optimize bias_mean=0,0,36.3   # all of it, when wanted
+./autoware_map_database <database_dir> optimize   # all of it, when wanted (the GNSS offset kept)
 ./autoware_map_database <database_dir> freeze   # finalize: what is added later extends it
 ./autoware_map_database <database_dir> freeze update=true   # and update it with the drives since
+./autoware_map_database <database_dir> remove 2026-08-25   # a draft taken out again
 
 # or extend an existing map: set it before the first drive
 ./autoware_map_database <database_dir> reference <autoware_map_dir>
 ```
+
+`preview [voxel=0.5]` writes the map, the reference map and the voxels the drives saw through,
+thinned to one point per voxel, for a viewer (`preview/*.bin`, float32 x, y, z from
+`map_origin.csv`). `add` also writes each keyframe's error against the drive's localization
+(`sessions/<name>/localization_errors.csv`). The [GUI](../amcl_3d_mapping_gui/README.md) runs all
+of this.
 
 Layout of the database: see `MapDatabase`; the submap directories stay where they are, recorded
 relative to the database: keep them beside it (e.g. in it), and move or back up the whole folder.

@@ -8,6 +8,7 @@
 |---|---|
 | [`amcl_3d_core`](amcl_3d_core) | ROS independent C++17 library (Eigen, PCL). Particle filter, motion / measurement models, resamplers. |
 | [`amcl_3d_mapping`](amcl_3d_mapping) | ROS independent offline map building on `amcl_3d_core` (Eigen): LiDAR odometry, a pose graph with GNSS, gravity and loop closure, a map of many drives kept up to date as drives are added ([docs/mapping.md](docs/mapping.md)). |
+| [`amcl_3d_mapping_gui`](amcl_3d_mapping_gui) | A desktop tool (Godot 4) for the mapping: adds drives, optimizes, freezes and shows the map; runs `amcl_3d_mapping`'s tools. `ros2 run amcl_3d_mapping_gui mapping_gui` |
 | [`amcl_3d`](amcl_3d) | ROS 2 node (`rclcpp_components`) wrapping the library. |
 | [`autoware_amcl_3d`](autoware_amcl_3d) | Autoware's localization with amcl_3d (Autoware's interfaces; depends on Autoware). |
 

@@ -108,6 +108,27 @@ std::string posesContent(const std::vector<Pose> & poses)
   return stream.str();
 }
 
+/// The tiles listed in `path` (x, y a row); none if it is absent.
+std::set<TileIndex> readTiles(const std::string & path)
+{
+  std::set<TileIndex> tiles;
+  if (fs::exists(path)) {
+    for (const auto & row : readRows(path)) {
+      tiles.insert({std::stoll(row.at(0)), std::stoll(row.at(1))});
+    }
+  }
+  return tiles;
+}
+
+void writeTiles(const std::string & path, const std::set<TileIndex> & tiles)
+{
+  auto rows = rowStream();
+  for (const auto & tile : tiles) {
+    rows << tile.first << ',' << tile.second << '\n';
+  }
+  writeFile(path, rows.str());
+}
+
 bool moved(const Pose & a, const Pose & b, double translation, double rotation)
 {
   return (a.position - b.position).norm() > translation ||
@@ -261,11 +282,7 @@ MapDatabase::MapDatabase(const std::string & directory, const Params & params)
       throw std::runtime_error(directory_ + "/matches.csv: no such submap");
     }
   }
-  if (fs::exists(directory_ + "/map/frozen_tiles.csv")) {
-    for (const auto & row : readRows(directory_ + "/map/frozen_tiles.csv")) {
-      frozen_tiles_.insert({std::stoll(row.at(0)), std::stoll(row.at(1))});
-    }
-  }
+  frozen_tiles_ = readTiles(directory_ + "/map/frozen_tiles.csv");
   const auto state = readRows(directory_ + "/state.csv");
   if (state.empty() || state[0].size() < 7) {
     throw std::runtime_error("invalid " + directory_ + "/state.csv");
@@ -623,7 +640,6 @@ std::vector<MapDatabase::RemovalGroup> MapDatabase::writeRemovals(
 {
   std::vector<RemovalGroup> groups;
   std::ofstream points(path + "/removed.bin", std::ios::binary | std::ios::trunc);
-  auto index = rowStream();
   uint64_t row = 0;
   for (size_t i = 0; i < by_submap.size(); ++i) {
     const auto & centres = by_submap[i];
@@ -636,15 +652,24 @@ std::vector<MapDatabase::RemovalGroup> MapDatabase::writeRemovals(
       points.write(reinterpret_cast<const char *>(c.data()), 3 * sizeof(float));
     }
     row += centres.size();
-    index << group.submap << ',' << group.first << ',' << group.num << ',' << group.radius << '\n';
     groups.push_back(group);
   }
   points.close();
   if (!points) {
     throw std::runtime_error("cannot write " + path + "/removed.bin");
   }
-  writeFile(path + "/removed_index.csv", index.str());
+  writeRemovalIndex(path, groups);
   return groups;
+}
+
+void MapDatabase::writeRemovalIndex(
+  const std::string & path, const std::vector<RemovalGroup> & groups)
+{
+  auto index = rowStream();
+  for (const auto & group : groups) {
+    index << group.submap << ',' << group.first << ',' << group.num << ',' << group.radius << '\n';
+  }
+  writeFile(path + "/removed_index.csv", index.str());
 }
 
 void MapDatabase::forEachRemoval(
@@ -675,6 +700,19 @@ void MapDatabase::forEachRemoval(
   }
 }
 
+void MapDatabase::forEachRemovedVoxel(
+  const std::function<void(size_t, const Eigen::Vector3d &)> & visit) const
+{
+  for (size_t s = 0; s < removals_.size(); ++s) {
+    forEachRemoval(
+      s, [](const RemovalGroup &) { return true; },
+      [&](size_t submap, const Eigen::Vector3d & point) {
+        const Pose & pose = poses_[submap];
+        visit(s, pose.position + pose.orientation * point);
+      });
+  }
+}
+
 void MapDatabase::writeSessions() const
 {
   auto sessions = rowStream();
@@ -688,13 +726,15 @@ void MapDatabase::writeSessions() const
   writeFile(directory_ + "/sessions.csv", sessions.str());
 }
 
-SubmapOptimizationResult MapDatabase::optimizeAll()
+SubmapOptimizationResult MapDatabase::optimizeAll(const std::optional<Eigen::Vector3d> & bias_mean)
 {
   SubmapOptimizationParams params = params_.optimization;
   std::vector<bool> fixed = frozenSubmaps();
   if (anchored()) {
     params.gnss_bias_mean = gnss_bias_;
     params.gnss_bias_sigma = params_.frozen_bias_sigma;
+  } else {
+    params.gnss_bias_mean = bias_mean.value_or(gnss_bias_);
   }
   const auto result =
     optimizeSessions(optimizedSessions(), loops_, matches_, params, &poses_, &fixed);
@@ -703,6 +743,96 @@ SubmapOptimizationResult MapDatabase::optimizeAll()
   gravity_alignment_ = result.gravity_alignment;
   save();
   return result;
+}
+
+SubmapOptimizationResult MapDatabase::remove(const std::string & name)
+{
+  const auto found = std::find(names_.begin(), names_.end(), name);
+  if (found == names_.end()) {
+    throw std::invalid_argument("MapDatabase::remove: no session " + name);
+  }
+  const auto s = static_cast<size_t>(found - names_.begin());
+  if (frozen_[s]) {
+    throw std::logic_error("MapDatabase::remove: " + name + " is frozen (finalized)");
+  }
+  size_t first = 0;
+  for (size_t i = 0; i < s; ++i) {
+    first += sessions_[i].submaps.size();
+  }
+  const size_t num = sessions_[s].submaps.size();
+  const size_t end = first + num;
+
+  // the tiles it was written into, where it was written: its points' and what it saw through
+  // (the points of the others it left out); listed first, so that a write after a failure here
+  // still rewrites them
+  const std::string map = directory_ + "/map";
+  std::vector<Pose> written;
+  if (fs::exists(map + "/poses.csv")) {
+    written = readPoses(map + "/poses.csv");
+    std::set<TileIndex> stale = readTiles(map + "/stale_tiles.csv");
+    for (size_t i = first; i < end && i < written.size(); ++i) {
+      const auto tiles = submapTiles(
+        submap_directories_[s], sessions_[s].submaps[i - first].id, written[i], origin_,
+        params_.map.tile_size);
+      stale.insert(tiles.begin(), tiles.end());
+    }
+    forEachRemoval(
+      s, [](const RemovalGroup &) { return true; },
+      [&](size_t submap, const Eigen::Vector3d & point) {
+        if (submap < written.size()) {
+          const Pose & pose = written[submap];
+          stale.insert(tileOf(pose.position + pose.orientation * point));
+        }
+      });
+    writeTiles(map + "/stale_tiles.csv", stale);
+  }
+
+  // the indices over the sessions of those after it move down by its submaps
+  auto inside = [&](size_t i) { return i >= first && i < end; };
+  auto shifted = [&](size_t i) { return i < first ? i : i - num; };
+  loops_.erase(
+    std::remove_if(
+      loops_.begin(), loops_.end(),
+      [&](const Loop & loop) { return inside(loop.from) || inside(loop.to); }),
+    loops_.end());
+  for (auto & loop : loops_) {
+    loop.from = shifted(loop.from);
+    loop.to = shifted(loop.to);
+  }
+  matches_.erase(
+    std::remove_if(
+      matches_.begin(), matches_.end(),
+      [&](const MapMatch & match) { return inside(match.submap); }),
+    matches_.end());
+  for (auto & match : matches_) {
+    match.submap = shifted(match.submap);
+  }
+  const auto at = [](size_t i) { return static_cast<std::ptrdiff_t>(i); };
+  poses_.erase(poses_.begin() + at(first), poses_.begin() + at(end));
+  sessions_.erase(sessions_.begin() + at(s));
+  names_.erase(names_.begin() + at(s));
+  submap_directories_.erase(submap_directories_.begin() + at(s));
+  frozen_.erase(frozen_.begin() + at(s));
+  removals_.erase(removals_.begin() + at(s));
+  for (size_t t = s; t < removals_.size(); ++t) {
+    for (auto & group : removals_[t]) {
+      group.submap -= num;
+    }
+    writeRemovalIndex(directory_ + "/sessions/" + names_[t], removals_[t]);
+  }
+  if (sessions_.empty()) {
+    gnss_height_.clear();  // the next session's
+  }
+  save();
+  if (written.size() > first) {
+    written.erase(written.begin() + at(first), written.begin() + at(std::min(end, written.size())));
+    writeFile(map + "/poses.csv", posesContent(written));
+  }
+  fs::remove_all(directory_ + "/sessions/" + name);
+  if (frozenNum() == sessionNum()) {
+    return {};  // nothing to move
+  }
+  return optimizeAll();
 }
 
 void MapDatabase::save() const
@@ -757,6 +887,14 @@ void MapDatabase::save() const
   writeSessions();
 }
 
+TileIndex MapDatabase::tileOf(const Eigen::Vector3d & point) const
+{
+  const Eigen::Vector3d absolute = point + origin_;
+  return TileIndex{
+    static_cast<int64_t>(std::floor(absolute.x() / params_.map.tile_size)),
+    static_cast<int64_t>(std::floor(absolute.y() / params_.map.tile_size))};
+}
+
 MapDatabase::MapStatistics MapDatabase::write(bool update)
 {
   const auto start = std::chrono::steady_clock::now();
@@ -764,15 +902,10 @@ MapDatabase::MapStatistics MapDatabase::write(bool update)
   fs::create_directories(map);
   const std::vector<Pose> written =
     fs::exists(map + "/poses.csv") ? readPoses(map + "/poses.csv") : std::vector<Pose>{};
-  auto tileOf = [&](const Eigen::Vector3d & p) {  // map frame
-    const Eigen::Vector3d absolute = p + origin_;
-    return TileIndex{
-      static_cast<int64_t>(std::floor(absolute.x() / params_.map.tile_size)),
-      static_cast<int64_t>(std::floor(absolute.y() / params_.map.tile_size))};
-  };
-  // the tiles of the submaps added or moved, and of the removals anchored to them, where they
-  // were and where they are
-  std::set<TileIndex> tiles;
+  // the tiles of a session removed, of the submaps added or moved, and of the removals anchored
+  // to them, where they were and where they are
+  const bool stale = fs::exists(map + "/stale_tiles.csv");  // removed after the write
+  std::set<TileIndex> tiles = readTiles(map + "/stale_tiles.csv");
   MapStatistics statistics;
   std::vector<bool> changed(poses_.size(), false);
   size_t index = 0;
@@ -883,6 +1016,9 @@ MapDatabase::MapStatistics MapDatabase::write(bool update)
     }
   }
   writeFile(map + "/poses.csv", posesContent(recorded));
+  if (stale) {
+    fs::remove(map + "/stale_tiles.csv");
+  }
   statistics.seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   return statistics;
@@ -900,11 +1036,7 @@ MapDatabase::MapStatistics MapDatabase::freeze(bool update)
     }
   }
   std::fill(frozen_.begin(), frozen_.end(), true);
-  auto rows = rowStream();
-  for (const auto & tile : frozen_tiles_) {
-    rows << tile.first << ',' << tile.second << '\n';
-  }
-  writeFile(directory_ + "/map/frozen_tiles.csv", rows.str());
+  writeTiles(directory_ + "/map/frozen_tiles.csv", frozen_tiles_);
   writeSessions();
   return statistics;
 }

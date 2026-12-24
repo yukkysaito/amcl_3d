@@ -108,13 +108,15 @@ if(ament_cmake_FOUND)
   if(AMCL3D_BUILD_TOOLS)
     install(TARGETS autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping
       DESTINATION lib/${PROJECT_NAME})
+    install(PROGRAMS tools/autoware_dense_scans.py DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
   ament_export_dependencies(Eigen3 amcl_3d_core)
 
   if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
-    ament_add_gtest(test_${PROJECT_NAME} test/test_mapping.cpp TIMEOUT 120)
+    # the database tests add drives of synthetic scans: about 50 s here, 2-3 times that on CI
+    ament_add_gtest(test_${PROJECT_NAME} test/test_mapping.cpp TIMEOUT 300)
     target_link_libraries(test_${PROJECT_NAME} ${PROJECT_NAME})
     if(AMCL3D_USE_CUDA)
       target_compile_definitions(test_${PROJECT_NAME} PRIVATE AMCL3D_TEST_WITH_CUDA)

@@ -156,6 +156,7 @@ if(ament_cmake_FOUND)
     install(FILES tools/autoware_dataset.hpp tools/kitti_dataset.hpp
       DESTINATION include/amcl_3d_datasets)
     install(TARGETS kitti_evaluation likelihood_benchmark DESTINATION lib/${PROJECT_NAME})
+    install(PROGRAMS tools/extract_autoware_dataset.py DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
   ament_export_dependencies(Eigen3 PCL)
