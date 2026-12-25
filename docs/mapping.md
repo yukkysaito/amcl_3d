@@ -78,8 +78,10 @@ LiDAR packets, IMU and vehicle status through Autoware's sensing (the logging si
 DDS domain on the loopback interface), in real time, records the concatenated clouds and keeps one
 point per 0.1 m voxel of each, named by its stamp; the clouds that the concatenation reports
 incomplete (a LiDAR timed out, `/sensing/lidar/concatenated/pointcloud_info`) are left out. The
-replay drops clouds when the machine is busy: the tool prints the time in gaps over 0.15 s, and
-nothing heavy should run beside it. Nothing of Autoware's localization is needed
+sensing takes about 7 of 24 cores; when something else takes the rest, the LiDARs' clouds come
+after the concatenation's timeout and the replay loses them: 300 s of Odaiba lost 1.5 s (in gaps
+over 0.15 s) on an idle machine and 15 s beside another job. The tool prints that time, and warns
+over 2 % of the drive. Nothing of Autoware's localization is needed
 (its topics are not part of Autoware's component interfaces and may change): the mapping tools read
 the dense scans, and `scans/` only where asked for (`scans=autoware`). The vehicle id selects the
 sensors' calibration: bags do not always tell it.

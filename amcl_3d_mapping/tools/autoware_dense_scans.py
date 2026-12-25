@@ -207,6 +207,11 @@ def extract(recording, dataset, voxel):
           f'{len(sizes) - len(stamps)} of a stamp written twice), points per scan: median '
           f'{int(np.median(sizes))}, voxel {voxel} m; {gaps[gaps > 0.15].sum():.1f} s in '
           f'{(gaps > 0.15).sum()} gaps over 0.15 s', flush=True)
+    covered = (max(stamps) - min(stamps)) * 1e-9
+    if gaps[gaps > 0.15].sum() > 0.02 * covered:
+        print('warning: over 2 % of the drive without a cloud: the sensing fell behind (something '
+              'else busy on the machine?); running it again on an idle machine fills them',
+              flush=True)
 
 
 def main():
