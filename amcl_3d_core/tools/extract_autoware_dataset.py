@@ -8,7 +8,8 @@ Needs a ROS 2 environment with the Autoware message packages (source its setup.b
 file of <rosbag_dir> is read by its own process. Writes into <dataset_dir>:
 
   scans/<stamp_ns>.bin   /localization/util/downsample/pointcloud (the input of Autoware's NDT),
-                         float32 x, y, z in its frame (base_link)
+                         float32 x, y, z in its frame (base_link); empty if the bag has none (the
+                         evaluations then take the dense scans: scans=dense)
   gt_<chunk>.csv         /localization/kinematic_state: stamp, x, y, z, qx, qy, qz, qw
   ndt_<chunk>.csv        /localization/pose_estimator/pose_with_covariance: the same, then the
                          x, y, yaw variances

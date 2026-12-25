@@ -39,7 +39,9 @@ with the clipping distance of 1.0 m that the preset had then (`max_distance=1.0`
 and those up to "Adaptive Gaussian map" with the likelihood field (`likelihood=field`):
 
 - scans: `/localization/util/downsample/pointcloud`, the input of Autoware's NDT (cropped,
-  voxelized and randomly downsampled to 1500 points, ground included), all 3605 at 10 Hz
+  voxelized and randomly downsampled to 1500 points, ground included), all 3605 at 10 Hz. A bag
+  without it (not one of Autoware's component interfaces) is evaluated on the concatenated clouds
+  instead (`scans=dense`, the dense scans of the [mapping](mapping.md)).
 - odometry: Autoware's `gyro_odometer` twist (wheel speed and a bias-corrected gyro) unless noted
 - map: Autoware's divided point cloud map (tiles within 120 m of the route, 4.5 M points; an older
   version than the one the vehicle drove with)

@@ -2,8 +2,8 @@
 //
 //   global_search_evaluation <dataset_dir> <map_dir> [key=value ...]
 //
-// Every `step` seconds of the drive, one scan (/localization/util/downsample/pointcloud) is
-// searched in the map tiles within `map_radius` of a guess: the ground truth (Autoware's
+// Every `step` seconds of the drive, one scan (scans=autoware: /localization/util/downsample/
+// pointcloud; scans=dense: the concatenated clouds of autoware_dense_scans.py) is searched in the map tiles within `map_radius` of a guess: the ground truth (Autoware's
 // kinematic state) moved by a horizontal Gaussian of `guess_stddev` per axis, as a GNSS fix
 // would be. The region is `radius` around the guess horizontally, `half_height` vertically, every
 // yaw. The scan is leveled with the ground truth's roll and pitch (attitude=truth), with the IMU's
@@ -18,7 +18,7 @@
 // guess_stddev=<m> guess_z=<m> (vertical error of the guess, e.g. on another level)
 // resolution=<m> levels=<n> min_score=<r> candidates=<n> max_points=<n> max_range=<m>
 // yaw_step=<rad> timeout=<s> threads=<n> attitude=truth|imu|imu_raw|level max_distance=<m> max_yaw=<rad>
-// seed=<n> verbose=0|1
+// seed=<n> verbose=0|1 scans=autoware|dense
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -72,6 +72,7 @@ struct Config
   double max_yaw = 0.05;
   int seed = 0;
   int verbose = 0;
+  std::string scans = "autoware";
 };
 
 Config parseConfig(int argc, char ** argv)
@@ -122,6 +123,7 @@ Config parseConfig(int argc, char ** argv)
   take("max_yaw", c.max_yaw);
   take("seed", c.seed);
   take("verbose", c.verbose);
+  take("scans", c.scans);
   if (!options.empty()) {
     throw std::invalid_argument("unknown option: " + options.begin()->first);
   }
@@ -129,6 +131,9 @@ Config parseConfig(int argc, char ** argv)
     c.attitude != "truth" && c.attitude != "imu" && c.attitude != "imu_raw" &&
     c.attitude != "level") {
     throw std::invalid_argument("attitude must be truth, imu, imu_raw or level");
+  }
+  if (c.scans != "autoware" && c.scans != "dense") {
+    throw std::invalid_argument("scans must be autoware or dense: " + c.scans);
   }
   return c;
 }
@@ -150,8 +155,9 @@ int main(int argc, char ** argv)
     return 1;
   }
   const Config config = parseConfig(argc, argv);
-  const autoware_dataset::Dataset dataset =
-    autoware_dataset::load(argv[1], autoware_dataset::Odometry::kGyroOdometer);
+  const autoware_dataset::Dataset dataset = autoware_dataset::load(
+    argv[1], autoware_dataset::Odometry::kGyroOdometer,
+    config.scans == "dense" ? "scans_dense" : "scans");
   const int64_t first = dataset.scan_stamps.front() + static_cast<int64_t>(config.start * 1e9);
   const int64_t last = config.duration > 0.0 ? first + static_cast<int64_t>(config.duration * 1e9)
                                              : dataset.scan_stamps.back();
