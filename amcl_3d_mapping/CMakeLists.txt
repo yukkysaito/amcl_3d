@@ -41,6 +41,7 @@ add_library(${PROJECT_NAME} SHARED
   src/map_change.cpp
   src/map_database.cpp
   src/map_matching.cpp
+  src/map_quality.cpp
   src/pose_graph.cpp
   src/scan_registration.cpp
   src/submap_alignment.cpp
@@ -81,7 +82,10 @@ if(AMCL3D_BUILD_TOOLS)
   add_executable(autoware_map_database tools/autoware_map_database.cpp tools/scan_reader.cpp
     tools/geoid.cpp)
   add_executable(kitti_mapping tools/kitti_mapping.cpp)
-  foreach(tool autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping)
+  add_executable(map_quality tools/map_quality.cpp)
+  add_executable(newer_college_mapping tools/newer_college_mapping.cpp)
+  foreach(tool autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping
+      map_quality newer_college_mapping)
     target_link_libraries(${tool} ${PROJECT_NAME} amcl_3d_core::amcl_3d_datasets)
   endforeach()
   # Optional: the geoid models of GNSS heights (height=geoid)
@@ -107,8 +111,9 @@ if(ament_cmake_FOUND)
   )
   if(AMCL3D_BUILD_TOOLS)
     install(TARGETS autoware_mapping autoware_map_optimization autoware_map_database kitti_mapping
-      DESTINATION lib/${PROJECT_NAME})
-    install(PROGRAMS tools/autoware_dense_scans.py DESTINATION lib/${PROJECT_NAME})
+      map_quality newer_college_mapping DESTINATION lib/${PROJECT_NAME})
+    install(PROGRAMS tools/autoware_dense_scans.py tools/extract_newer_college.py
+      tools/newer_college_errors.py DESTINATION lib/${PROJECT_NAME})
   endif()
   ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
   ament_export_dependencies(Eigen3 amcl_3d_core)

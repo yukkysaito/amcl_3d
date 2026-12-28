@@ -707,3 +707,82 @@ them.
 - Restoring needs the object's surfaces seen by 3 scans, more than a voxel from what remains, and
   hit by half the scans that saw them: without the last condition 64 % came back, but four times
   as many voxels were added (traffic and people).
+
+## Map quality
+
+`map_quality` measures how sharp a map is without a ground truth
+([`measureMapQuality`](../amcl_3d_mapping/include/amcl_3d_mapping/map_quality.hpp)): the map's
+points in 1 m voxels; a voxel whose points lie on a plane (the smallest eigenvalue under 0.3 of
+the middle one, spread over 0.15 m) is a surface, and its thickness is the 5th to 95th percentile
+of the points' distances to the plane. A wall seen from poses that disagree is thicker: walls
+(|normal z| < 0.2) measure the error across them, the ground (> 0.9) the error in height. The
+idea is ain_slam's (github.com/RyuYamamoto/ain_slam: the thickness of hand-picked wall panels);
+here every surface voxel counts, so no panel is picked.
+
+```bash
+map_quality <map_database>        # per drive too, and the offsets between drives
+map_quality <submap_dir> [poses=<id,x,y,z,qx,qy,qz,qw csv>]
+map_quality <tile_map_dir>        # e.g. Autoware's
+```
+
+With a map database, each drive's points are also measured alone, and where two drives saw the
+same surface the distance between their two planes (along the voxel's normal) is their offset: a
+drive that does not fit the others shows there. The map is measured in 50 m columns through a file
+per column, so the memory is bounded by a column. The submaps' points are their 0.2 m voxel
+centroids, moving objects included; the values compare maps built the same way (the same scans
+and submaps, different poses), not maps of different densities.
+
+The five drives of the database of P6: walls 0.19 m, ground 0.19 m in the
+median; between two drives, 0.01-0.03 m in the median (53 s, 1.9 GB).
+
+## A handheld LiDAR: Newer College
+
+The Newer College dataset (2020: an Ouster OS1-64 and its IMU carried by hand at about 1 m/s;
+CC BY-NC-SA 4.0, non-commercial) has a ground truth from a survey; ain_slam reports its LiDAR-IMU
+odometry against FAST-LIO and DLIO on sequences 01 (1.6 km around a college, 1530 s) and 06 (the
+device spun by hand, up to 3.5 rad/s).
+
+```bash
+extract_newer_college.py <sequence_dir> <dataset_dir>   # raw format or rosbag; the ground truth in the LiDAR frame
+newer_college_mapping <dataset_dir> <output_dir> threads=16
+newer_college_errors.py <dataset_dir>/ground_truth.csv ours=<output_dir>/scans_loops.csv --revisits
+newer_college_mapping <dataset_dir> <map_dir> poses=<another trajectory>   # its map, for map_quality
+```
+
+`newer_college_mapping` is the pipeline without wheel speed: the gyro's rotation and the last
+velocity predict each scan, and deskew it (its points' times) to its middle. To its start, the
+velocity estimated from the last scans fed back on itself (the shift a velocity error makes is as
+large as the error it causes next: the estimated speed grew to 3 m/s) and the odometry diverged; at
+the middle an error stretches the scan but does not shift it. On 06, deskewing cut the ATE from
+198 to 99 mm.
+
+ain_lio was run on the same scans (its standalone library, its sample configuration, every scan
+fed as fast as it went; 15290 poses on 01 and 1189 on 06, as ain_slam reports), with and without
+its voxel history (`voxel_history_capacity` 4194304), and every trajectory was scored by
+`newer_college_errors.py` against the ground truth at its own stamps. The map columns are
+`map_quality` of each trajectory's map, built by `newer_college_mapping poses=` from the same
+scans.
+
+| 01 | ATE | RPE 1 s | RPE 10 m | revisits | walls | ground |
+|---|---|---|---|---|---|---|
+| ain_lio | 617 mm | 66 mm | 205 mm | 1084 mm | 0.33 m | 0.22 m |
+| ain_lio, voxel history | 400 mm | 66 mm | 205 mm | 325 mm | 0.31 m | 0.11 m |
+| amcl_3d_mapping odometry | 464 mm | 53 mm | 194 mm | 681 mm | 0.25 m | 0.13 m |
+| amcl_3d_mapping + loops (36) | **339 mm** | 53 mm | 194 mm | 340 mm | **0.18 m** | **0.07 m** |
+
+| 06 | ATE | RPE 1 s | RPE 10 m |
+|---|---|---|---|
+| ain_lio | 106 mm | 185 mm | 165 mm |
+| amcl_3d_mapping odometry | 99 mm | 173 mm | 173 mm |
+
+- ain_slam reports 588 mm and 366 mm (01, without and with its history) and 85 mm (06) on its
+  common timestamps; here the same runs score 617, 400 and 106 mm: the scoring differs a little,
+  the order is the same.
+- The odometry alone is better than ain_lio without its history on 01 and as good on 06; with
+  the loops, the map is the sharpest. ain_lio's history (the first observation of a place kept)
+  helps its revisits, where the odometry here has only the loops.
+- The walls and the ground follow the ATE and the revisits: the metric ranks the trajectories as
+  the ground truth does. The ground truth's own map is not sharper (walls 0.34 m): its attitude
+  is not that precise from scan to scan, so it is not a floor for the metric.
+- ain_slam's SLAM (`ain_slam_3d`, its loop closure) runs as a ROS node and was not run here.
+- 5.8 ms per scan here (the odometry, 16 threads, the CPU); the loops took 6 s.
