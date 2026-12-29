@@ -5,13 +5,13 @@
       --vehicle-model <model> --sensor-model <model> --vehicle-id <id>
       [--start S] [--duration S] [--voxel 0.1] [--domain-id 77] [--keep-recording]
 
-Needs the environment of an Autoware workspace (source its install/setup.bash) and the dataset of
-the bag (extract_autoware_dataset.py: its scans/ give the stamps). Autoware's sensing (the logging
-simulator, sensing only, no map) decodes and concatenates the bag's LiDAR packets while the bag
-plays in real time; /sensing/lidar/concatenated/pointcloud is recorded with the localization
-scans, then written into <dataset_dir>/scans_dense/<stamp_ns>.bin: float32 x, y, z in base_link,
-one point per voxel (the first one, as Autoware's pickup-based voxel grid filter), each named by
-the stamp of the localization scan within 20 ms of it (clouds without one are skipped).
+Needs the environment of an Autoware workspace (source its install/setup.bash). Autoware's
+sensing (the logging simulator, sensing only, no map) decodes and concatenates the bag's LiDAR
+packets while the bag plays in real time; /sensing/lidar/concatenated/pointcloud is recorded, then
+written into <dataset_dir>/scans_dense/<stamp_ns>.bin: float32 x, y, z in base_link, one point per
+voxel (the first one, as Autoware's pickup-based voxel grid filter), named by the cloud's stamp.
+The clouds that the concatenation reports incomplete (a LiDAR timed out:
+/sensing/lidar/concatenated/pointcloud_info, where Autoware publishes it) are left out.
 
 The packets, the IMU and the vehicle status are played: the topics of the bag that end in
 _packets under /sensing/lidar, the IMU topics under /sensing/imu and /vehicle/status/*_status.
@@ -34,7 +34,7 @@ import numpy as np
 import yaml
 
 CONCATENATED = '/sensing/lidar/concatenated/pointcloud'
-LOCALIZATION = '/localization/util/downsample/pointcloud'
+CONCATENATION_INFO = CONCATENATED + '_info'
 CYCLONEDDS = """<?xml version="1.0" encoding="UTF-8" ?>
 <CycloneDDS xmlns="https://cdds.io/config">
   <Domain Id="any">
@@ -69,9 +69,7 @@ def played_topics(topics):
         raise RuntimeError('the bag has no LiDAR packets (/sensing/lidar/*_packets)')
     played += [t for t in topics if t.startswith('/sensing/imu/')]
     played += [t for t in topics if t.startswith('/vehicle/status/') and t.endswith('_status')]
-    if LOCALIZATION not in topics:
-        raise RuntimeError(f'the bag has no {LOCALIZATION} (the stamps of the dense scans)')
-    return played + [LOCALIZATION]
+    return played
 
 
 def stop(process, grace):
@@ -129,7 +127,7 @@ def record(args, recording, logs):
         wait_for_topic(CONCATENATED, env, 180)
         time.sleep(5.0)  # the drivers' and the concatenation's subscriptions
         recorder = start('record', ['ros2', 'bag', 'record', '-s', 'mcap', '-o', recording,
-                                    '--use-sim-time', CONCATENATED, LOCALIZATION])
+                                    '--use-sim-time', CONCATENATED, CONCATENATION_INFO])
         time.sleep(3.0)
         player = start('play', ['ros2', 'bag', 'play', args.rosbag, '--clock', '100',
                                 '--start-offset', str(args.start), '--playback-duration',
@@ -151,50 +149,69 @@ def extract(recording, dataset, voxel):
     """The recorded clouds as the dataset's dense scans."""
     import rosbag2_py
     from rclpy.serialization import deserialize_message
-    from sensor_msgs.msg import PointCloud2
+    from rosidl_runtime_py.utilities import get_message
 
+    def read(topic):
+        for mcap in sorted(glob.glob(os.path.join(recording, '*.mcap'))):
+            reader = rosbag2_py.SequentialReader()
+            reader.open(rosbag2_py.StorageOptions(uri=mcap, storage_id='mcap'),
+                        rosbag2_py.ConverterOptions('cdr', 'cdr'))
+            types = {t.name: t.type for t in reader.get_all_topics_and_types()}
+            if topic not in types:
+                continue
+            reader.set_filter(rosbag2_py.StorageFilter(topics=[topic]))
+            while reader.has_next():
+                yield deserialize_message(reader.read_next()[1], get_message(types[topic]))
+
+    def stamp_of(msg):
+        return msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+
+    # the stamps of the incomplete clouds (none known without the info)
+    incomplete = {stamp_of(info) for info in read(CONCATENATION_INFO)
+                  if not info.concatenation_success}
     out = os.path.join(dataset, 'scans_dense')
     os.makedirs(out, exist_ok=True)
-    scans = np.array(sorted(
-        int(os.path.splitext(f)[0]) for f in os.listdir(os.path.join(dataset, 'scans'))))
-    if len(scans) < 2:
-        raise RuntimeError(f'{dataset}/scans has no scans: extract the dataset first')
-    files = sorted(glob.glob(os.path.join(recording, '*.mcap')))
-    written = skipped = 0
+    stamps = set()
     sizes = []
-    for index, mcap in enumerate(files):
-        progress(index / len(files), 'writing the dense scans')
-        reader = rosbag2_py.SequentialReader()
-        reader.open(rosbag2_py.StorageOptions(uri=mcap, storage_id='mcap'),
-                    rosbag2_py.ConverterOptions('cdr', 'cdr'))
-        reader.set_filter(rosbag2_py.StorageFilter(topics=[CONCATENATED]))
-        while reader.has_next():
-            _, data, _ = reader.read_next()
-            msg = deserialize_message(data, PointCloud2)
-            stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-            i = int(np.clip(np.searchsorted(scans, stamp), 1, len(scans) - 1))
-            nearest = min(scans[i - 1], scans[i], key=lambda s: abs(int(s) - stamp))
-            if abs(int(nearest) - stamp) > 20_000_000:
-                skipped += 1
-                continue
-            raw = np.frombuffer(bytes(msg.data), dtype=np.uint8).reshape(-1, msg.point_step)
-            offsets = {f.name: f.offset for f in msg.fields}
-            xyz = np.stack([raw[:, offsets[a]:offsets[a] + 4].copy().view(np.float32)[:, 0]
-                            for a in 'xyz'], axis=1)
-            xyz = xyz[np.isfinite(xyz).all(axis=1)]
-            key = np.floor(xyz / voxel).astype(np.int64) + (1 << 20)
-            key = key[:, 0] << 42 | key[:, 1] << 21 | key[:, 2]
-            _, first = np.unique(key, return_index=True)
-            dense = xyz[np.sort(first)]
-            dense.tofile(os.path.join(out, f'{int(nearest)}.bin'))
-            written += 1
-            sizes.append(len(dense))
-    if written == 0:
-        raise RuntimeError('no dense scan written: no concatenated cloud matched a localization '
-                           'scan (did the sensing run? see the logs)')
+    skipped = 0
+    with open(os.path.join(recording, 'metadata.yaml')) as f:
+        info = yaml.safe_load(f)['rosbag2_bagfile_information']
+    total = sum(t['message_count'] for t in info['topics_with_message_count']
+                if t['topic_metadata']['name'] == CONCATENATED)
+    for index, msg in enumerate(read(CONCATENATED)):
+        if index % 100 == 0:
+            progress(index / max(total, 1), 'writing the dense scans')
+        stamp = stamp_of(msg)
+        if stamp in incomplete:
+            skipped += 1
+            continue
+        raw = np.frombuffer(bytes(msg.data), dtype=np.uint8).reshape(-1, msg.point_step)
+        offsets = {f.name: f.offset for f in msg.fields}
+        xyz = np.stack([raw[:, offsets[a]:offsets[a] + 4].copy().view(np.float32)[:, 0]
+                        for a in 'xyz'], axis=1)
+        xyz = xyz[np.isfinite(xyz).all(axis=1)]
+        key = np.floor(xyz / voxel).astype(np.int64) + (1 << 20)
+        key = key[:, 0] << 42 | key[:, 1] << 21 | key[:, 2]
+        _, first = np.unique(key, return_index=True)
+        dense = xyz[np.sort(first)]
+        dense.tofile(os.path.join(out, f'{stamp}.bin'))
+        stamps.add(stamp)
+        sizes.append(len(dense))
+    if not stamps:
+        raise RuntimeError('no dense scan written: no concatenated cloud recorded (did the sensing '
+                           'run? see the logs)')
     progress(1.0, 'writing the dense scans')
-    print(f'{written} dense scans of {len(scans)} localization scans ({skipped} clouds without '
-          f'one), points per scan: median {int(np.median(sizes))}, voxel {voxel} m', flush=True)
+    # the replay drops clouds when the machine is busy: the time without one
+    gaps = np.diff(np.array(sorted(stamps))) * 1e-9
+    print(f'{len(stamps)} dense scans ({skipped} incomplete clouds left out, '
+          f'{len(sizes) - len(stamps)} of a stamp written twice), points per scan: median '
+          f'{int(np.median(sizes))}, voxel {voxel} m; {gaps[gaps > 0.15].sum():.1f} s in '
+          f'{(gaps > 0.15).sum()} gaps over 0.15 s', flush=True)
+    covered = (max(stamps) - min(stamps)) * 1e-9
+    if gaps[gaps > 0.15].sum() > 0.02 * covered:
+        print('warning: over 2 % of the drive without a cloud: the sensing fell behind (something '
+              'else busy on the machine?); running it again on an idle machine fills them',
+              flush=True)
 
 
 def main():
@@ -211,8 +228,7 @@ def main():
     parser.add_argument('--keep-recording', action='store_true',
                         help='keep the recorded clouds (<dataset_dir>/recording_dense)')
     args = parser.parse_args()
-    if not os.path.isdir(os.path.join(args.dataset, 'scans')):
-        sys.exit(f'{args.dataset}/scans not found: extract the dataset first')
+    os.makedirs(args.dataset, exist_ok=True)
     recording = os.path.join(args.dataset, 'recording_dense')
     if os.path.exists(recording):
         shutil.rmtree(recording)

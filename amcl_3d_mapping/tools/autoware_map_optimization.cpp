@@ -17,10 +17,10 @@
 //   region=500           [m] the update and moving run region by region (mapping::detectByRegion)
 //   sensor=0,0,2         [m] the rays' origin in the base frame (the LiDARs'), for the update
 //                        and moving
-//   scans=autoware       autoware | raw: the scans of the rays (raw: the LiDAR sweeps decoded
-//                        from the packets, raw_lidar/, deskewed with the dataset's twists;
-//                        Autoware's localization input is sampled down to too few points to
-//                        tell a surface)
+//   scans=autoware       autoware | dense | raw: the scans of the rays (dense: the concatenated
+//                        clouds, scans_dense/; raw: the LiDAR sweeps decoded from the packets,
+//                        raw_lidar/, deskewed with the dataset's twists; Autoware's localization
+//                        input is sampled down to too few points to tell a surface)
 //   bias_sigma=0,0,0     [m] prior deviation of the GNSS offset per axis (0: fixed at bias_mean)
 //   bias_mean=0,0,0      [m]
 //   height=ellipsoidal   ellipsoidal | geoid: the GNSS heights as measured, or less the geoid
@@ -111,7 +111,7 @@ Config parseConfig(int argc, char ** argv)
     } else if (key == "moving") {
       config.moving = options::parseBool(key, value);
     } else if (key == "scans") {
-      config.scans = options::parseChoice(key, value, {"autoware", "raw"});
+      config.scans = options::parseChoice(key, value, {"autoware", "dense", "raw"});
     } else if (key == "sensor") {
       config.sensor = options::parseVector(key, value);
     } else if (key == "bias_sigma") {
@@ -325,7 +325,9 @@ int main(int argc, char ** argv)
     const std::string submap_directory = argv[2];
     const std::string output = argv[3];
     std::filesystem::create_directories(output);
-    const auto dataset = autoware_dataset::load(argv[1], autoware_dataset::Odometry::kGyroOdometer);
+    const auto dataset = autoware_dataset::load(
+      argv[1], autoware_dataset::Odometry::kGyroOdometer,
+      autoware_dataset::scanDirectory(argv[1], config.scans));
     Eigen::Vector3d origin;
     const auto submaps = mapping::readSubmaps(submap_directory, &origin);
     const auto keyframes = mapping::readKeyframes(submap_directory);

@@ -24,7 +24,6 @@ var _list := Tree.new()
 var _vehicle_id := LineEdit.new()
 var _vehicle_model := LineEdit.new()
 var _sensor_model := LineEdit.new()
-var _dense := CheckBox.new()
 var _gnss := CheckBox.new()
 var _height := OptionButton.new()
 var _bias := LineEdit.new()
@@ -79,12 +78,6 @@ func _init(settings: Settings) -> void:
 
 	var grid := _grid(box)
 	_row(grid, "Vehicle id", _vehicle_id, "the bags' vehicle: its sensors' calibration")
-	_dense.theme_type_variation = "FlatCheckBox"
-	_dense.text = "Dense scans (Autoware's concatenated clouds; as long as the drives)"
-	_dense.button_pressed = true
-	_dense.tooltip_text = "Rebuilds the full clouds from the LiDAR packets with Autoware's sensing: the best maps, but it takes as long as the drive. Off: the bag's downsampled clouds."
-	_dense.toggled.connect(func(_on: bool) -> void: _update())
-	box.add_child(_dense)
 
 	var toggle := Button.new()
 	toggle.theme_type_variation = "GhostButton"
@@ -265,14 +258,10 @@ func _update() -> void:
 		return
 	get_ok_button().disabled = false
 	var minutes: float = chosen.reduce(func(sum: float, b: Bag) -> float: return sum + b.duration, 0.0) / 60.0
-	var steps := PackedStringArray([tr("dataset")])
-	if _dense.button_pressed:
-		steps.append(tr("dense scans"))
-	steps.append_array([tr("submaps"), tr("join it to the map")])
+	var steps := PackedStringArray([tr("dataset"), tr("dense scans"), tr("submaps"), tr("join it to the map")])
 	_summary.text = tr("%d drives, %.0f min of driving. Each: %s. Work directory: %s/<name>") % [
 		chosen.size(), minutes, " → ".join(steps), _work_root()]
-	if _dense.button_pressed:
-		_summary.text += "\n" + tr("The dense scans replay each bag in real time: about %.0f min for them.") % minutes
+	_summary.text += "\n" + tr("The dense scans replay each bag in real time: about %.0f min for them.") % minutes
 
 
 ## The drive's date and time from the bag's directory name (..._2026-11-24-14-27-52_...):
@@ -319,7 +308,7 @@ func _validate() -> String:
 		if names.has(bag.name) or _model.sessions.any(func(s: MapDatabaseModel.Session) -> bool: return s.name == bag.name):
 			return tr("The map already has a drive named %s.") % bag.name
 		names[bag.name] = true
-	if _vehicle_id.text.strip_edges() == "" and _dense.button_pressed:
+	if _vehicle_id.text.strip_edges() == "":
 		return tr("Give the bags' vehicle id (its calibration).")
 	var bias := _bias.text.split(",")
 	if bias.size() != 3 or not Array(bias).all(func(v: String) -> bool: return v.strip_edges().is_valid_float()):
@@ -354,7 +343,6 @@ func _steps(bag: Bag, ranged: bool) -> Array:
 	var work := _work_root().path_join(name)
 	var dataset := work + "/dataset"
 	var mapping := work + "/mapping"
-	var dense := _dense.button_pressed
 	var backend := str(_settings.get_value("backend"))
 	var start := _start.value if ranged else 0.0
 	var duration := _duration.value if ranged else 0.0
@@ -365,31 +353,28 @@ func _steps(bag: Bag, ranged: bool) -> Array:
 	steps.append({
 		"title": tr("%s: dataset") % name, "log": "dataset", "with_autoware": true,
 		"command": _unless_done(dataset + "/.extracted", "mkdir -p %s && %s" % [Settings.quote(dataset), extract])})
-	if dense:
-		var arguments := PackedStringArray([
-			_settings.tool("autoware_dense_scans.py"),
-			Settings.quote(bag.path), Settings.quote(dataset),
-			"--vehicle-model", Settings.quote(_vehicle_model.text.strip_edges()),
-			"--sensor-model", Settings.quote(_sensor_model.text.strip_edges()),
-			"--vehicle-id", Settings.quote(_vehicle_id.text.strip_edges()),
-			"--domain-id", str(int(_settings.get_value("domain_id"))),
-			"--start", str(start)])
-		if duration > 0:
-			arguments.append_array(["--duration", str(duration)])
-		steps.append({
-			"title": tr("%s: dense scans") % name, "log": "dense_scans", "with_autoware": true,
-			"command": _unless_done(dataset + "/scans_dense/.done", " ".join(arguments))})
+	var arguments := PackedStringArray([
+		_settings.tool("autoware_dense_scans.py"),
+		Settings.quote(bag.path), Settings.quote(dataset),
+		"--vehicle-model", Settings.quote(_vehicle_model.text.strip_edges()),
+		"--sensor-model", Settings.quote(_sensor_model.text.strip_edges()),
+		"--vehicle-id", Settings.quote(_vehicle_id.text.strip_edges()),
+		"--domain-id", str(int(_settings.get_value("domain_id"))),
+		"--start", str(start)])
+	if duration > 0:
+		arguments.append_array(["--duration", str(duration)])
+	steps.append({
+		"title": tr("%s: dense scans") % name, "log": "dense_scans", "with_autoware": true,
+		"command": _unless_done(dataset + "/scans_dense/.done", " ".join(arguments))})
 	var mapping_arguments := PackedStringArray([
 		_settings.tool("autoware_mapping"), Settings.quote(dataset), Settings.quote(mapping),
-		"backend=" + backend, "map=false", "scans=" + ("scans_dense" if dense else "scans")])
-	if not dense:  # the dense scans are of the range already
-		mapping_arguments.append_array(["start=" + str(start), "duration=" + str(duration)])
+		"backend=" + backend, "map=false", "scans=scans_dense"])
 	steps.append({
 		"title": tr("%s: submaps") % name, "log": "submaps", "with_autoware": false,
 		"command": _unless_done(mapping + "/.done", " ".join(mapping_arguments))})
 	var add_arguments := PackedStringArray([
 		_settings.tool("autoware_map_database"), Settings.quote(_model.directory), "add", Settings.quote(mapping + "/submaps"),
-		"name=" + name, "dataset=" + Settings.quote(dataset), "scans=" + ("dense" if dense else "autoware"),
+		"name=" + name, "dataset=" + Settings.quote(dataset), "scans=dense",
 		"backend=" + backend, "height=" + _height.get_item_text(_height.selected),
 		"bias_mean=" + _bias.text.replace(" ", ""), "gnss=" + ("true" if _gnss.button_pressed else "false")])
 	steps.append({

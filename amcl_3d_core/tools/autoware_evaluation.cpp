@@ -6,8 +6,8 @@
 // Autoware's divided point cloud map (pointcloud_map.pcd/*.pcd, 20 m tiles).
 //
 // Protocol (see docs/evaluation.md):
-// - Every scan of the bag (/localization/util/downsample/pointcloud, the input of Autoware's NDT)
-//   is localized in time order with the real odometry.
+// - Every scan of the bag (by default /localization/util/downsample/pointcloud, the input of
+//   Autoware's NDT; see scans=) is localized in time order with the real odometry.
 // - The ground truth is /localization/kinematic_state (Autoware's EKF fusing NDT and odometry),
 //   interpolated at the scan stamps; Autoware's NDT poses are reported against it as a reference.
 // - Errors are in the vehicle frame (longitudinal, lateral, vertical; roll, pitch, yaw). Jitter is
@@ -50,9 +50,11 @@
 //   Gaussian; like a pose input of the yaw only)
 // gap=<s> gap_duration=<s> (no scans for that long from that time: the filter only predicts, to
 //   test dead reckoning and the recovery when the scans come back)
-// scans=autoware|raw deskew=0|1 (raw: the LiDAR sweeps decoded from the packets, raw_lidar/, as
-//   fired, merged per Autoware scan stamp, the vehicle body in the scan filter's exclude box;
-//   deskewed to the stamp with the point times, or taken as seen at the stamp)
+// scans=autoware|dense|raw deskew=0|1 (dense: the concatenated clouds, scans_dense/ of
+//   autoware_dense_scans.py, for bags without Autoware's localization scans; raw: the LiDAR sweeps
+//   decoded from the packets, raw_lidar/, as fired, merged per Autoware scan stamp, the vehicle
+//   body in the scan filter's exclude box; deskewed to the stamp with the point times, or taken as
+//   seen at the stamp)
 // expansion_reset=0|1 expansion_threshold=<likelihood>
 // relocalize=0|1 (recovery by global search, SearchRelocalization with its defaults: searched
 //   synchronously at the scan that triggered it, leveled with the estimate's roll and pitch)
@@ -456,12 +458,13 @@ int main(int argc, char ** argv)
     return 1;
   }
   const Config config = parseConfig(argc, argv);
-  Dataset dataset = load(argv[1], toOdometry(config.odometry));
-  const PoseComponents gnss_components = toPoseComponents(config.gnss);
   const bool raw_scans = config.scans == "raw";
-  if (config.scans != "autoware" && !raw_scans) {
-    throw std::invalid_argument("scans must be autoware or raw: " + config.scans);
+  if (config.scans != "autoware" && config.scans != "dense" && !raw_scans) {
+    throw std::invalid_argument("scans must be autoware, dense or raw: " + config.scans);
   }
+  Dataset dataset =
+    load(argv[1], toOdometry(config.odometry), config.scans == "dense" ? "scans_dense" : "scans");
+  const PoseComponents gnss_components = toPoseComponents(config.gnss);
   if (raw_scans && dataset.raw_sweeps.empty()) {
     throw std::runtime_error("no decoded LiDAR sweeps (raw_lidar/) in " + dataset.directory);
   }
