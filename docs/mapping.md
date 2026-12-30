@@ -714,3 +714,34 @@ them.
 - Restoring needs the object's surfaces seen by 3 scans, more than a voxel from what remains, and
   hit by half the scans that saw them: without the last condition 64 % came back, but four times
   as many voxels were added (traffic and people).
+
+## Map quality
+
+`map_quality` measures how sharp a map database is without a ground truth
+([`measureMapQuality`](../amcl_3d_mapping/include/amcl_3d_mapping/map_quality.hpp)): the map's
+points in 1 m voxels; a voxel whose points lie on a plane (the smallest eigenvalue under 0.3 of
+the middle one, spread over 0.15 m) is a surface, and its thickness is the 5th to 95th percentile
+of the points' distances to the plane. A wall seen from poses that disagree is thicker: walls
+(|normal z| < 0.2) measure the error across them, the ground (> 0.9) the error in height. The
+idea is ain_slam's (github.com/RyuYamamoto/ain_slam: the thickness of hand-picked wall panels);
+here every surface voxel counts, so no panel is picked.
+
+```bash
+map_quality <map_database> [voxel=1.0 threads=8]
+```
+
+Each drive's points are also measured alone, and where two drives saw the same surface the
+distance between their two planes (along the voxel's normal) is their offset: a drive that does
+not fit the others shows there. The map is measured in 50 m columns through a file per column, so
+the memory is bounded by a column. The points are the submaps' 0.2 m voxel centroids, moving
+objects included: the values compare maps built the same way, not maps of different densities
+(an Autoware map's thickness is not comparable).
+
+The five drives of the database of P6: walls 0.19 m, ground 0.19 m in the median; between two
+drives, 0.01-0.03 m in the median (53 s, 1.9 GB).
+
+Checked on the Newer College dataset (a handheld OS1-64, 1.6 km, with a surveyed ground truth;
+the scripts that ran it are not in the repository): of four trajectories of sequence 01 (ATE 339
+to 617 mm), the thickness of walls (0.18-0.33 m) and of the ground (0.07-0.22 m) ranked them in
+the order of their ATE and revisit errors. The odometry and loops here scored ATE 339 mm against
+ain_lio's 400 mm (with its voxel history) on the same scans.

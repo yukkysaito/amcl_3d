@@ -25,6 +25,7 @@
 #include "amcl_3d_mapping/map_change.hpp"
 #include "amcl_3d_mapping/map_database.hpp"
 #include "amcl_3d_mapping/map_matching.hpp"
+#include "amcl_3d_mapping/map_quality.hpp"
 #include "amcl_3d_mapping/pose_graph.hpp"
 #include "amcl_3d_mapping/scan_registration.hpp"
 #include "amcl_3d_mapping/submap_optimization.hpp"
@@ -1907,4 +1908,70 @@ TEST(MapChange, FindsTheSameChangesRegionByRegion)
   EXPECT_EQ(sorted(by_region.removed), sorted(at_once.removed));
   EXPECT_EQ(sorted(by_region.added), sorted(at_once.added));
   EXPECT_EQ(by_region.added_points.size(), at_once.added_points.size());
+}
+
+// The thickness of a wall and a floor of points with a Gaussian spread across them, a pole (not a
+// surface), and the offset between two sources' walls.
+TEST(MapQuality, ThicknessAndOffsets)
+{
+  std::mt19937 random(7);
+  std::normal_distribution<float> noise(0.0f, 0.02f);
+  std::uniform_real_distribution<float> along(0.0f, 1.0f);
+  std::vector<Eigen::Vector3f> points;
+  std::vector<uint16_t> sources;
+  for (int x = 0; x < 10; ++x) {
+    for (int i = 0; i < 400; ++i) {
+      // a wall at y = 5.5 (source 0), and 0.1 m behind it (source 1), voxels x in [0, 10)
+      const uint16_t source = static_cast<uint16_t>(i % 2);
+      points.emplace_back(
+        x + along(random), 5.5f + 0.1f * source + noise(random), 2.0f + along(random));
+      sources.push_back(source);
+      // a floor at z = 0.5, source 0
+      points.emplace_back(x + along(random), 2.0f + along(random), 0.5f + noise(random));
+      sources.push_back(0);
+    }
+  }
+  for (int i = 0; i < 400; ++i) {  // a pole in voxel (20, 20, 0..1)
+    points.emplace_back(20.5f + noise(random), 20.5f + noise(random), along(random));
+    sources.push_back(0);
+  }
+  mapping::MapQualityParams params;
+  mapping::MapQuality quality(2);
+  mapping::measureMapQuality(points, sources, params, 4, &quality);
+  ASSERT_EQ(quality.thickness.walls.size(), 10u);
+  ASSERT_EQ(quality.thickness.ground.size(), 10u);
+  // a Gaussian's 5th to 95th percentiles: 3.29 sigma; the two walls together: wider
+  for (const float t : quality.thickness.ground) {
+    EXPECT_NEAR(t, 3.29 * 0.02, 0.012);
+  }
+  for (const float t : quality.thickness.walls) {
+    EXPECT_GT(t, 0.12);
+  }
+  ASSERT_EQ(quality.source_thickness[0].walls.size(), 10u);
+  ASSERT_EQ(quality.source_thickness[1].walls.size(), 10u);
+  for (const float t : quality.source_thickness[1].walls) {
+    EXPECT_NEAR(t, 3.29 * 0.02, 0.012);
+  }
+  // the floor is source 0's alone
+  EXPECT_EQ(quality.source_thickness[0].ground.size(), 10u);
+  EXPECT_TRUE(quality.source_thickness[1].ground.empty());
+  const auto & offset = quality.pair_offset[quality.pairIndex(0, 1)];
+  ASSERT_EQ(offset.walls.size(), 10u);
+  EXPECT_TRUE(offset.ground.empty());
+  for (const float d : offset.walls) {
+    EXPECT_NEAR(d, 0.1, 0.01);
+  }
+  const auto summary = mapping::summarize(offset.walls);
+  EXPECT_EQ(summary.num, 10u);
+  EXPECT_NEAR(summary.median, 0.1, 0.01);
+
+  // the same values on any number of threads, and with all the points of one source
+  mapping::MapQuality one(2);
+  mapping::measureMapQuality(points, sources, params, 1, &one);
+  EXPECT_EQ(one.thickness.walls, quality.thickness.walls);
+  mapping::MapQuality single(1);
+  mapping::measureMapQuality(points, {}, params, 4, &single);
+  EXPECT_EQ(single.thickness.walls, quality.thickness.walls);
+  EXPECT_EQ(single.source_thickness[0].walls, quality.thickness.walls);
+  EXPECT_THROW(quality.pairIndex(1, 1), std::out_of_range);
 }

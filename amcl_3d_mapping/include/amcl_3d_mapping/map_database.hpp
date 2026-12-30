@@ -198,12 +198,13 @@ public:
   const Eigen::Vector3d & gnssBias() const { return gnss_bias_; }
   const std::vector<Pose> & poses() const { return poses_; }
   const Eigen::Vector3d & origin() const { return origin_; }
+  /// Each session's submap directory and submaps, in the order of poses().
+  std::vector<SubmapDirectory> directories() const;
 
 private:
   /// A session's submaps and keyframes from its directory, in the map frame; `shift`: from the
   /// directory's frame to the map's.
   Session load(const std::string & directory, Eigen::Vector3d * shift) const;
-  std::vector<SubmapDirectory> directories() const;
   /// The voxels that the scans of the session just added see through, at the optimized poses:
   /// per submap of the session, their centres in its frame.
   std::vector<std::vector<Eigen::Vector3f>> findRemovals(
